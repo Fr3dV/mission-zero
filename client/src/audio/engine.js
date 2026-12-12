@@ -216,27 +216,54 @@ export function createTrafficVoices(ac, out, noise, count = 4) {
   };
 }
 
-// Sirène deux tons (« pin-pon ») en boucle pour la voiturette des képis : un seul oscillateur dont la hauteur
-// alterne entre la (435 Hz) et ré (580 Hz) sous l'effet d'un LFO carré. Niveau et panoramique sont pilotés par
-// set() ; à niveau nul elle ne coûte rien à l'image (aucun appel à l'API audio).
+// Sirènes deux tons (« pin-pon ») en boucle pour les véhicules d'urgence : un seul oscillateur dont la hauteur alterne
+// entre deux notes sous l'effet d'un LFO carré. Une tonalité par service (SIREN_TONES, choisie par setTone) :
+//   police       : la (435 Hz) / ré (580 Hz), un pin-pon ≈ 1,1 s (la sirène historique des képis) ;
+//   pompiers     : plus grave et plus lente (≈ 360 / 480 Hz, pin-pon ≈ 1,6 s) ;
+//   police_lourd : celle de la police, une quinte plus bas, timbre plus sourd (gros camion).
+// Niveau et panoramique sont pilotés par set(), la hauteur par setPitch() (effet Doppler) ; à niveau nul elle ne coûte
+// rien à l'image (aucun appel à l'API audio).
+export const SIREN_TONES = {
+  police: { f: 507.5, dev: 72.5, rate: 0.9, bp: 1100 },
+  pompiers: { f: 420, dev: 60, rate: 0.62, bp: 900 },
+  police_lourd: { f: 338, dev: 48, rate: 0.9, bp: 700 },
+};
 export function createSiren(ac, out) {
   const g = ac.createGain(); g.gain.value = 0;
   const pan = ac.createStereoPanner();
-  const osc = ac.createOscillator(); osc.type = 'square'; osc.frequency.value = 507.5;
-  const lfo = ac.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 0.9;   // un pin-pon ≈ 1,1 s
-  const dev = ac.createGain(); dev.gain.value = 72.5; lfo.connect(dev).connect(osc.frequency);
-  const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 0.6;
+  const osc = ac.createOscillator(); osc.type = 'square'; osc.frequency.value = SIREN_TONES.police.f;
+  const lfo = ac.createOscillator(); lfo.type = 'square'; lfo.frequency.value = SIREN_TONES.police.rate;   // un pin-pon ≈ 1,1 s
+  const dev = ac.createGain(); dev.gain.value = SIREN_TONES.police.dev; lfo.connect(dev).connect(osc.frequency);
+  const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = SIREN_TONES.police.bp; bp.Q.value = 0.6;
   osc.connect(bp).connect(g).connect(pan).connect(out);
   osc.start(); lfo.start();
-  let level = 0, panV = 0;
+  let level = 0, panV = 0, kind = 'police', tone = SIREN_TONES.police, pitch = 1;
+  function apply(t, tc) {
+    osc.frequency.setTargetAtTime(tone.f * pitch, t, tc); dev.gain.setTargetAtTime(tone.dev * pitch, t, tc);
+  }
   return {
     gain: g, pan,
     get level() { return level; },
+    get kind() { return kind; },
+    get pitch() { return pitch; },
     /** level 0..1 (cible du GainNode), p −1..1 (gauche..droite), t = ac.currentTime. */
     set(lvl, p, t) {
       if (lvl <= 0) { if (level === 0) return; level = 0; g.gain.setTargetAtTime(0, t, 0.12); return; }
       level = lvl; g.gain.setTargetAtTime(lvl, t, 0.15);
       if (Math.abs(p - panV) > 0.01) { panV = p; pan.pan.setTargetAtTime(p, t, 0.1); }
+    },
+    /** Tonalité du service : 'police' | 'pompiers' | 'police_lourd' (inconnue : police). Sans effet si elle ne change pas. */
+    setTone(k, t) {
+      const nt = SIREN_TONES[k] || SIREN_TONES.police;
+      if (nt === tone) return;
+      kind = SIREN_TONES[k] ? k : 'police'; tone = nt;
+      lfo.frequency.setValueAtTime(nt.rate, t); bp.frequency.setTargetAtTime(nt.bp, t, 0.05);
+      apply(t, 0.03);
+    },
+    /** Facteur de hauteur (Doppler, ≈ 0,94..1,06) ; ignoré sous 0,2 % d'écart (pas d'appel par image à vitesse stable). */
+    setPitch(k, t) {
+      if (!(k > 0) || Math.abs(k - pitch) < 0.002) return;
+      pitch = k; apply(t, 0.08);
     },
   };
 }

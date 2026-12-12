@@ -21,8 +21,10 @@
 //  - vol de voiture (contrat v3) : conducteur visible (vehicle.occupant) et ejectDriver ;
 //  - police (contrat v6) : les unités (driver === 'police', voir police.js) sont transparentes pour le trafic : ni
 //    distance de sécurité, ni freinage d'urgence, ni accident, ni place prise à l'apparition ;
-//  - klaxon du joueur (player:horn) : les voitures arrêtées devant lui repartent si leur voie est libre (onHorn).
-import { VEHICLE_BY_ID } from '@shared/catalog.js';
+//  - klaxon du joueur (player:horn) : les voitures arrêtées devant lui repartent si leur voie est libre (onHorn) ;
+//  - véhicule de secours en intervention (secours.js, giveWay) : les voitures qui le précèdent dans le même sens se
+//    serrent à droite (écart réflexe, s'il y a la place) et lèvent le pied quelques secondes.
+import { VEHICLE_BY_ID, ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
 import { KIND_TRUNK, KIND_PEDESTRIAN, F_ROUND, F_TUNNEL, F_BRIDGE, F_FAST, F_ELEV, F_SERVICE, F_NOAI, F_UTURN, CTL_LOCK, CTL_YIELD } from './graph.js';
@@ -895,6 +897,7 @@ export function createCars(T) {
     if (c.emergT > 0) { c.emergT -= dt; vmax = 0; } // freinage d'urgence
     if (c.holdCd > 0) c.holdCd -= dt;
     if (c.holdT > 0) { c.holdT -= dt; vmax = 0; }
+    if (c.giveT > 0) { c.giveT -= dt; if (vmax > 4) vmax = 4; } // véhicule de secours derrière : on se range au pas
     // distance de sécurité : jamais plus vite que ce qui permet de s'arrêter derrière, et intervalle en temps
     // (2 s sur voie rapide, 1 s en ville) rattrapé en douceur — d'où les ralentissements en accordéon
     if (c.gap < 1e8) {
@@ -997,7 +1000,7 @@ export function createCars(T) {
   /** Remet une voiture (éventuellement accidentée) à l'état neuf, pilotée par le trafic. */
   function resetCar(c) {
     const v = c.v;
-    c.mode = 0; c.sev = 0; c.dodge = c.dodgeTarget = c.dodgeSlope = 0; c.lc = c.lcSlope = 0; c.emergT = 0; c.limpT = 0; c.phase = 0; c.blink = null;
+    c.mode = 0; c.sev = 0; c.dodge = c.dodgeTarget = c.dodgeSlope = 0; c.lc = c.lcSlope = 0; c.emergT = 0; c.limpT = 0; c.phase = 0; c.blink = null; c.giveT = 0;
     v.remote = true; v.driver = 'ai';
     if (v.controls) v.controls.blinker = null;
     if (v.damage > 0 || v.wrecked) { if (v.repair) v.repair(); else { v.damage = 0; v.wrecked = false; } }
@@ -1082,7 +1085,7 @@ export function createCars(T) {
       x: FAR, y: 0, z: FAR, yaw: 0, fx: 0, fz: -1, ele: 0, yFix: 0, lat: 0, halfLen: sp.length * 0.5, halfWid: sp.width * 0.5,
       lockNode: -1, lockGen: 0, forced: false, lock2: -1, lock2Gen: 0, forced2: false, next2: -1,
       t2: { sEnd: 0, nextS: 0, nextLane: 0, theta: 0, curveEst: 0, vCurve: 99, sStop: 0, acc: 0 }, acc: 0, merge: 0, mergeT: 0, leadKind: 0, mk: 0, mSide: 0, mOff: 0, mNx: 0, mNz: 0, mUx: 0, mUz: 1, tp: 0, waitT: 0, stuckT: 0, idleT: 0, blockT: 0, honkT: 0, ignoreT: 0, scanT: 0,
-      gap: 1e9, gapSpeed: 0, blockKind: 0, wantRecycle: false, occ: null, look: null, holdT: 0, holdCd: 0,
+      gap: 1e9, gapSpeed: 0, blockKind: 0, wantRecycle: false, occ: null, look: null, holdT: 0, holdCd: 0, giveT: 0,
       mode: 0, sev: 0, restT: 0, crashAge: 0, resumeT: 0, stay: false, braked: false, fails: 0, limpT: 0, emergT: 0, recS: 0,
       dodge: 0, dodgeTarget: 0, dodgeSlope: 0, passX: 0, passZ: 0, passT: 0, swerveT: 0,
       // files, itinéraire d'anticipation, céder le passage
@@ -1199,7 +1202,7 @@ export function createCars(T) {
   }
   function tryPark(slot, burst) {
     const typeId = slot ? slot.v.typeId : PARK_TYPES[(Math.random() * PARK_TYPES.length) | 0];
-    const spec = VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
+    const spec = ALL_VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
     if (T.areas.parkings > 0 && Math.random() < 0.4 && tryParkLot(slot, burst, typeId, spec)) return true;
     if (!G.randomEdgeNear(T.fx, T.fz, burst ? 25 : 90, 260, tmp, 4)) return false;
     let h = 2 * tmp.e + (Math.random() < 0.5 ? 1 : 0);
@@ -1363,8 +1366,28 @@ export function createCars(T) {
     }
   }
 
+  /**
+   * Véhicule de secours en intervention (secours.js) en (x, y, z), cap (fx, fz) : les voitures qui roulent dans le même
+   * sens devant lui, à moins de `range` m et dans un couloir de 4,5 m de part et d'autre, se serrent à droite (écart
+   * réflexe de 1,2 m au plus, seulement s'il reste de la place sur leur chaussée) et roulent au pas (4 m/s) pendant
+   * `sec` s. Appelé quelques fois par seconde ; ne coûte rien sans véhicule de secours.
+   */
+  function giveWay(x, y, z, fx, fz, range, sec) {
+    const rx = -fz, rz = fx;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (!c.active || c.mode !== 0 || c.y - y > LEVEL || y - c.y > LEVEL) continue;
+      const dx = c.x - x, dz = c.z - z, f = dx * fx + dz * fz;
+      if (f < 1 || f > range) continue;
+      const l = dx * rx + dz * rz;
+      if (l > 4.5 || l < -4.5 || c.fx * fx + c.fz * fz < 0.5) continue;
+      if (c.giveT < sec) c.giveT = sec;
+      if (c.dodgeTarget === 0 && c.phase === 0 && c.lc === 0 && c.merge === 0) { swerve(c, 1, x, z); if (c.dodgeTarget !== 0) c.swerveT = sec + 1; }
+    }
+  }
+
   return {
-    update, onCrash, onHit, onHorn, crashCar, ejectDriver, carWeight, states: cars, active, parked, loose,
+    update, onCrash, onHit, onHorn, crashCar, giveWay, ejectDriver, carWeight, states: cars, active, parked, loose,
     setTargets(nCars, nParked) { targetCars = nCars; targetParked = nParked; },
     get activeCount() { return activeCount; },
     dispose() { while (cars.length) destroy(cars[cars.length - 1]); for (const p of parked) { T.owner.delete(p.v); ctx.vehicles.remove(p.v); } parked.length = 0; },

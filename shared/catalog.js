@@ -20,6 +20,27 @@ export const VEHICLES = [
 export const VEHICLE_BY_ID = Object.fromEntries(VEHICLES.map((v) => [v.id, v]));
 export const STARTER_VEHICLE = 'citadine';
 
+/**
+ * Véhicules de service (police, pompiers) : modèles du trafic uniquement. Volontairement HORS de VEHICLES et de
+ * VEHICLE_BY_ID (catalogue du joueur) : jamais en concession ni au garage, jamais achetables, jamais acceptés par le
+ * serveur comme voiture d'un joueur. `service` = 'police' | 'pompiers' ; `beacon` = rampe lumineuse de série
+ * (allumée par ctx.vehicles.spawn(type, x, z, yaw, { beacon: true }) ou vehicle.setBeacon(true)).
+ * Pour un modèle 3D / une physique, chercher dans ALL_VEHICLE_BY_ID (catalogue + service).
+ */
+export const SERVICE_VEHICLES = [
+  { id: 'police_patrouille', name: 'Patrouille de police', brand: 'Police', service: 'police', beacon: true, price: 0, maxSpeed: 50, accel: 8, brake: 16, grip: 1.05, length: 4.45, width: 1.82, height: 1.47, electric: false, colors: ['#f2f3f5'] },
+  { id: 'police_break', name: 'Break de police', brand: 'Police', service: 'police', beacon: true, price: 0, maxSpeed: 52, accel: 8.5, brake: 16, grip: 1.05, length: 4.75, width: 1.9, height: 1.68, electric: false, colors: ['#1a2540'] },
+  { id: 'police_fourgon', name: 'Fourgon de police', brand: 'Police', service: 'police', beacon: true, price: 0, maxSpeed: 42, accel: 5, brake: 12, grip: 0.95, length: 5.4, width: 2.05, height: 2.55, electric: false, colors: ['#f2f3f5'] },
+  { id: 'police_camion', name: 'Camion de police', brand: 'Police', service: 'police', beacon: true, price: 0, maxSpeed: 32, accel: 3, brake: 9, grip: 0.9, length: 8.6, width: 2.5, height: 3.2, electric: false, colors: ['#1b2a4e'] },
+  { id: 'pompier_vsav', name: 'Ambulance des pompiers', brand: 'Pompiers', service: 'pompiers', beacon: true, price: 0, maxSpeed: 40, accel: 4.5, brake: 11, grip: 0.95, length: 6.3, width: 2.2, height: 2.9, electric: false, colors: ['#c8102e'] },
+  { id: 'pompier_fpt', name: 'Fourgon pompe-tonne', brand: 'Pompiers', service: 'pompiers', beacon: true, price: 0, maxSpeed: 32, accel: 3, brake: 9, grip: 0.9, length: 8.0, width: 2.5, height: 3.2, electric: false, colors: ['#c8102e'] },
+  { id: 'pompier_echelle', name: 'Échelle des pompiers', brand: 'Pompiers', service: 'pompiers', beacon: true, price: 0, maxSpeed: 30, accel: 2.6, brake: 8.5, grip: 0.9, length: 10.0, width: 2.5, height: 3.35, electric: false, colors: ['#c8102e'] },
+  { id: 'pompier_ccf', name: 'Camion feux de forêt', brand: 'Pompiers', service: 'pompiers', beacon: true, price: 0, maxSpeed: 30, accel: 3, brake: 9, grip: 1.0, length: 6.6, width: 2.45, height: 3.2, electric: false, colors: ['#c8102e'] },
+];
+export const SERVICE_VEHICLE_BY_ID = Object.fromEntries(SERVICE_VEHICLES.map((v) => [v.id, v]));
+/** Tous les modèles roulants (catalogue du joueur + service) : modèles 3D, physique, trafic. */
+export const ALL_VEHICLE_BY_ID = { ...VEHICLE_BY_ID, ...SERVICE_VEHICLE_BY_ID };
+
 // ---- L'Atelier (contrat v6) : teintes et klaxons signature --------------------------------------
 // `unlock` = condition de déblocage, lue côté SERVEUR dans des valeurs qui ne décroissent jamais
 // (rien ne se reverrouille) : { level?, streak?, fares?, escapes?, dares?, combo?, stars? }

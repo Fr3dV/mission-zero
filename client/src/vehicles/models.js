@@ -1,8 +1,9 @@
 // Assemblage des modèles 3D : cache de géométries par type, niveaux de détail, API userData.
 import * as THREE from 'three';
-import { VEHICLE_BY_ID } from '@shared/catalog.js';
+import { ALL_VEHICLE_BY_ID as VEHICLE_BY_ID } from '@shared/catalog.js';
 import { DEFS } from './defs.js';
 import { buildCar } from './body.js';
+import { SERVICE_DEFS, buildBox, boxInfo } from './service.js';
 import { getPaint, getMisc, getGlass, createLightsMaterial, CH, ATLAS_UV } from './materials.js';
 import { GeoBuilder, mat } from './geo.js';
 
@@ -36,7 +37,14 @@ export function getCarGeometry(typeId) {
   let c = cache.get(typeId);
   if (c) return c;
   const spec = VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
-  const def = DEFS[spec.id] || DEFS.citadine;
+  const def = DEFS[spec.id] || SERVICE_DEFS[spec.id] || DEFS.citadine;
+  if (def.kind === 'box') {
+    // fourgons et camions de service : générateur de caisses dédié (service.js)
+    const hi = buildBox(spec, def, false), lo = buildBox(spec, def, true, { P: hi.P, out: hi.out });
+    c = { spec, def, hi, lo, info: boxInfo(spec, def, hi, lo, PLATE_COUNT) };
+    cache.set(typeId, c);
+    return c;
+  }
   const hi = buildCar(spec, def, false);
   const lo = buildCar(spec, def, true, { P: hi.P, out: hi.out });
   // points d'ancrage utiles aux effets (phares, feux, roues)
@@ -92,6 +100,8 @@ export function getCarGeometry(typeId) {
         tris: { hi: (hi.paint.attributes.position.count + hi.misc.attributes.position.count + hi.lights.attributes.position.count + hi.glass.attributes.position.count + 4 * hi.wheelGeo.attributes.position.count) / 3, lo: (lo.paint.attributes.position.count + lo.misc.attributes.position.count) / 3 },
       };
     })(),
+    // rampe lumineuse de série (véhicules de service) : dans la géométrie des optiques, pas de gyrophare rapporté
+    ...(def.lightBar ? { lightBar: true } : {}),
 
   };
   c = { spec, def, hi, lo, info };
@@ -126,7 +136,7 @@ export function createMesh(typeId, color) {
   glassHi.receiveShadow = false; glassHi.renderOrder = 3;
 
   const wheels = hi.wheels.map((w) => {
-    const m = new THREE.Mesh(hi.wheelGeo, misc);
+    const m = new THREE.Mesh(w.geo || hi.wheelGeo, misc);   // w.geo : roues jumelées des camions
     m.position.set(w.x, w.y, w.z);
     m.rotation.order = 'YXZ';
     m.rotation.y = w.side > 0 ? 0 : Math.PI;
@@ -153,7 +163,7 @@ export function createMesh(typeId, color) {
     setBeacon(on) {
       on = !!on;
       group.userData.beacon = on;
-      if (on && !beacon) {
+      if (on && !beacon && !c.info.lightBar) {
         const R = c.info.roof;
         beacon = new THREE.Mesh(beaconGeometry(), lightsMat);
         beacon.name = 'gyrophare'; beacon.castShadow = false; beacon.receiveShadow = false;

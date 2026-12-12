@@ -1,6 +1,6 @@
 // Module « véhicules » : modèles procéduraux, physique arcade, collisions, effets.
 // Contrat : voir docs/ARCHITECTURE.md (ctx.vehicles / vehicle).
-import { VEHICLE_BY_ID } from '@shared/catalog.js';
+import { ALL_VEHICLE_BY_ID as VEHICLE_BY_ID } from '@shared/catalog.js';
 import { createMesh, getCarGeometry, PLATE_COUNT } from './models.js';
 import { initPhysics, stepVehicle, collideVehicles, applyImpulse, resetVertical, SAFE_DROP_V } from './physics.js';
 import { initDamage, applyDamage, repairDamage, disposeDamage, IMPACT_MIN } from './damage.js';
@@ -331,8 +331,9 @@ export function createVehicles(ctx) {
       ud.setLights({ head: head ? 1 : 0, drl: hasDriver ? 1 : 0, brake: braking ? 1 : 0, reverse: reverse ? 1 : 0, blinkL: bl ? 1 : 0, blinkR: br ? 1 : 0, sign: v.typeId === 'taxi' ? (night ? 1 : 0.25) : 0 });
     }
 
-    // gyrophare : deux éclats brefs d'un côté, puis de l'autre (cycle de 0,6 s, décalé d'une voiture à l'autre)
-    if (v.beacon && !lod) {
+    // gyrophare : deux éclats brefs d'un côté, puis de l'autre (cycle de 0,6 s, décalé d'une voiture à l'autre) ;
+    // rampe de série des véhicules de service : visible (et clignotante) aussi en LOD
+    if (v.beacon && (!lod || s.info.lightBar)) {
       const ph = ((ctx.time - s.born) * 1.65) % 1, q = (ph * 2) % 1, on = q < 0.3 || (q > 0.45 && q < 0.75) ? 1 : 0;
       ud.flashBeacon(ph < 0.5 ? on : 0, ph < 0.5 ? 0 : on);
     }

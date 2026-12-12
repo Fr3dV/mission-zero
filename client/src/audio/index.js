@@ -26,7 +26,8 @@ const CASH_DELAY = 0.45;     // s : la caisse tombe après la fanfare de réussi
 const HUSH_MS = 1000;        // ms sans bip de toast après un bandeau sonore ou une carte de fin
 const TICK_MAX = 8;          // tics de style par seconde, au plus
 const HONK_FAR_VOL = 0.55;   // plafond de volume du klaxon d'un ami (le sien reste à 1)
-const SIREN_RANGE = 220;     // m : au-delà, la sirène des képis est inaudible
+const SIREN_RANGE = 220;     // m : au-delà, la sirène d'un véhicule d'urgence est inaudible
+const SOUND_SPEED = 343;     // m/s : effet Doppler de la sirène (vitesse radiale lissée, écart plafonné à ±6 %)
 const HONK_RANGE = 140;      // m : portée du klaxon d'un ami (celle de outFor dans 'honk') ; au-delà, rien n'est synthétisé
 const BLIP_RANGE = 120;      // m : portée de la bulle sonore d'un ami
 const PAIR_MS = 80;          // ms : fenêtre d'appariement des deux vehicle:crash d'un même choc voiture contre voiture
@@ -74,7 +75,7 @@ export function createAudio(ctx) {
   const autoFiche = !params?.get?.('autostart') || params?.get?.('fiche') === '1'; // même règle que l'interface (ui/index.js)
   const tickT = new Float64Array(TICK_MAX).fill(-1e9); let tickI = 0, comboN = 0, lastMult = 1, whooshT = -1e9;
   const honkT = new Float64Array(3).fill(-1e9), hornEnd = new Map(); let honkI = 0, myHornEnd = 0;
-  let wantedPrev = false, sirenVeh = null, sirenScan = 0, sirenPan = 0;
+  let wantedPrev = false, sirenVeh = null, sirenPan = 0, sirenD = 0, sirenRad = 0, sirenLastD = 0;
   let tlPrev = null, tlId = null;
   let cdAt = 0, cdJ = -1, cdSrc = '';                       // compte à rebours en cours (Chiche ou tracé) : un seul à la fois
   let photoOpen = false, draftN = 0, cooT = 4, active = 0;  // active : sources ponctuelles en cours (sonde de fuite)
@@ -721,14 +722,23 @@ export function createAudio(ctx) {
     for (let i = 0; i < n; i++) play('bell', { t: i * 1.7, volume: 0.5 });
   });
 
-  // unité de police la plus proche de l'auditeur (pour le panoramique de la sirène) ; appelé 3 fois par seconde au plus
-  function nearestPolice() {
-    const list = ctx.vehicles?.list; let best = null, bd = Infinity;
-    if (list) for (const v of list) {
-      if (!v || v.driver !== 'police' || !v.pos) continue;
+  // véhicule d'urgence gyrophare allumé le plus proche de l'auditeur (unités de police en poursuite, intervention
+  // d'ambiance) : 0 à 5 candidats, aucun parcours de la liste des véhicules. Écrit sirenD (distance) ; null si aucun.
+  function nearestSiren() {
+    let best = null, bd = Infinity;
+    const units = ctx.traffic?.police?.units;
+    if (units) for (let i = 0; i < units.length; i++) {
+      const v = units[i];
+      if (!v || !v.pos || v.beacon === false) continue;
       const dx = v.pos.x - listener.x, dz = v.pos.z - listener.z, d2 = dx * dx + dz * dz;
       if (d2 < bd) { bd = d2; best = v; }
     }
+    const sv = ctx.traffic?.secours?.vehicle;
+    if (sv && sv.pos && sv.beacon !== false) {
+      const dx = sv.pos.x - listener.x, dz = sv.pos.z - listener.z, d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; best = sv; }
+    }
+    sirenD = Math.sqrt(bd);
     return best;
   }
 
@@ -792,17 +802,20 @@ export function createAudio(ctx) {
       G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17), t, 0.5);
       swellT -= dt;
       if (swellT <= 0) { swellT = 1.5 + Math.random() * 3; G.hum.gain.setTargetAtTime(0.05 + Math.random() * 0.12, t, 1.2); }
-      // sirène des képis : niveau selon la distance de l'unité (ctx.traffic.police.dist), panoramique selon sa position
+      // sirènes : le véhicule d'urgence le plus proche (police en poursuite, intervention d'ambiance) est seul audible ;
+      // niveau selon sa distance, panoramique selon sa position, tonalité selon son service (v.siren), hauteur selon sa
+      // vitesse radiale (Doppler)
       let siren = 0;
-      if (ctx.store?.heat?.wanted) {
-        const d = ctx.traffic?.police?.dist;
-        if (d < SIREN_RANGE) {                         // faux pour undefined, NaN et Infinity (aucune unité)
-          const k = 1 - Math.max(0, d - 15) / (SIREN_RANGE - 15); siren = 0.015 + 0.13 * k * k;
-          sirenScan -= dt;
-          if (sirenScan <= 0) { sirenScan = 0.3; sirenVeh = nearestPolice(); }
-          if (sirenVeh?.pos) { const dx = sirenVeh.pos.x - listener.x, dz = sirenVeh.pos.z - listener.z; sirenPan = Math.max(-1, Math.min(1, (dx * right.x + dz * right.z) / Math.max(Math.hypot(dx, dz), 6))) * 0.85; } else sirenPan = 0;
-        }
-      } else if (sirenVeh) { sirenVeh = null; sirenScan = 0; }
+      const sv = nearestSiren();
+      if (sv && sirenD < SIREN_RANGE) {
+        const d = sirenD, k = 1 - Math.max(0, d - 15) / (SIREN_RANGE - 15); siren = 0.015 + 0.13 * k * k;
+        const dx = sv.pos.x - listener.x, dz = sv.pos.z - listener.z;
+        sirenPan = Math.max(-1, Math.min(1, (dx * right.x + dz * right.z) / Math.max(d, 6))) * 0.85;
+        if (sv !== sirenVeh) { sirenVeh = sv; sirenRad = 0; G.siren.setTone(sv.siren || 'police', t); }
+        else if (dt > 1e-4) { const r = (d - sirenLastD) / dt; if (r > -80 && r < 80) sirenRad += (r - sirenRad) * Math.min(1, dt * 4); }
+        sirenLastD = d;
+        G.siren.setPitch(Math.max(0.94, Math.min(1.06, SOUND_SPEED / (SOUND_SPEED + sirenRad))), t);
+      } else if (sirenVeh) { sirenVeh = null; sirenRad = 0; }
       G.siren.set(siren, sirenPan, t);
       // souffle du plané : rien (aucun appel audio) tant que le joueur ne plane pas
       G.glide.set(player?.gliding === true, player?.speed, t);

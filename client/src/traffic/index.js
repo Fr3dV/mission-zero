@@ -3,13 +3,15 @@
 // ctx.quality, de setDensity(0..1), de l'heure du jeu (pointes 7h30–9h et 17h–19h, creux la nuit) et du lieu
 // (type de voies, zones de pois.areas, distance au centre).
 //
-// API : ctx.traffic = { update(dt), setDensity(d), ejectDriver(vehicle, {side}), cars, pedestrians, parked, trams, police, stats, graph }
+// API : ctx.traffic = { update(dt), setDensity(d), ejectDriver(vehicle, {side}), cars, pedestrians, parked, trams, police, secours, stats, graph }
 //   cars        : véhicules IA actifs (objets du module véhicules, driver === 'ai')
 //   pedestrians : états des piétons { active, x, y, z, yaw, group, idle, onRoad, ... }
 //   parked      : voitures garées intactes { v, x, z }
 //   trams       : caisses de tramway actives { active, x, y, z, fx, fz, speed } (rails kind 'tram' ; vide à Paris)
 //   police      : { start(level), setLevel(level), stall(sec), stop(), active, engaged, dist, units } (contrat v6, voir police.js) ;
 //                 seul chemin de commande des unités de police — le trafic n'écoute pas `heat:change`
+//   secours     : interventions d'ambiance (pompiers, police) { trigger(typeId?), stop(), active, vehicle, type, next, runs }
+//                 (voir secours.js) ; sondes : ?secours=now|<typeId>|0, window.__mz.secours(typeId?), window.__mz.police(level)
 //   stats       : { cars, peds, parked, trams, police, ms, msMax, buildMs, graphBytes, carDens, pedDens, carTarget, pedTarget }
 // Événements : écoute `env:time`, `vehicle:hit`, `vehicle:crash`, `player:horn` ; émet `traffic:honk {x, y, z, vehicle}`,
 //   `pedestrian:hit {x, y, z, speed, vehicle, severity: 'bump'|'knockdown', pedestrian}`,
@@ -23,6 +25,7 @@ import { createPedestrians } from './pedestrians.js';
 import { createTrams } from './trams.js';
 import { createNearMiss } from './near.js';
 import { createPolice } from './police.js';
+import { createSecours } from './secours.js';
 
 const BASE = {
   low: { cars: 12, peds: 15, parked: 5 },
@@ -109,6 +112,14 @@ export function createTraffic(ctx) {
   const near = cars ? createNearMiss(T, cars.states) : null;
   let police = null;
   if (hasVehicles) { try { police = createPolice(T); } catch (e) { console.warn('[traffic] police désactivée', e); } }
+  let secours = null;
+  if (hasVehicles) { try { secours = createSecours(T, cars, police ? police.api : null); } catch (e) { console.warn('[traffic] interventions désactivées', e); } }
+  // sondes (captures) : intervention immédiate, flotte de police d'un niveau donné sans passer par les képis
+  if (typeof window !== 'undefined') {
+    const mz = window.__mz || (window.__mz = {});
+    mz.secours = (typeId) => (secours ? secours.api.trigger(typeId) : false);
+    mz.police = (level) => (police ? (level > 0 ? police.api.start(level) : (police.api.stop(), false)) : false);
+  }
 
   const urlD = ctx.params && ctx.params.get && ctx.params.get('traffic');
   let density = urlD != null && urlD !== '' && isFinite(+urlD) ? Math.max(0, Math.min(1, +urlD)) : 1;
@@ -190,6 +201,7 @@ export function createTraffic(ctx) {
     if (trams) trams.update(dt);
     if (near) near.update(dt);
     if (police) police.update(dt);
+    if (secours) secours.update(dt);
 
     if (cars) { stats.cars = cars.activeCount; stats.parked = cars.parked.length; }
     if (peds) stats.peds = peds.activeCount;
@@ -213,7 +225,9 @@ export function createTraffic(ctx) {
     trams: trams ? trams.list : [],
     // Police (contrat v6) : absente si le module véhicules manque — le gameplay se replie alors sur un simple minuteur.
     police: police ? police.api : undefined,
-    _debug: { T, cars, peds, areas, trams, near, police },
-    dispose() { if (police) police.dispose(); if (cars) cars.dispose(); if (peds) peds.dispose(); if (trams && trams.dispose) trams.dispose(); },
+    // Interventions d'ambiance (secours.js) : absentes sans module véhicules.
+    secours: secours ? secours.api : undefined,
+    _debug: { T, cars, peds, areas, trams, near, police, secours },
+    dispose() { if (secours) secours.dispose(); if (police) police.dispose(); if (cars) cars.dispose(); if (peds) peds.dispose(); if (trams && trams.dispose) trams.dispose(); },
   };
 }

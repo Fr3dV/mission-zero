@@ -31,9 +31,19 @@ const SETUP = {
   lambo_huracan: { rear: 0.7, cg: 0.545, gears: 7 },
   lambo_aventador: { rear: 0.7, cg: 0.54, gears: 7 },
   lambo_urus: { rear: 0.6, cg: 0.49, gears: 7 },
+  // véhicules de service (trafic)
+  police_patrouille: { rear: 0, cg: 0.47, gears: 6 },
+  police_break: { rear: 0.5, cg: 0.48, gears: 6 },
+  police_fourgon: { rear: 0, cg: 0.48, gears: 6 },
+  police_camion: { rear: 1, cg: 0.55, gears: 6 },
+  pompier_vsav: { rear: 0, cg: 0.52, gears: 6 },
+  pompier_fpt: { rear: 1, cg: 0.55, gears: 6 },
+  pompier_echelle: { rear: 1, cg: 0.55, gears: 6 },
+  pompier_ccf: { rear: 0.5, cg: 0.52, gears: 6 },
 };
 // Masses en ordre de marche (kg).
-const MASS = { citadine: 1000, taxi: 1500, tesla_model3: 1800, tesla_models: 2160, tesla_cybertruck: 3000, porsche_911: 1650, porsche_taycan: 2300, porsche_cayenne: 2200, lambo_huracan: 1500, lambo_aventador: 1600, lambo_urus: 2200 };
+const MASS = { citadine: 1000, taxi: 1500, tesla_model3: 1800, tesla_models: 2160, tesla_cybertruck: 3000, porsche_911: 1650, porsche_taycan: 2300, porsche_cayenne: 2200, lambo_huracan: 1500, lambo_aventador: 1600, lambo_urus: 2200,
+  police_patrouille: 1400, police_break: 1900, police_fourgon: 3200, police_camion: 15000, pompier_vsav: 4200, pompier_fpt: 14000, pompier_echelle: 16000, pompier_ccf: 13000 };
 const PROP_TAGS = { tree: 1, lamp: 1, feu: 1, banc: 1, morris: 1, kiosque: 1, metro: 1 };
 const RATIOS = {
   5: [0.24, 0.42, 0.61, 0.8, 1],

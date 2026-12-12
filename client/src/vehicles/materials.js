@@ -20,6 +20,18 @@ export const ATLAS_UV = {
   taxi: rectUV(8, 320, 256, 96),
   taxiBack: rectUV(272, 320, 96, 96),
 };
+// Bandeaux de texte des véhicules de service (256×36, couchés à 90° dans la colonne libre x 392..504, y 48..304, loin du
+// texel blanc) : { fond, encre, texte }. textUV(nom, s, t) : s = 0..1 de gauche à droite du texte, t = 0..1 de bas en haut.
+const TEXT_SLOTS = {
+  police: [394, '#1d3f9e', '#ffffff', 'POLICE'],
+  policeW: [432, '#f2f3f5', '#1d3f9e', 'POLICE'],
+  pompiers: [470, '#f4f4f2', '#c8102e', 'POMPIERS'],
+};
+const TEXT_W = 256, TEXT_H = 36, TEXT_Y = 48;
+export function textUV(name, s, t) {
+  const x = (TEXT_SLOTS[name] || TEXT_SLOTS.police)[0];
+  return [(x + 1 + t * (TEXT_H - 2)) / ATLAS, 1 - (TEXT_Y + 1 + s * (TEXT_W - 2)) / ATLAS];
+}
 let _atlas = null;
 function plateText(seed) {
   const L = 'ABCDEFGHJKLMNPQRSTVWXYZ';
@@ -51,6 +63,15 @@ export function getAtlas() {
   g.fillStyle = '#111'; g.font = 'bold 74px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText('TAXI', 136, 372, 230);
   g.fillStyle = '#f6f3e6'; g.fillRect(272, 320, 96, 96);
+  // bandeaux POLICE / POMPIERS (couchés : le haut du texte vers +x de l'atlas)
+  for (const [x, bg, ink, txt] of Object.values(TEXT_SLOTS)) {
+    g.save(); g.translate(x + TEXT_H, TEXT_Y); g.rotate(Math.PI / 2);
+    g.fillStyle = bg; g.fillRect(0, 0, TEXT_W, TEXT_H);
+    g.fillStyle = ink; g.font = 'bold 31px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    if ('letterSpacing' in g) g.letterSpacing = txt.length > 6 ? '3px' : '8px';
+    g.fillText(txt, TEXT_W / 2, TEXT_H / 2 + 2, TEXT_W - 16);
+    g.restore();
+  }
   _atlas = new THREE.CanvasTexture(c);
   _atlas.colorSpace = THREE.SRGBColorSpace; _atlas.anisotropy = 8;
   return _atlas;

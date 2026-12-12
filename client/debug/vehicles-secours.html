@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Mission Zéro — véhicules de service</title>
+  <link rel="icon" href="data:," />
+  <style>
+    html,body{margin:0;height:100%;overflow:hidden;background:#15171b;font-family:system-ui,sans-serif;color:#dde}
+    canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+    #bar{position:fixed;left:10px;top:10px;z-index:2;font-size:12px;background:#000a;padding:8px 10px;border-radius:8px;max-width:70vw;line-height:1.7}
+    #bar a{color:#9cf;margin-right:8px;text-decoration:none}
+    #info{position:fixed;left:10px;bottom:10px;z-index:2;font-size:12px;background:#000a;padding:6px 10px;border-radius:8px}
+  </style>
+  <script type="importmap">
+  { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "@shared/": "/shared/" } }
+  </script>
+</head>
+<body>
+  <div id="bar"></div>
+  <div id="info"></div>
+  <canvas id="c"></canvas>
+  <script type="module">
+    // Véhicules de service : ?id=pompier_fpt | ?all=1 ; &view=front34|side|rear34|front|rear|top|low ; &beacon=0|1|L|R ;
+    // &night=1 ; &lod=1 ; &d=distance ; &ui=0. window.__tris() : triangles HD / LOD par type.
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { SERVICE_VEHICLES, ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
+    import { createMesh, getCarGeometry } from '/src/vehicles/models.js';
+
+    const q = new URLSearchParams(location.search);
+    const all = q.get('all') === '1', night = q.get('night') === '1';
+    const id = ALL_VEHICLE_BY_ID[q.get('id')] ? q.get('id') : 'pompier_fpt';
+    const canvas = document.getElementById('c');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = night ? 0.5 : 1.0;
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(night ? 0x05060a : 0x8d949c);
+    const pm = new THREE.PMREMGenerator(renderer);
+    scene.environment = pm.fromScene(new RoomEnvironment(), 0.03).texture;
+    scene.environmentIntensity = night ? 0.12 : 0.9;
+    const camera = new THREE.PerspectiveCamera(32, innerWidth / innerHeight, 0.1, 500);
+    const key = new THREE.DirectionalLight(0xfff4e6, night ? 0.15 : 2.2); key.position.set(6, 10, -5); key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, { left: -40, right: 40, top: 20, bottom: -20, near: 1, far: 60 }); key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+    scene.add(key);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({ color: night ? 0x1a1b1e : 0x6d7278, roughness: 0.55, metalness: 0.0 }));
+    ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+    const list = all ? SERVICE_VEHICLES.map((v) => v.id) : [id];
+    const cars = [];
+    const GAP = 3.4;
+    list.forEach((tid, i) => {
+      const spec = ALL_VEHICLE_BY_ID[tid];
+      const g = createMesh(tid, q.get('color') || spec.colors[0]);
+      g.position.x = (i - (list.length - 1) / 2) * GAP;
+      g.userData.setLights(night || q.get('lights') === '1' ? { head: 1, drl: 1 } : { drl: 1 });
+      const b = q.get('beacon');
+      if (b && b !== '0') { g.userData.setBeacon(true); g.userData.flashBeacon(b === 'R' ? 0 : 1, b === 'L' ? 0 : 1); }
+      if (q.get('lod') === '1') g.userData.setLOD(true);
+      scene.add(g); cars.push(g);
+    });
+    const span = all ? list.length * GAP : 0;
+    const view = q.get('view') || 'front34';
+    const d = +(q.get('d') || (all ? span * 1.05 + 10 : ALL_VEHICLE_BY_ID[id].length * 1.45 + 3));
+    const VIEWS = {
+      front34: [-0.62 * d, 0.3 * d, -0.78 * d], side: [-d * 1.05, 0.14 * d, 0], rear34: [0.62 * d, 0.3 * d, 0.78 * d], back34: [-0.62 * d, 0.3 * d, 0.78 * d],
+      front: [0, 0.14 * d, -d], rear: [0, 0.14 * d, d], top: [0.001, d * 1.2, 0], low: [-0.55 * d, 0.07 * d, -0.7 * d],
+    };
+    camera.position.set(...(VIEWS[view] || VIEWS.front34));
+    const controls = new OrbitControls(camera, canvas);
+    const ty = all ? 1.0 : Math.min(1.5, ALL_VEHICLE_BY_ID[id].height * 0.45);
+    controls.target.set(0, +(q.get('ty') || ty), 0); controls.update();
+    if (q.get('ui') !== '0') {
+      document.getElementById('bar').innerHTML = `<a href="?all=1">tous</a>` + SERVICE_VEHICLES.map((v) => `<a href="?id=${v.id}">${v.name}</a>`).join('') +
+        '<br>' + ['front34', 'side', 'rear34', 'front', 'rear', 'top', 'low'].map((v) => `<a href="?id=${id}&view=${v}">${v}</a>`).join('') + `<a href="?id=${id}&beacon=1">gyro</a><a href="?id=${id}&night=1&beacon=1">nuit</a><a href="?id=${id}&lod=1">LOD</a>`;
+    } else document.getElementById('bar').style.display = 'none';
+    window.__tris = () => Object.fromEntries(SERVICE_VEHICLES.map((v) => { const t = getCarGeometry(v.id).info.metrics.tris; return [v.id, { hi: Math.round(t.hi), lo: Math.round(t.lo) }]; }));
+    window.__show = { scene, camera, cars, renderer };
+    const info = document.getElementById('info');
+    renderer.setAnimationLoop(() => {
+      renderer.render(scene, camera);
+      const r = renderer.info.render, box = new THREE.Box3().setFromObject(cars[0]), s = box.getSize(new THREE.Vector3());
+      info.textContent = `${list.length} véhicule(s) — ${r.calls} draw calls — ${r.triangles} triangles — ${cars[0].userData.typeId} : ${s.z.toFixed(2)} × ${s.x.toFixed(2)} × ${s.y.toFixed(2)} m`;
+    });
+  </script>
+</body>
+</html>

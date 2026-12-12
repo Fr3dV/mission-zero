@@ -3,7 +3,7 @@
 // vitrage, optiques et détails projetés sur la surface (décalcomanies conformes).
 import * as THREE from 'three';
 import { curve, clamp, lerp, smoothstep, GeoBuilder, mat } from './geo.js';
-import { ATLAS_UV, CH } from './materials.js';
+import { ATLAS_UV, CH, textUV } from './materials.js';
 import { addWheel } from './wheels.js';
 
 const ROWS = 15;
@@ -297,11 +297,13 @@ function addDecal(P, d, out) {
       const st = { ...style, ch: d.ch === 'blink' ? (s > 0 ? CH.BLINK_R : CH.BLINK_L) : d.ch ?? 0 };
       for (const t of tris) {
         const idx = s > 0 ? t : [t[0], t[2], t[1]];
-        const p = [], n = [], uv = uvRect || d.fx ? [] : null;
+        const p = [], n = [], uv = uvRect || d.fx || d.text ? [] : null;
         for (const k of idx) {
           const q = pts[k], m = nrm[k];
           p.push(s * (q[0] + m[0] * lift), q[1] + m[1] * lift, q[2] + m[2] * lift); n.push(s * m[0], m[1], m[2]);
           if (uvRect) { const i = Math.floor(k / W), j = k % W; uv.push(lerp(uvRect[0], uvRect[2], i / nu), lerp(uvRect[1], uvRect[3], j / nv)); }
+          // bandeau de texte de l'atlas (d.text) : u le long du texte, relu à l'endroit sur le flanc miroir
+          else if (d.text) { const i = Math.floor(k / W), j = k % W; uv.push(...textUV(d.text, s > 0 ? i / nu : 1 - i / nu, j / nv)); }
           else if (uv) uv.push(prm[k][0] * fxS, prm[k][1] * fxS);
         }
         target.tri(p, n, st, uv);

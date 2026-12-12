@@ -1,6 +1,6 @@
 // Trafic — police (contrat v6 « képis et police »).
 //
-// Une « unité » est une voiturette bleue à gyrophare, cinématique (ctx.vehicles.spawn remote, driver 'police',
+// Une « unité » est un véhicule de police à gyrophare, cinématique (ctx.vehicles.spawn remote, driver 'police',
 // id 'police:<n>'), ni volable ni dynamique, ignorée par les piétons et par les voitures IA. Elle REJOUE LA TRACE du
 // joueur : sa position (au sol) est échantillonnée toutes les 0,4 s (plus un point à chaque changement de cap), 60 s
 // sont gardées ; l'unité avance le long de cette ligne brisée par setTransform, hauteur comprise (ponts, trémies).
@@ -23,19 +23,27 @@
 // POURSUITE : v + 3 plafonnée, et elle lève le pied dans les virages serrés de la trace — c'est là, et à pleine vitesse
 // en ligne droite, qu'on la sème.
 //
+// Flotte (fleet.js, unitTypesFor) : 1 képi = une patrouille ; 2 = patrouille + break ; 3 = patrouille, break, fourgon et
+// un gros camion. Le camion roule à 70 % de l'allure des autres (speedFactor) mais occupe la rue ; pour un véhicule plus
+// long qu'une berline, les distances de garde, de contrôle (9 m) et d'écart entre unités sont allongées de la moitié de
+// l'excédent de longueur (lengthExtra) — inchangées pour une citadine ou une berline. Type absent du catalogue : citadine
+// bleue (repli de ctx.vehicles.spawn, couleur fallbackColor). Chaque véhicule porte v.siren ('police' | 'police_lourd').
+//
 // La police a UN seul chemin de commande : l'API ci-dessous, appelée par gameplay/heat.js (aucune écoute de heat:change).
 //   ctx.traffic.police = { start(level), setLevel(level), stall(sec), stop(), active, engaged, dist, units }
-//     start(level)   lance la poursuite : 1 unité à 2 képis, 2 à 3 (appelé deux fois = une seule flotte)
-//     setLevel(level) ajuste le nombre d'unités d'une poursuite en cours
+//     start(level)   lance la poursuite : la flotte de unitTypesFor(level) (appelé deux fois = une seule flotte)
+//     setLevel(level) ajuste la flotte d'une poursuite en cours (les types en surnombre, les plus lointains, rentrent)
 //     stall(sec)     l'unité décroche : vitesse × 0,4 pendant sec (figure du joueur) ; sans effet sur une unité en approche
 //     stop()         fin de poursuite : les unités sont retirées
 //     active         une poursuite est en cours ; engaged : une unité est arrivée sur les talons du joueur depuis
 //                    start() (à 25 m, sans détour restant sur son chemin)
 //     dist           distance (m) de l'unité la plus proche, Infinity si aucune ; units : véhicules des unités actives
-// Émet `police:stop {vehicle}` : unité à moins de 9 m du joueur roulant à moins de 1,5 m/s depuis 2 s.
+// Émet `police:stop {vehicle}` : unité à moins de 9 m (+ lengthExtra) du joueur roulant à moins de 1,5 m/s depuis 2 s.
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
 import { KIND_PEDESTRIAN } from './graph.js';
+import { ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
+import { unitTypesFor, missingType, surplusIndex, speedFactor, lengthExtra, sirenKind, fallbackColor } from './fleet.js';
 
 // ---------------------------------------------------------------- réglages (toute la loi de poursuite est ici)
 const TRACE_DT = 0.4;         // période d'échantillonnage de la trace (s)
@@ -72,7 +80,6 @@ const RETIRE_MAX = 12;        // une unité congédiée encore dans le champ res
 const LEVEL = 3;              // écart vertical (m) au-delà duquel on n'est pas au même niveau
 const JUMP = 150;             // téléportation du joueur (m) : trace effacée
 const MAXN = 640;             // nœuds explorés au plus par la recherche d'apparition
-const COLOR = '#1f4fd8';
 const DRIVER = { color: '#1b2a4a', skin: '#e0ac7e', name: 'agent-zero' };
 
 export function createPolice(T) {
@@ -91,6 +98,7 @@ export function createPolice(T) {
   const vehicles = [];  // leurs véhicules (exposé : police.units)
   const retiring = [];  // unités congédiées, encore visibles
   const pool = [];      // états réutilisables (tampons de chemin)
+  let wantTypes = [];   // flotte voulue (types), voir fleet.js
   let active = false, engaged = false, fled = false, dist = Infinity, want = 0, stallT = 0, spawnT = 0, serial = 0, checkT = 1;
   const last = { kind: '', len: 0 }; // dernière apparition (sondes) : 'trace' | 'route' | 'nodes' | 'edge'
   // sorties de locate() / dirAhead()
@@ -159,6 +167,7 @@ export function createPolice(T) {
       v: null, occ: null, pX: new Float32Array(CAP), pY: new Float32Array(CAP), pZ: new Float32Array(CAP), pS: new Float64Array(CAP),
       head: -1, count: 0, i: 0, s: 0, x: 0, y: 0, z: 0, yaw: 0, dx: 0, dz: -1, speed: 0, d: 1e9, rem: 0,
       engaged: false, chase: false, slowT: 0, turnS: 0, inTurn: false, lostT: 0, stopT: 0, stopSent: false, retireT: 0,
+      type: '', spdK: 1, ext: 0, // type d'unité, facteur de vitesse, supplément de distance (véhicule long)
     };
   }
   function pathPush(u, x, y, z) {
@@ -220,7 +229,7 @@ export function createPolice(T) {
   }
   /** Une AUTRE unité est-elle à moins de UNIT_GAP du point (x, z) ? (deux unités ne coupent pas vers le même point) */
   function otherUnitNear(u, x, z) {
-    for (let i = 0; i < units.length; i++) { const o = units[i]; if (o !== u && (o.x - x) * (o.x - x) + (o.z - z) * (o.z - z) < UNIT_GAP * UNIT_GAP) return true; }
+    for (let i = 0; i < units.length; i++) { const o = units[i], gap = UNIT_GAP + u.ext + o.ext; if (o !== u && (o.x - x) * (o.x - x) + (o.z - z) * (o.z - z) < gap * gap) return true; }
     return false;
   }
   /**
@@ -404,13 +413,19 @@ export function createPolice(T) {
     locate(u, u.s);
     if (qdx === 0 && qdz === -1 && dirAhead(u, u.s + 1)) { qdx = aDx; qdz = aDz; }
     u.x = qx; u.y = qy; u.z = qz; u.dx = qdx; u.dz = qdz; u.yaw = G.yawOf(qdx, qdz);
+    const type = missingType(wantTypes, units.map((o) => o.type)) || wantTypes[0] || 'police_patrouille';
     let v = null;
-    try { v = ctx.vehicles.spawn('citadine', u.x, u.z, u.yaw, { remote: true, id: 'police:' + (++serial), color: COLOR, beacon: true, y: u.y }); } catch (e) { v = null; }
+    // type absent du catalogue : citadine (repli du module véhicules) repeinte en bleu ; sinon la livrée du catalogue
+    const opts = { remote: true, id: 'police:' + (++serial), beacon: true, y: u.y };
+    if (!ALL_VEHICLE_BY_ID[type]) opts.color = fallbackColor(type);
+    try { v = ctx.vehicles.spawn(type, u.x, u.z, u.yaw, opts); } catch (e) { v = null; }
     if (!v) { pool.push(u); return false; }
     v.driver = 'police';
+    v.siren = sirenKind(type); // tonalité de la sirène (audio)
     if (v.setBeacon) v.setBeacon(true); // (sans gyrophare livré par le module véhicules : simple citadine bleue)
     u.v = v; u.occ = null;
-    u.speed = Math.max(APPROACH_MIN, Math.min(APPROACH_MAX, vP + APPROACH_PLUS)); // elle arrive lancée
+    u.type = type; u.spdK = speedFactor(type); u.ext = lengthExtra(v.spec && v.spec.length);
+    u.speed = u.spdK * Math.max(APPROACH_MIN, Math.min(APPROACH_MAX, vP + APPROACH_PLUS)); // elle arrive lancée
     u.engaged = false; u.chase = false; u.slowT = 0; u.turnS = 0; u.inTurn = false; u.lostT = 0; u.stopT = 0; u.stopSent = false; u.retireT = 0;
     u.d = Math.hypot(u.x - lx, u.y - ly, u.z - lz); u.rem = pathEnd(u) - u.s;
     seat(u);
@@ -438,23 +453,22 @@ export function createPolice(T) {
     u.speed = 0; u.retireT = RETIRE_MAX;
     retiring.push(u);
   }
-  const countFor = (level) => (level >= 3 ? 2 : 1);
 
   // ---------------------------------------------------------------- conduite d'une unité
   function drive(u, dt) {
     let end = pathEnd(u);
     const ex = lx - u.x, ey = ly - u.y, ez = lz - u.z, d = Math.sqrt(ex * ex + ey * ey + ez * ez);
-    const level = ey < LEVEL && ey > -LEVEL;
-    if (level && d <= ENGAGE) {
+    const level = ey < LEVEL && ey > -LEVEL, ext = u.ext;
+    if (level && d <= ENGAGE + ext) {
       // joueur en vue, tout près, mais le chemin fait encore un détour (il a fait demi-tour, bouclé…) : dès qu'il
       // s'éloigne ou s'arrête, elle coupe vers la trace toute proche ; elle n'est « engagée » qu'une fois sur ses talons
-      let detour = end - u.s > d + CUT_SKIP;
-      if (detour && (vP < STOP_SPEED || pvx * ex + pvz * ez > 0) && shortcut(u)) { end = pathEnd(u); detour = end - u.s > d + CUT_SKIP; }
+      let detour = end - u.s > d + CUT_SKIP + ext;
+      if (detour && (vP < STOP_SPEED || pvx * ex + pvz * ez > 0) && shortcut(u)) { end = pathEnd(u); detour = end - u.s > d + CUT_SKIP + ext; }
       if (!u.engaged && !detour) { u.engaged = true; engaged = true; }
     }
     // engagée, elle passe à la loi de poursuite au premier contact — ou tout de suite si le joueur a déjà pris la fuite
     // (une fuite lancée avant son arrivée ne lui offre pas le pare-chocs)
-    if (u.engaged && !u.chase && ((level && d < CONTACT) || fled)) u.chase = true;
+    if (u.engaged && !u.chase && ((level && d < CONTACT + ext) || fled)) u.chase = true;
     // loi de vitesse : approche, puis poursuite plafonnée (v + 3 : elle regagne du terrain tant que le joueur roule sous vCap)
     let vt;
     if (!u.chase) { vt = vP + APPROACH_PLUS; if (vt < APPROACH_MIN) vt = APPROACH_MIN; if (vt > APPROACH_MAX) vt = APPROACH_MAX; }
@@ -467,19 +481,20 @@ export function createPolice(T) {
     } else u.inTurn = false;
     if (u.slowT > 0) { u.slowT -= dt; if (u.chase) vt = Math.max(vt * TURN_K, Math.min(vt, TURN_FLOOR)); }
     if (stallT > 0 && u.engaged) vt *= STALL_K;
-    if (vt > u.speed) { u.speed += ACCEL * dt; if (u.speed > vt) u.speed = vt; }
+    vt *= u.spdK; // gros camion : 70 % de l'allure des autres, en toutes circonstances
+    if (vt > u.speed) { u.speed += ACCEL * u.spdK * dt; if (u.speed > vt) u.speed = vt; }
     else { u.speed -= DECEL * dt; if (u.speed < vt) u.speed = vt; }
     // distance de sécurité : elle se cale à ~8 m derrière le joueur (jamais à moins de 7 m), et derrière l'unité qui la précède
     if (level) {
       const away = d > 0.5 ? (pvx * ex + pvz * ez) / d : 0;
-      const lim = (away > 0 ? away : 0) + Math.sqrt(8 * (d > HOLD_DIST ? d - HOLD_DIST : 0));
+      const hold = HOLD_DIST + ext, lim = (away > 0 ? away : 0) + Math.sqrt(8 * (d > hold ? d - hold : 0));
       if (lim < u.speed) u.speed = lim;
     }
     for (let i = 0; i < units.length; i++) {
       const o = units[i];
       if (o === u || o.rem >= u.rem) continue; // seulement celle qui est devant sur le chemin
       // (plus près que l'écart voulu — deux raccourcis vers la même rue : elle se laisse distancer jusqu'à le retrouver)
-      const g = Math.hypot(o.x - u.x, o.y - u.y, o.z - u.z), lim = g > UNIT_GAP ? o.speed + Math.sqrt(8 * (g - UNIT_GAP)) : o.speed * g / UNIT_GAP;
+      const gap = UNIT_GAP + ext + o.ext, g = Math.hypot(o.x - u.x, o.y - u.y, o.z - u.z), lim = g > gap ? o.speed + Math.sqrt(8 * (g - gap)) : o.speed * g / gap;
       if (lim < u.speed) { u.speed = lim; if (o.chase && u.engaged) u.chase = true; } // (tenue derrière une unité en poursuite, elle n'ira pas au contact : elle l'est aussi)
     }
     // avance le long du chemin
@@ -491,7 +506,7 @@ export function createPolice(T) {
       const fx = lx - qx, fy = ly - qy, fz = lz - qz;
       nd = Math.sqrt(fx * fx + fy * fy + fz * fz);
     }
-    if (level && nd < MIN_DIST && nd < d) { u.speed = 0; nd = d; } // ce pas la rapprocherait trop : elle reste où elle est
+    if (level && nd < MIN_DIST + ext && nd < d) { u.speed = 0; nd = d; } // ce pas la rapprocherait trop : elle reste où elle est
     else {
       u.i = qi; u.s = ns; u.x = qx; u.z = qz; u.dx = qdx; u.dz = qdz;
       // hauteur : celle de la trace, recalée sur la surface du module ville si elle est toute proche
@@ -509,7 +524,7 @@ export function createPolice(T) {
     v.setTransform(u.x, u.z, u.yaw, u.speed, u.y);
     v.pos.y = u.y;
     // contrôle : tout près d'un joueur quasi arrêté depuis 2 s (une émission par arrêt)
-    if (level && nd < STOP_DIST && vP < STOP_SPEED) {
+    if (level && nd < STOP_DIST + ext && vP < STOP_SPEED) {
       u.stopT += dt;
       if (u.stopT >= STOP_TIME && !u.stopSent) { u.stopSent = true; return true; }
     } else { u.stopT = 0; u.stopSent = false; }
@@ -555,19 +570,19 @@ export function createPolice(T) {
   }
 
   const api = {
-    /** Lance la poursuite (1 unité à 2 képis, 2 à 3). Appelé pendant une poursuite : simple setLevel. */
+    /** Lance la poursuite (flotte de unitTypesFor(level)). Appelé pendant une poursuite : simple setLevel. */
     start(level) {
       if (active) { api.setLevel(level); return true; }
-      active = true; engaged = false; fled = false; stallT = 0; want = countFor(level);
+      active = true; engaged = false; fled = false; stallT = 0; wantTypes = unitTypesFor(level); want = wantTypes.length;
       spawnT = spawnUnit() ? RESPAWN : 0.2; // la première unité part tout de suite (sinon nouvel essai dans 0,2 s)
       return true;
     },
     setLevel(level) {
       if (!active) return;
-      want = countFor(level);
-      while (units.length > want) { // la plus lointaine rentre au poste
-        let k = 0;
-        for (let i = 1; i < units.length; i++) if (units[i].d > units[k].d) k = i;
+      wantTypes = unitTypesFor(level); want = wantTypes.length;
+      for (;;) { // les types en surnombre rentrent au poste, la plus lointaine d'abord
+        const k = surplusIndex(wantTypes, units.map((o) => o.type), units.map((o) => o.d));
+        if (k < 0) break;
         dismiss(k);
       }
     },
@@ -581,6 +596,8 @@ export function createPolice(T) {
     get engaged() { return engaged; },
     get dist() { return dist; },
     get units() { return vehicles; },
+    /** Types voulus pour la poursuite en cours (sondes). */
+    get fleet() { return wantTypes.slice(); },
   };
 
   return {
