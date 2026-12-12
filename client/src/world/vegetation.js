@@ -1,11 +1,34 @@
 // Arbres : platanes d'alignement le long des avenues/boulevards/quais et arbres de parc.
-// Instanciés par tuile, deux niveaux de détail (proche / lointain) partageant les mêmes matrices.
-import { baseHeightAt } from '@shared/terrain.js';
+// Instanciés par tuile, deux niveaux de détail (proche / lointain) triés ARBRE PAR ARBRE selon la distance réelle
+// (contrat v7) : un tampon SOURCE des matrices par tuile, indexé par rec.j (lu et écrit par damage.js), et deux tampons
+// compactés « proche » / « lointain », reremplis seulement pour les tuiles qui croisent l'anneau Q.treeNear × 1,1.
+import { baseHeightAt, heightAt } from '@shared/terrain.js';
 import { TILE, tileKeyI, mulberry32, hash2, bucketByTile } from './util.js';
 import { C_GRASS, C_FOREST, C_GARDEN, C_FIELD, C_PITCH } from './masks.js';
 import { createLeafTextures } from './textures.js';
 import { Y_WALK } from './streets.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// Enveloppe du houppier (géométrie ci-dessous, échelle 1) : sommet ≈ 15,5 m (LOD lointain : cy + 2,4 + 2,9 × 1,15),
+// rayon horizontal ≈ 4,6 m (masses latérales à 0,72 RX + 2,6 m de rayon).
+export const CROWN_TOP = 15.5, CROWN_R = 4.6;
+const RING = (() => { const a = [[0, 0]]; for (let k = 0; k < 4; k++) a.push([Math.cos(k * Math.PI / 2 + Math.PI / 4) * 0.5, Math.sin(k * Math.PI / 2 + Math.PI / 4) * 0.5]); for (let k = 0; k < 8; k++) a.push([Math.cos(k * Math.PI / 4), Math.sin(k * Math.PI / 4)]); return a; })();
+/**
+ * Le houppier d'un arbre (pied en (x, y, z), sommet à yTop, rayon R) est-il traversé par une surface surélevée (tablier
+ * de pont routier, rampe, viaduc) ? On sonde 13 points de son emprise : surf(px, pz, yTop) rend la surface praticable la
+ * plus haute sous yTop + 1,2 (couche de relief, comme heightAt) ; elle coupe le houppier si elle dépasse à la fois le sol
+ * nu de ce point (base) et le pied de l'arbre d'au moins 1 m. skip(px, pz) : point à ignorer (dans un immeuble : toits).
+ * Fonction pure (testée sous Node).
+ */
+export function crownBlocked(x, z, y, yTop, R, surf, base, skip) {
+  for (const [u, v] of RING) {
+    const px = x + u * R, pz = z + v * R;
+    if (skip && skip(px, pz)) continue;
+    const h = surf(px, pz, yTop);
+    if (h > y + 1.0 && h > base(px, pz) + 0.5 && h < yTop + 1.2) return true;
+  }
+  return false;
+}
 
 function treeGeometry(THREE, lod, seed) {
   const rnd = mulberry32(seed);
@@ -134,13 +157,44 @@ vec4 leafB = texture2D(map, vTP.zy * 0.083 + 0.3) * tw.x + texture2D(map, vTP.xz
   SOW[C_GRASS] = realTrees ? 20 : 13; KEEP[C_GRASS] = 1; SOW[C_FOREST] = 8.5; KEEP[C_FOREST] = 0.9; SOW[C_GARDEN] = 21; KEEP[C_GARDEN] = 0.5; SOW[C_FIELD] = 0; SOW[C_PITCH] = 0;
 
   const loaded = new Map();
+  let anyDirty = true, lcx = Infinity, lcy = Infinity, lcz = Infinity, nearDrawn = 0, farDrawn = 0;
+  const R_NEAR = Q.treeNear, R_OUT = Q.treeNear * 1.1; // hystérésis de 10 %
+  const debug = { allNear: false }; // mise au point (sondes) : ancien comportement, toute la tuile proche en détail proche
+  /**
+   * Recopie le tampon source d'une tuile vers ses deux tampons compactés. mixed : choix arbre par arbre selon la distance
+   * 3D à la caméra ; sinon tout en lointain. Une matrice nulle (arbre arraché) ne va dans aucun des deux.
+   */
+  function refill(t, cam, mixed) {
+    const n = t.n, S = t.srcM, C = t.srcC, P = t.pos, F = t.flag;
+    const nm = t.near.instanceMatrix.array, fm = t.far.instanceMatrix.array, nc = t.near.instanceColor.array, fc = t.far.instanceColor.array;
+    const r0 = R_NEAR * R_NEAR, r1 = R_OUT * R_OUT;
+    let kn = 0, kf = 0;
+    for (let j = 0; j < n; j++) {
+      const o = j * 16;
+      if (S[o] === 0 && S[o + 5] === 0 && S[o + 10] === 0) { F[j] = 0; continue; }
+      let nr = 0;
+      if (mixed) { const dx = P[j * 3] - cam.x, dy = P[j * 3 + 1] - cam.y, dz = P[j * 3 + 2] - cam.z, d2 = dx * dx + dy * dy + dz * dz; nr = debug.allNear ? 1 : d2 < r0 ? 1 : d2 > r1 ? 0 : F[j]; }
+      F[j] = nr;
+      if (nr) { const q = kn * 16; for (let k = 0; k < 16; k++) nm[q + k] = S[o + k]; nc[kn * 3] = C[j * 3]; nc[kn * 3 + 1] = C[j * 3 + 1]; nc[kn * 3 + 2] = C[j * 3 + 2]; kn++; }
+      else { const q = kf * 16; for (let k = 0; k < 16; k++) fm[q + k] = S[o + k]; fc[kf * 3] = C[j * 3]; fc[kf * 3 + 1] = C[j * 3 + 1]; fc[kf * 3 + 2] = C[j * 3 + 2]; kf++; }
+    }
+    if (kn || t.near.count) { t.near.instanceMatrix.needsUpdate = true; t.near.instanceColor.needsUpdate = true; }
+    t.far.instanceMatrix.needsUpdate = true; t.far.instanceColor.needsUpdate = true;
+    t.near.count = kn; t.far.count = kf; t.state = mixed ? 2 : 1; t.dirty = false;
+  }
   const dummy = new THREE.Object3D(), col3 = new THREE.Color(), o = { _k: 0 };
+  // arbres écartés parce que leur houppier traverserait un ouvrage (tablier, rampe) : edgeDistance(.., false) ne voit
+  // que le niveau du sol, un arbre planté sous un pont routier passait donc le filtre (feuillage dans la chaussée)
+  let underDeck = 0;
+  const inBld0 = (px, pz) => bld.inBuilding(px, pz, 0);
   /** Générateur : arbres de la tuile (ix, iz). Retourne { near, far, sphere, col (collisions), recs } ou null. */
   function* buildTile(ix, iz) {
     const key = tileKeyI(ix, iz), variant = (ix * 3 + iz * 5) & 1, ox = ix * TILE, oz = iz * TILE;
     const A = [], recs = [], col = [];
     const add = (x, z, scale, y) => {
       const h1 = hash2(Math.round(x * 13), Math.round(z * 13)), h2 = hash2(Math.round(z * 17) + 3, Math.round(x * 17));
+      const sy = scale * (0.92 + 0.16 * (0.86 + h1 * 0.22));   // échelle verticale de la matrice (voir plus bas)
+      if (crownBlocked(x, z, y, y + CROWN_TOP * sy, CROWN_R * scale, heightAt, baseHeightAt, inBld0)) { underDeck++; return; }
       A.push(x, y, z, h1 * 6.283, scale, 0.82 + h2 * 0.3, 0.86 + h1 * 0.22);
       const rec = { type: 'tree', x, y, z, scale, variant, group: null, j: recs.length, tileRef: null };
       recs.push(rec);
@@ -205,37 +259,71 @@ vec4 leafB = texture2D(map, vTP.zy * 0.083 + 0.3) * tw.x + texture2D(map, vTP.xz
       yield;
     }
     const cnt = recs.length; if (!cnt) return null;
-    const near = new THREE.InstancedMesh(geoNear[variant], mat, cnt);
-    let cx = 0, cy = 0, cz = 0;
+    // tampon source (matrices, couleurs, centres) indexé par rec.j ; les deux maillages dessinent des tampons compactés
+    const srcM = new Float32Array(cnt * 16), srcC = new Float32Array(cnt * 3), pos = new Float32Array(cnt * 3);
+    let cx = 0, cy = 0, cz = 0, x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let j = 0; j < cnt; j++) {
       const b = j * 7;
       dummy.position.set(A[b], A[b + 1], A[b + 2]); dummy.rotation.set(0, A[b + 3], 0); dummy.scale.set(A[b + 4], A[b + 4] * (0.92 + 0.16 * A[b + 6]), A[b + 4]); dummy.updateMatrix();
-      near.setMatrixAt(j, dummy.matrix);
-      near.setColorAt(j, col3.setRGB(A[b + 5] * tint[0], A[b + 6] * tint[1], A[b + 5] * tint[2]));
+      dummy.matrix.toArray(srcM, j * 16);
+      col3.setRGB(A[b + 5] * tint[0], A[b + 6] * tint[1], A[b + 5] * tint[2]).toArray(srcC, j * 3);
+      const py = A[b + 1] + 6 * A[b + 4]; // mi-hauteur de l'arbre : point de mesure de la distance réelle
+      pos[j * 3] = A[b]; pos[j * 3 + 1] = py; pos[j * 3 + 2] = A[b + 2];
+      if (A[b] < x0) x0 = A[b]; if (A[b] > x1) x1 = A[b]; if (A[b + 2] < z0) z0 = A[b + 2]; if (A[b + 2] > z1) z1 = A[b + 2]; if (py < y0) y0 = py; if (py > y1) y1 = py;
       cx += A[b]; cy += A[b + 1]; cz += A[b + 2];
     }
     cx /= cnt; cy /= cnt; cz /= cnt; let r2 = 0;
     for (let j = 0; j < cnt; j++) r2 = Math.max(r2, (A[j * 7] - cx) ** 2 + (A[j * 7 + 1] - cy) ** 2 + (A[j * 7 + 2] - cz) ** 2);
     const sphere = new THREE.Sphere(new THREE.Vector3(cx, cy + 7, cz), Math.sqrt(r2) + 14);
-    const far = new THREE.InstancedMesh(geoFar[variant], mat, cnt);
-    far.instanceMatrix = near.instanceMatrix; far.instanceColor = near.instanceColor;
-    for (const m of [near, far]) { m.boundingSphere = sphere; m.matrixAutoUpdate = false; m.receiveShadow = true; m.name = 'arbres'; m.visible = false; scene.add(m); }
+    const near = new THREE.InstancedMesh(geoNear[variant], mat, cnt), far = new THREE.InstancedMesh(geoFar[variant], mat, cnt);
+    for (const m of [near, far]) {
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cnt * 3), 3); m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      m.count = 0; m.boundingSphere = sphere; m.matrixAutoUpdate = false; m.receiveShadow = true; m.name = 'arbres'; m.visible = false; scene.add(m);
+    }
     near.castShadow = Q.shadows; far.castShadow = false;
-    const t = { near, far, sphere, col, recs, key, n: cnt, shapes: null };
+    const t = { near, far, sphere, col, recs, key, n: cnt, shapes: null, srcM, srcC, pos, flag: new Uint8Array(cnt), box: [x0, x1, z0, z1, y0, y1], state: 0, dirty: true, src: null };
+    // même interface qu'un InstancedMesh pour damage.js, adossée au tampon source : toute écriture marque la tuile « à recopier »
+    t.src = {
+      setMatrixAt(j, m) { m.toArray(srcM, j * 16); },
+      getMatrixAt(j, m) { m.fromArray(srcM, j * 16); },
+      getColorAt(j, c) { c.fromArray(srcC, j * 3); },
+      instanceMatrix: { set needsUpdate(v) { if (v) { t.dirty = true; anyDirty = true; } }, get needsUpdate() { return t.dirty; } },
+    };
     for (const rec of recs) { rec.group = t; rec.tileRef = t; }
+    anyDirty = true;
     loaded.set(key, t);
     return t;
   }
   return {
     mat, geoFar, geoNear, realTrees, loaded, buildTile,
     has: () => true,
-    dispose(t) { if (!t) return; scene.remove(t.near); scene.remove(t.far); t.near.dispose(); loaded.delete(t.key); },
+    dispose(t) { if (!t) return; scene.remove(t.near); scene.remove(t.far); t.near.dispose(); t.far.dispose(); loaded.delete(t.key); },
+    /** Instances dessinées à la dernière image dans chaque niveau de détail. */
+    drawn: () => ({ near: nearDrawn, far: farDrawn }), debug,
+    /** Force une recopie de toutes les tuiles à la prochaine image (mise au point). */
+    invalidate() { for (const t of loaded.values()) t.dirty = true; anyDirty = true; },
     count() { let c = 0; for (const t of loaded.values()) c += t.n; return c; },
+    /** Arbres écartés (houppier traversé par un ouvrage) depuis le démarrage. */
+    underDeck: () => underDeck,
     update(cam) {
+      // recopie : seulement quand la caméra a bougé de plus de 10 m (hauteur comprise) ou qu'une tuile est marquée
+      const moved = Math.abs(cam.x - lcx) + Math.abs(cam.y - lcy) + Math.abs(cam.z - lcz) > 10, pass = moved || anyDirty;
+      if (moved) { lcx = cam.x; lcy = cam.y; lcz = cam.z; }
+      anyDirty = false; nearDrawn = 0; farDrawn = 0;
       for (const g of loaded.values()) {
-        const d = Math.hypot(g.sphere.center.x - cam.x, g.sphere.center.z - cam.z) - g.sphere.radius;
-        g.near.visible = d < Q.treeNear;
-        g.far.visible = !g.near.visible && d < Q.treeDist;
+        if (pass) {
+          // la tuile croise-t-elle l'anneau proche ? distance 3D minimale de la caméra à la boîte de ses arbres
+          const b = g.box, dx = cam.x < b[0] ? b[0] - cam.x : cam.x > b[1] ? cam.x - b[1] : 0, dz = cam.z < b[2] ? b[2] - cam.z : cam.z > b[3] ? cam.z - b[3] : 0, dy = cam.y < b[4] ? b[4] - cam.y : cam.y > b[5] ? cam.y - b[5] : 0;
+          const mixed = debug.allNear ? Math.hypot(g.sphere.center.x - cam.x, g.sphere.center.z - cam.z) - g.sphere.radius < Q.treeNear : dx * dx + dy * dy + dz * dz < (R_OUT + 12) * (R_OUT + 12);
+          if (mixed) { if (moved || g.dirty || g.state !== 2) refill(g, cam, true); }
+          else if (g.dirty || g.state !== 1) refill(g, cam, false);
+        }
+        // coupure lointaine en distance HORIZONTALE (aucun arbre ne disparaît quand on monte)
+        const vis = Math.hypot(g.sphere.center.x - cam.x, g.sphere.center.z - cam.z) - g.sphere.radius < Q.treeDist;
+        g.near.visible = vis && g.near.count > 0;
+        g.far.visible = vis && g.far.count > 0;
+        if (vis) { nearDrawn += g.near.count; farDrawn += g.far.count; }
       }
     },
   };

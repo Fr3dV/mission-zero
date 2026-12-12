@@ -8,6 +8,39 @@ import { P, slab, wing, court, pavilion, arcadeShape, Water } from '../kit.js';
 const FLOORS = [{ h: 9, arch: true, w: 2.7, wh: 4.9, sill: 1.3, lit: 0.5 }, { h: 8.5, w: 2.2, wh: 5, sill: 1.6, lit: 0.45 }, { h: 6.5, w: 1.9, wh: 3, sill: 1.6, lit: 0.3 }];
 const WING = { dep: 20, floors: FLOORS, bay: 5.6, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true };
 const Z0 = -128, Z1 = 85;            // extrémités est et ouest des massifs de la cour Napoléon
+// Façades extérieures calées sur la voirie (repère du Louvre ; celui du Carrousel est décalé de XO = -0,8 en x) : bord du
+// trottoir côté Louvre relevé sur le réseau OSM, (z, x). Rue de Rivoli au nord (bâtiment vers +x), Quai François-
+// Mitterrand au sud (bâtiment vers -x ; le quai s'infléchit à l'est, z < -108, et à l'ouest, z > 346). Chaque aile
+// droite est posée sur une ligne qui ne mord le trottoir en aucun point relevé (voir edgeLine), sa collision
+// (demi-épaisseur + 0,3) à 0,4 m du bord : la façade nord suit Rivoli (ailes Richelieu, Rohan), comme le vrai Louvre.
+export const RIVOLI = [[-154, -128.6], [-130, -131.4], [-107, -134.3], [-47, -141.4], [0.6, -147.3], [84, -157.1], [143, -163.8], [203, -170.6], [263, -177.3], [316.5, -183.3], [334.4, -185.3], [352.3, -187.3]];
+export const QUAI = [[-143, 133.1], [-131, 135.4], [-119, 137.7], [-108, 139.8], [-48, 140.3], [11, 140.9], [83, 141.6], [143, 142.1], [202, 143.4], [262, 144.8], [322, 146.2], [346, 146.6], [357.4, 144.9], [369, 143.2]];
+const lerpT = (T, z) => {
+  let i = 1; while (i < T.length - 1 && z > T[i][0]) i++;
+  const [za, xa] = T[i - 1], [zb, xb] = T[i]; return xa + ((xb - xa) * (z - za)) / (zb - za);
+};
+/** Droite (z -> x) entre z0 et z1 qui reste du côté du bâtiment (sgn = +1 : bâtiment vers +x) de tous les points relevés. */
+export function edgeLine(T, z0, z1, sgn) {
+  const a = lerpT(T, z0), b = lerpT(T, z1), at = (z) => a + ((b - a) * (z - z0)) / (z1 - z0);
+  let sh = 0; for (const z of [z0, z1, ...T.map((p) => p[0]).filter((z) => z > z0 && z < z1)]) sh = Math.max(sh, sgn * (lerpT(T, z) - at(z)));
+  return (z) => at(z) + sgn * sh;
+}
+/** Bord extrême du trottoir sur [z0, z1] (le plus proche du bâtiment) : pour un pavillon d'équerre. */
+export const edgeMost = (T, z0, z1, sgn) => { let e = sgn * -Infinity; for (const z of [z0, z1, ...T.map((p) => p[0]).filter((z) => z > z0 && z < z1)]) e = sgn > 0 ? Math.max(e, lerpT(T, z)) : Math.min(e, lerpT(T, z)); return e; };
+const GAP = 0.4;                                        // collision -> bord du trottoir
+const axisN = (z0, z1, half) => { const l = edgeLine(RIVOLI, z0, z1, 1); return (z) => l(z) + half + GAP; };
+const axisS = (z0, z1, half) => { const l = edgeLine(QUAI, z0, z1, -1); return (z) => l(z) - half - GAP; };
+const GALERIE = axisS(85, 320, 10.3);                   // Grande Galerie (Carrousel), dep 20
+const ROHAN = axisN(85, 320, 10.3);
+// ailes extérieures de la cour Napoléon (dep 18), par tronçons droits [z0, z1, axe(z)] : Richelieu d'un seul tenant le
+// long de Rivoli ; Denon en deux tronçons, le quai s'infléchissant à l'est de z = -104
+const OUTER = { '-1': [[Z0, Z1, axisN(Z0, Z1, 9.3)]], '1': [[Z0, -104, axisS(Z0, -104, 9.3)], [-104, Z1, axisS(-104, Z1, 9.3)]] };
+const outerAt = (sx, z) => { for (const [a, b, f] of OUTER[sx]) if (z >= a && z <= b) return f(z); return NaN; };
+// aile droite d'un point à un autre (repère local courant) ; gates : positions des passages en z absolu
+function segWing(m, x0, z0, x1, z1, o, gatesZ = [], gw = 9, gh = 9) {
+  const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz), zc = (z0 + z1) / 2;
+  wing(m, (x0 + x1) / 2, zc, Math.atan2(-dz, dx), { ...o, len, gates: gatesZ.map((z) => ({ x: (z - zc) * len / dz, w: gw, h: gh })) });
+}
 
 export function buildLouvre(m) {
   const { B, kit, far } = m;
@@ -37,11 +70,11 @@ export function buildLouvre(m) {
   // ---- massifs Richelieu (-X) et Denon (+X) : aile sur cour, aile extérieure, ailes transversales (cours intérieures) ----
   const len = Z1 - Z0, zc = (Z0 + Z1) / 2;
   for (const sx of [-1, 1]) {
-    const xi = sx * 68, xo = sx > 0 ? 134 : -127;
+    const xi = sx * 68, xo = (z) => outerAt(sx, z);
     // passage piéton (côté Rivoli : passage Richelieu ; côté Seine : porte des Lions suggérée)
     const gates = [{ x: -(30 - zc) * 1, w: 9, h: 9 }];
-    wing(m, xi, zc, Math.PI / 2, { ...WING, len, gates }); wing(m, xo, zc, Math.PI / 2, { ...WING, len, dep: 18, gates });
-    for (const z of [Z0 + 9, -20, Z1 - 9]) wing(m, (xi + xo) / 2, z, 0, { ...WING, len: Math.abs(xo - xi) - 19, dep: 16, pil: false, chimneys: false });
+    wing(m, xi, zc, Math.PI / 2, { ...WING, len, gates }); for (const [a, b, f] of OUTER[sx]) segWing(m, f(b), b, f(a), a, { ...WING, dep: 18 }, [30].filter((z) => z > a && z < b));
+    for (const z of [Z0 + 9, -20, Z1 - 9]) wing(m, (xi + xo(z)) / 2, z, 0, { ...WING, len: Math.abs(xo(z) - xi) - 19, dep: 16, pil: false, chimneys: false });
     pavilion(B, xi, -20, Math.PI / 2, { w: 30, h: 31 }); m.collide.box(xi, -20, 12.8, 15.2);                 // Richelieu / Denon
     for (const z of [Z0 + 4, Z1]) { pavilion(B, xi, z, Math.PI / 2); m.collide.box(xi, z, 12.8, 13.8); }     // Colbert, Turgot / Daru, Mollien
   }
@@ -68,7 +101,7 @@ export function buildCourCarree(m) {
 }
 
 export function buildCarrousel(m) {
-  const { B } = m, S = P.stone, ZO = -229;     // décalage : coordonnées du Louvre -> locales (origine = arc du Carrousel)
+  const { B } = m, S = P.stone, ZO = -229, XO = -0.8;     // décalage : coordonnées du Louvre -> locales (origine = arc du Carrousel)
   // ---- arc de triomphe du Carrousel (23 × 19 × 7,3 m) ----
   const arches = [{ x: 0, w: 4.6, h: 9 }, { x: -6.9, w: 2.9, h: 6.4 }, { x: 6.9, w: 2.9, h: 6.4 }];
   B.extrude(S, arcadeShape(-11.5, 11.5, 12.2, arches), 7.3, 0, 0, -3.65);
@@ -84,10 +117,12 @@ export function buildCarrousel(m) {
   for (const x of [-10.2, -4.6, 4.6, 10.2]) m.collide.box(x, 0, 1.4, 4.2);
   // ---- ailes ouest : Rivoli (nord, légèrement divergente) et bord de l'eau (sud), guichets du Carrousel ----
   const W2 = { dep: 20, floors: FLOORS, bay: 5.6, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true };
-  const seg = (x0, z0, x1, z1, gt) => { const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz); wing(m, (x0 + x1) / 2, (z0 + z1) / 2 + ZO, Math.atan2(-dz, dx), { ...W2, len, gates: gt.map((t) => ({ x: (t - 0.5) * len, w: 14, h: 9.5 })) }); };
-  seg(-127, 85, -172, 320, [0.36]); seg(136, 85, 136, 320, [0.36]);
+  const seg = (x0, z0, x1, z1, gt) => { const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz); wing(m, (x0 + x1) / 2 + XO, (z0 + z1) / 2 + ZO, Math.atan2(-dz, dx), { ...W2, len, gates: gt.map((t) => ({ x: (t - 0.5) * len, w: 14, h: 9.5 })) }); };
+  // façades extérieures sur le bord des trottoirs (voir RIVOLI, GALERIE) : aile de Rivoli parallèle à la rue
+  seg(ROHAN(85), 85, ROHAN(320), 320, [0.36]); seg(GALERIE(85), 85, GALERIE(320), 320, [0.36]);
   // pavillons : Rohan / guichets, Marsan (nord-ouest), Flore (sud-ouest)
-  pavilion(B, -172, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(-172, 334 + ZO, 13.4, 16.4);
-  pavilion(B, 136, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(136, 334 + ZO, 13.4, 16.4);
+  const PZ = [334 - 16.4, 334 + 16.4], xm = edgeMost(RIVOLI, ...PZ, 1) + 13.4 + GAP + XO, xf = edgeMost(QUAI, ...PZ, -1) - 13.4 - GAP + XO;
+  pavilion(B, xm, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(xm, 334 + ZO, 13.4, 16.4);
+  pavilion(B, xf, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(xf, 334 + ZO, 13.4, 16.4);
   return { height: 40 };
 }

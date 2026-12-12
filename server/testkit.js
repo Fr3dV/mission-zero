@@ -10,7 +10,8 @@ import { PROTOCOL_VERSION, encode, decode, encodeState } from '../shared/protoco
 
 /**
  * Serveur de test. Options utiles : `store`, `at` (heure de départ de l'horloge pilotable, ms), `rand` (générateur
- * [0, 1) du serveur : destinations et clients du taxi, arrivée du Chiche), `rentIntervalMs`.
+ * [0, 1) du serveur : destinations et clients du taxi, arrivée du Chiche), `rentIntervalMs`, `featsOff` (capacités coupées,
+ * contrat v7 : relayé tel quel à createGame par startServer).
  */
 export async function boot({ store = new MemoryStore(), staticHandler = createStatic({ cacheDir: null }), at = Date.now(), ...opts } = {}) {
   const clock = { t: at };
@@ -88,10 +89,10 @@ export async function join(app, { name = 'Alice', room = 'test', token, city } =
   return c;
 }
 
-/** Envoie un état de position : à pied par défaut, au volant si `car` (modèle du catalogue) est donné. */
-export function sendState(c, x, z, { car = null, speed = car ? 15 : 0, anim = car ? 'drive' : 'idle' } = {}) {
+/** Envoie un état de position : à pied par défaut, au volant si `car` (modèle du catalogue) est donné ; `y` = hauteur, `anim: 'glide'` = plané. */
+export function sendState(c, x, z, { car = null, speed = car ? 15 : 0, anim = car ? 'drive' : 'idle', y = 0 } = {}) {
   c.pos = { x, z };
-  c.send('st', { s: encodeState({ x, y: 0, z, yaw: 0, speed, mode: car ? 'vehicle' : 'foot', anim, vehicleType: car, vehicleColor: null }) });
+  c.send('st', { s: encodeState({ x, y, z, yaw: 0, speed, mode: car ? 'vehicle' : 'foot', anim, vehicleType: car, vehicleColor: null }) });
 }
 
 /** Pose le joueur quelque part : l'horloge avance de 2 s, si bien qu'un grand saut est admis comme téléportation. */

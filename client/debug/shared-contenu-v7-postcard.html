@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>Mission Zéro — carte postale (mise au point, lot shared-contenu)</title>
+  <style>body{margin:0;padding:12px;background:#14171f;color:#dfe3ea;font:13px system-ui,sans-serif}img{display:block;width:620px;margin:6px 0;border:1px solid #333}.row{display:flex;gap:12px;flex-wrap:wrap}pre{white-space:pre-wrap}</style>
+</head>
+<body>
+  <div class="row" id="out"></div>
+  <pre id="log">…</pre>
+  <script type="module">
+    // Page de mise au point : un canvas converti en Blob, puis compose, puis l'image affichée et mesurée.
+    // Paramètres : city=paris|toulouse. Résultat lisible dans window.__card.
+    import * as POSTCARD from '/src/ui/postcard.js';
+    const q = new URLSearchParams(location.search);
+    const cityId = q.get('city') === 'toulouse' ? 'toulouse' : 'paris';
+    let stamp = null;
+    try { stamp = (await import('/src/ui/cityart.js')).cityArt(cityId); } catch { /* pas de timbre */ }
+
+    function shot(w, h, noisy) {
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const g = c.getContext('2d');
+      const sky = g.createLinearGradient(0, 0, 0, h);
+      sky.addColorStop(0, '#27407a'); sky.addColorStop(0.55, '#f2a65a'); sky.addColorStop(0.56, '#3a3f4c'); sky.addColorStop(1, '#16181d');
+      g.fillStyle = sky; g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 40; i++) { g.fillStyle = `hsl(${20 + i * 7},35%,${30 + (i % 5) * 8}%)`; const bw = w / 40, bh = h * (0.1 + ((i * 37) % 17) / 60); g.fillRect(i * bw, h * 0.56 - bh, bw - 3, bh); }
+      g.fillStyle = '#fff'; g.font = `${h / 12}px sans-serif`; g.fillText(`${w} × ${h}`, 30, h / 8);
+      g.strokeStyle = '#ff3b3b'; g.lineWidth = 6; g.strokeRect(3, 3, w - 6, h - 6); // cadre : le recadrage doit le couper sur un 4:3
+      if (noisy) { const d = g.getImageData(0, 0, w, h); for (let i = 0; i < d.data.length; i += 4) { const n = (Math.random() - 0.5) * 120; d.data[i] += n; d.data[i + 1] += n * 0.8; d.data[i + 2] -= n; } g.putImageData(d, 0, 0); }
+      return new Promise((res) => c.toBlob(res, 'image/jpeg', 0.95));
+    }
+    async function measure(blob) {
+      const url = URL.createObjectURL(blob); const img = new Image(); img.src = url; await img.decode();
+      document.getElementById('out').append(img);
+      return { w: img.naturalWidth, h: img.naturalHeight, ko: Math.round(blob.size / 102.4) / 10, type: blob.type };
+    }
+    const res = { text: {} , cards: {} , errors: [] };
+    const before = document.querySelectorAll('canvas, img').length;
+    const cases = {
+      sansPseudo: { src: [1920, 1080], o: { city: cityId === 'paris' ? 'Paris' : 'Toulouse', place: 'près de la Tour Eiffel', hour: 18.67, stampSvg: stamp } },
+      avecPseudo: { src: [1920, 1080], o: { city: 'Toulouse', place: 'rue du Taur', hour: 9.083, name: 'Zed_la_Comète', stampSvg: stamp } },
+      quatreTiers: { src: [1600, 1200], o: { city: 'Paris', place: 'quai Branly', hour: 12, stampSvg: null, filter: 'saturate(1.5) contrast(1.1) sepia(0.4)' } },
+      bruitLourd: { src: [1920, 1080, true], o: { city: 'Paris', place: 'près de la cathédrale Notre-Dame de Paris, sur le parvis', hour: 23.5, name: 'UnPseudoDe16Car.', stampSvg: '<svg>pas fermé' } },
+    };
+    for (const [k, c] of Object.entries(cases)) {
+      try {
+        const image = await shot(...c.src);
+        const blob = await POSTCARD.compose({ image, ...c.o });
+        res.cards[k] = { srcKo: Math.round(image.size / 1024), ...(await measure(blob)) };
+        res.text[k] = POSTCARD.postcardText(c.o);
+      } catch (e) { res.errors.push(`${k}: ${e.message}`); }
+    }
+    try { await POSTCARD.compose({ image: new Blob(['pas une image'], { type: 'image/jpeg' }), city: 'Paris' }); res.rejects = false; } catch { res.rejects = true; }
+    res.leftInPage = document.querySelectorAll('canvas').length; // les <img> affichées sont celles de la page, pas de compose
+    res.stamp = !!stamp;
+    window.__card = res;
+    document.getElementById('log').textContent = JSON.stringify(res, null, 1);
+  </script>
+</body>
+</html>

@@ -2,7 +2,7 @@
 // Deux éléments DISTINCTS : le bandeau (.mz-banner, centré, un seul visible, file de 4) et la carte de fin
 // (.mz-endcard, dans l'emplacement haut-gauche .mz-tl). Un bandeau peut donc s'afficher pendant qu'une carte est là.
 // Aucun travail par image : la file avance sur des minuteurs, la carte sur tick() (15 Hz, appelé par index.js).
-import { h, icon, zc, fmtDist, fmtTime, keyChip, starReward } from './util.js';
+import { h, icon, zc, fmtDist, fmtTime, fmtRecord, keyChip, starReward, copyText } from './util.js';
 import * as MIS from '@shared/missions.js';
 
 const KINDS = { ok: 1, ko: 1, gold: 1, info: 1 };
@@ -32,6 +32,7 @@ export function createBanners(ctx, env) {
 
   function push(p) {
     if (!p || (!p.title && !p.eyebrow)) return false;
+    if (env.photoOn?.()) { stats.dropped++; return false; } // arbitrage intégrateur : un bandeau dû pendant le mode photo est perdu, pas différé
     const kind = KINDS[p.kind] ? p.kind : 'info';
     const ms = Math.min(8000, Math.max(HARD_MS, Number(p.ms) || DEFAULT_MS[kind]));
     const b = { kind, eyebrow: p.eyebrow || '', title: p.title || '', sub: p.sub || '', sound: p.sound || null, ms, tq: now(), t0: 0, tag: p.tag || null };
@@ -116,6 +117,18 @@ export function createBanners(ctx, env) {
     const title = MIS.MISSION_BY_ID?.[e.m]?.title;
     push({ kind: 'ko', eyebrow: 'Record de salle', title: `${e.n || 'Un pilote'} bat VOTRE record`, sub: `${title ? `« ${title} » — ` : ''}${env.touch ? 'Téléphone' : 'Tab'} ▸ Carnet : Reprendre mon record`, ms: 4200 });
   });
+  // Contrat v7 : record de tracé perdu pendant l'absence — un bandeau, une fois par session, au premier track:list qui suit un accueil.
+  let lostArmed = false, lostSaid = false;
+  bus.on('net:welcome', () => { lostArmed = true; });
+  bus.on('track:list', (p) => {
+    if (!lostArmed || lostSaid) return;
+    lostArmed = false;
+    const mine = (p && Array.isArray(p.mine) ? p.mine : null) || (Array.isArray(store.tracks?.mine) ? store.tracks.mine : []);
+    const t = mine.find((x) => x && x.lost);
+    if (!t) return;
+    lostSaid = true;
+    push({ kind: 'ko', eyebrow: 'Record battu', title: t.name || 'Votre tracé', sub: `${t.best?.name || 'Un pilote'} a pris votre record · Carte ▸ Tracés`, ms: 4200 });
+  });
   bus.on('gameplay:levelUp', (p) => {
     if (!p) return;
     push({ kind: 'gold', eyebrow: `Niveau ${p.level ?? ''}`.trim(), title: p.title || 'Nouveau niveau', sound: 'levelUp', ms: 3800 });
@@ -151,8 +164,58 @@ export function createBanners(ctx, env) {
     return gauge;
   }
 
+  // Carte de fin d'un tracé (contrat v7) : mission:end { type: 'track' } reste la seule source. « Rejouer » est une interaction que
+  // track.js pousse lui-même pendant 8 s : la carte n'en porte que le libellé, jamais l'action (la touche E agirait deux fois).
+  const TRACK_WHY = { invalid: 'Trajet trop court ou trop rapide pour être classé', air: 'Vous avez plané', early: 'Départ anticipé', timeout: 'Temps écoulé',
+    teleport: 'Déplacement interrompu', busy: 'Une autre activité était en cours', gone: 'Ce tracé n’existe plus', dropped: 'Course abandonnée', lost: 'La connexion a été coupée', offline: 'La connexion a été coupée' };
+  const nth = (n) => (n === 1 ? '1er' : `${n}e`);
+  function showTrackCard(e) {
+    const tr = e.track && typeof e.track === 'object' ? e.track : {};
+    const ok = e.outcome === 'success';
+    const code = String(tr.code || String(e.id || '').replace(/^track:/, '') || '');
+    const daily = !!tr.daily || code.toLowerCase() === 'jour';
+    const valid = ok && tr.valid !== false && e.valid !== false;
+    const title = e.title || (daily ? 'Parcours du jour' : 'Tracé');
+    const my = store.me?.id;
+    const t = e.sec > 0 ? fmtRecord(e.sec) : '';
+    const cls = e.cls === 's' ? 'Sport' : e.cls === 'v' ? 'Ville' : '';
+    const tag = !ok ? '' : !valid ? 'temps non classé' : e.rank === 1 ? 'record du tracé' : e.pb ? 'record' : '';
+    const why = TRACK_WHY[e.code] || (ok && !valid ? TRACK_WHY.invalid : '');
+    const rows = (Array.isArray(tr.top?.[e.cls]) ? tr.top[e.cls] : Array.isArray(tr.top) ? tr.top : []).filter((r) => r && r.sec > 0).slice(0, 5);
+    const prev = valid && e.rank === 1 && e.prev?.name && e.prev.id !== my ? e.prev : null;
+    const place = Number(tr.place ?? e.place) || 0, total = Number(tr.total ?? e.total) || 0;
+    const share = code && !daily && ctx.links?.build ? h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm mzb-end-share', type: 'button', dataset: { act: 'track-share' } }, icon('share', 14), h('span', { text: 'Partager' })) : null;
+    if (share) share.addEventListener('click', async () => {
+      let done = false;
+      try { done = await copyText(ctx.links.build({ track: code })); } catch { done = false; }
+      share.lastChild.textContent = done ? 'Lien copié' : 'Copie impossible';
+    });
+    const key = () => keyChip('E', env.touch);
+    const full = [
+      h('div', { class: 'mz-end-head' }, h('span', { class: 'mz-eyebrow', text: ok ? (daily ? 'Parcours du jour' : 'Tracé terminé') : e.outcome === 'aborted' ? 'Course abandonnée' : 'Course interrompue' }), ok && e.reward > 0 ? h('strong', { class: 'mz-end-gain', text: `+${zc(e.reward)}` }) : null),
+      h('span', { class: 'mz-end-title mzb-end-title', text: title }),
+      ok && t ? h('div', { class: 'mz-end-time' + (valid && e.pb ? ' is-pb' : '') }, icon('clock', 14), h('b', { text: t }), cls ? h('span', { text: cls }) : null, tag ? h('span', { class: 'mz-end-perso mzb-end-tag' + (valid ? '' : ' is-off'), text: tag }) : null) : null,
+      why ? h('span', { class: 'mzb-end-why', text: why }) : null,
+      rows.length ? h('ol', { class: 'mzb-podium' }, rows.map((r, i) => h('li', { class: r.id != null && r.id === my ? 'is-me' : '' }, h('i', { text: String(i + 1) }), h('span', { text: r.id != null && r.id === my ? 'Vous' : r.name || 'Pilote' }), h('b', { text: fmtRecord(r.sec) }))),
+        prev ? h('li', { class: 'is-prev' }, h('i', { text: '–' }), h('s', { text: prev.name }), prev.sec > 0 ? h('s', { text: fmtRecord(prev.sec) }) : null) : null) : null,
+      e.ghost?.name ? h('div', { class: 'mzb-end-ghost', text: `Fantôme : ${e.ghost.name}${e.ghost.car ? ` — ${e.ghost.car}` : ''}` }) : null,
+      daily && ok && place > 0 && total > 0 ? h('div', { class: 'mz-end-room' + (place === 1 ? ' is-gold' : '') }, icon('trophy', 14), h('span', { text: `${nth(place)} sur ${total} aujourd’hui${e.reward > 0 ? ` · prime +${zc(e.reward)}` : ''}` })) : null,
+      code ? h('div', { class: 'mz-end-next mzb-end-foot' }, key(), h('span', null, h('span', null, h('b', { text: 'Rejouer' }))), share) : null,
+    ];
+    const slim = [ok && t ? h('b', { class: 'mz-end-slim-t', text: t }) : [icon(ok ? 'check' : 'close', 14), h('b', { class: 'mz-end-slim-l', text: ok ? 'Tracé terminé' : why || 'Course interrompue' })],
+      ok && t && tag ? h('em', { class: 'mz-end-slim-rec' + (e.rank === 1 && valid ? ' is-room' : ''), text: tag }) : null,
+      ok && e.reward > 0 ? h('span', { class: 'mz-end-gain', text: `+${zc(e.reward)}` }) : null, code ? [key(), h('span', { class: 'mz-end-slim-nx', text: 'Rejouer' })] : null];
+    const record = valid && (!!e.pb || e.rank === 1);
+    card.className = 'mz-endcard mzb-endtrack ' + (ok ? 'is-ok' : 'is-ko') + (record ? ' is-record' : '');
+    card.replaceChildren(h('div', { class: 'mz-end-full' }, full), h('div', { class: 'mz-end-slim' }, slim));
+    if (e.level) env.setLevel?.(e.level);
+    C.on = true; C.left = 8; C.t0 = now(); C.slim = false; C.id = e.id ?? null;
+    env.onCard?.(true);
+  }
+
   function showCard(e) {
     if (!e) return;
+    if (e.type === 'track') { showTrackCard(e); return; }
     const ok = e.outcome === 'success';
     const def = MIS.MISSION_BY_ID?.[e.id];
     const title = e.title || def?.title || 'Mission';
@@ -180,6 +243,7 @@ export function createBanners(ctx, env) {
         h('span', { class: 'mz-end-title', text: title }),
         t ? h('div', { class: 'mz-end-time' + (e.pb ? ' is-pb' : '') }, icon('clock', 14), h('b', { text: t }), cls ? h('span', { text: cls }) : null, perso ? h('span', { class: 'mz-end-perso', text: perso }) : null) : null,
         room ? h('div', { class: 'mz-end-room' + (e.rank === 1 ? ' is-gold' : '') }, icon('trophy', 14), h('span', { text: room })) : null,
+        e.air || e.code === 'air' ? h('span', { class: 'mzb-end-why', text: 'Temps non classé : vous avez plané' }) : null,
         primes.length ? h('div', { class: 'mz-end-primes' }, primes.map((p) => h('span', { text: p }))) : null,
         levelGauge(prev, e.level),
         nx?.title ? h('div', { class: 'mz-end-next' }, key(), h('span', null, h('span', null, h('b', { text: 'Suivante : ' }), nx.title),

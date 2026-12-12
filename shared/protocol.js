@@ -30,12 +30,24 @@ export const MAX_SPEED = 130; // m/s (468 km/h) — vitesse moyenne au-delà de 
 //   'heat'  képis côté serveur (annonce, amende, record de cavale)
 //   'paint' Atelier de peinture (paint_car)
 // Hors-ligne : FEATS_OFFLINE (pas de Chiche ; 'offline' signale le repli local).
-export const FEATS = ['fun1', 'taxi', 'dare', 'heat', 'paint'];
-export const FEATS_OFFLINE = ['fun1', 'taxi', 'heat', 'paint', 'offline'];
+// ---- La ville à vous (contrat v7) : capacités ajoutées
+//   'near'   invitations (invite / near, hello.near)         'roof'   toits et plateformes praticables, ascenseurs, seen
+//   'wing'   l'Aile (plané)                                  'track'  tracés (track_*)
+//   'daily'  Parcours du jour (exige 'track')                'voices' répliques des passants et pigeons
+//   'photo'  mode photo                                      'sky'    horloge et météo communes (shared/worldclock.js), prime de pluie
+// Interrupteur serveur : MZ_FEATS_OFF ou createGame({ featsOff }) retire des capacités de welcome.feat ; tout C.* rattaché
+// (FEAT_OF) reçoit alors S.ERROR { op, code: 'off', text: 'Indisponible sur ce serveur.' } sans strike.
+export const FEATS = ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky'];
+export const FEATS_OFFLINE = ['fun1', 'taxi', 'heat', 'paint', 'roof', 'wing', 'voices', 'photo', 'sky', 'offline'];
+/** Capacité exigée par chaque C.* du contrat v7 (consultée par Object.hasOwn(FEAT_OF, m.t)). */
+export const FEAT_OF = {
+  invite: 'near', near: 'near', seen: 'roof',
+  track_new: 'track', track_cp: 'track', track_save: 'track', track_drop: 'track', track_get: 'track', track_run: 'track', track_list: 'track', track_del: 'track',
+};
 
 // Messages client -> serveur
 export const C = {
-  HELLO: 'hello', //            { v, name, room, city?, token? }   (city absent = 'paris')
+  HELLO: 'hello', //            { v, name, room, city?, token?, near? }   (city absent = 'paris' ; near = code d'invitation, capacité 'near' : prime sur room quand le code est vivant)
   STATE: 'st', //               { s: [x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor] }
   PING: 'ping', //              { c: horloge client }
   CHAT: 'chat', //              { text }
@@ -71,6 +83,20 @@ export const C = {
   // air = plus long saut en SECONDES ; near = NOMBRE de frôlements ; props = NOMBRE d'objets fauchés.
   // Aucune durée n'est déclarée par le client : le serveur rogne selon SA fenêtre et le chemin qu'il a mesuré.
   STYLE: 'style', //            { pts, combo, drift, air, near, props }
+  // ---- contrat v7 (chacun derrière sa capacité : voir FEAT_OF). Codes (invitation, tracé) : 6 caractères de l'alphabet
+  //   ABCDEFGHJKMNPQRSTUVWXYZ23456789 ; un code de tracé peut aussi être le mot réservé 'jour' (Parcours du jour).
+  //   Aucune géométrie, position ni durée n'est déclarée par le client : le serveur ne retient que conn.pos et son horloge.
+  INVITE: 'invite', //          { to?: <playerId> }   'near' — crée un code d'invitation à sa position
+  NEAR: 'near', //              { code }              'near' — rejoindre l'auteur d'un code (même salle)
+  SEEN: 'seen', //              { k: 'belv', id }     'roof' — belvédère découvert
+  TRACK_NEW: 'track_new', //    {}                    'track' — plante le départ d'un brouillon (au volant, à l'arrêt)
+  TRACK_CP: 'track_cp', //      {}                    'track' — plante un drapeau à sa position
+  TRACK_SAVE: 'track_save', //  { name }              'track' — enregistre le brouillon (nom libre, 28 caractères au plus après nettoyage)
+  TRACK_DROP: 'track_drop', //  {}                    'track' — abandonne le brouillon ou la course
+  TRACK_GET: 'track_get', //    { code }              'track'
+  TRACK_RUN: 'track_run', //    { code }              'track' — départ d'une course (à 30 m au plus du premier drapeau)
+  TRACK_LIST: 'track_list', //  {}                    'track'
+  TRACK_DEL: 'track_del', //    { code }              'track'
 };
 
 // Messages serveur -> client
@@ -149,6 +175,26 @@ export const S = {
   //   avant le départ (winner null) ; 'solo' = moins de 2 participants à la clôture ; 'timeout' = 240 s sans arrivée. pot = gain net.
   DARE_END: 'dare_end', // { id, winner: { id, name } | null, sec, pot, reason?: 'solo' | 'timeout' | 'left' | 'restart' (arrêt du serveur : annulé sans débit) }
   EMOTE: 'emote', //      { id, k, h? }   jamais renvoyé à l'émetteur ; h = klaxon de l'émetteur (lu dans SON profil par le serveur)
+  // ---- contrat v7
+  // WELCOME + { near?: { id, name, x, z, y } | null, nearFail?: 'gone' | 'full' | 'city' | 'no_pos' } (seulement si hello.near a été lu).
+  // PROFILE : me + seen: { belv: [ids de la ville de la salle] } ; stats + belvs, tracksMade, trackRuns, dailyRuns.
+  // MISSION_RESULT + air?: true ; JOB + bonus?: 'pluie' ; JOB_RESULT + air?: true.
+  INVITE: 'invite', //    { code, ttl: <s>, to?: <playerId> }   réponse à C.INVITE
+  INVITED: 'invited', //  { from: { id, name }, code }          au joueur visé par `to`
+  NEAR: 'near', //        { ok, id?, name?, x?, z?, y?, code?: 'gone' | 'other_room' | 'no_pos' }
+  SEEN: 'seen', //        { k: 'belv', id, ok, reward, n, total, code?: 'unknown' | 'too_far' | 'too_low' | 'done' | 'no_pos' }
+  // TRACK_DRAFT : n = 0 et cps = [] quand le brouillon n'existe plus.
+  TRACK_DRAFT: 'track_draft', // { ok, n, len: <m>, sec, cps: [[x, z]…], code?: 'no_vehicle' | 'no_pos' | 'busy' | 'too_close' | 'too_far' | 'too_many' | 'no_draft' | 'teleport' | 'air' | 'dropped' }
+  // TRACK : vue = { code, city, name, by: { id, name }, cps: [[x, z]…], len, authorSec, plays, top: { v: [{ id, name, sec } x5], s: […] },
+  //   daily?: { day, n, me?: { sec, cls, rank } } } ; trace (UN fantôme : le meilleur temps homologué) =
+  //   { cls: 'v' | 's', id, name, sec, car: <typeId>, color: '#rrggbb' | null, dt: <ms entre deux points>, d: <base64, voir shared/tracks.js> }
+  TRACK: 'track', //      { track: <vue>, ghost?: <trace> | null, mine?: { v?: sec, s?: sec }, saved?: true }
+  TRACK_RUN: 'track_run', // { code, n: <drapeaux>, startsIn: 3000 }
+  TRACK_CP: 'track_cp', //   { i: <index du drapeau franchi, 1..n-1>, sec }
+  // TRACK_END : ok:false = course annulée, aucun temps ; ok:true et valid:false = arrivée franchie mais temps non classé.
+  TRACK_END: 'track_end', // { code, ok, sec, cls, valid, pb, rank: 0..5, prev: { id, name, sec } | null, top: { v, s }, plays, reward?, place?, total?, reason?: 'early' | 'teleport' | 'air' | 'timeout' | 'busy' | 'dropped' | 'gone' }
+  // TRACKS : réponse à C.TRACK_LIST, et de lui-même après S.WELCOME quand le compte a des tracés ou que 'daily' est actif.
+  TRACKS: 'tracks', //    { mine: [{ code, name, len, plays, best: { id, name, sec, cls } | null, lost }], hot: [{ code, name, len, plays } x20 max], daily?: { name, len, start: [x, z], n, best: { name, sec } | null, me?: { sec, rank } } }
 };
 
 // Codes de fermeture WebSocket applicatifs
@@ -162,7 +208,9 @@ export const CLOSE = {
 export const MODES = ['foot', 'vehicle'];
 // Animations : l'index voyage dans les états. Ajouts v6 EN FIN de tableau (8 à 10) : un pair plus ancien décode
 // un index inconnu en 'idle' (ANIMS[i] || 'idle') et un serveur plus ancien le ramène à 0.
-export const ANIMS = ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble'];
+// Ajout v7 : 'glide' (index 11, plané de l'Aile) ; aucun autre index n'est attribué dans cette passe.
+export const ANIMS = ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide'];
+export const GLIDE = 11;
 // Émotes (C.EMOTE.k) : 0 = klaxon, 1 à 4 = bulles au-dessus du pseudo.
 export const EMOTES = ['', 'Chiche ?', 'Bravo !', 'Oups…', 'Suis-moi'];
 

@@ -1,0 +1,105 @@
+/* Contrat v7, lot ui-b : mode photo, carte postale, indicateur de vol, carte de fin d'un tracé, invitations. Classes .mzb- seulement
+   (plus quelques règles d'état sur des éléments v6 de ce lot). Le lot ui-a écrit dans v7a.css (.mza-). */
+
+/* ---------- Bandeaux : un titre de plus de 26 caractères passe à la ligne, il n'est jamais tronqué ---------- */
+.mz-banner strong, .mz-banner small { padding: 0 16px; overflow-wrap: break-word; text-wrap: balance; }
+
+/* ---------- Bouton photo tactile (40 px, dans .mz-tr avec les boutons tactiles) ---------- */
+.mz .mzb-photobtn { width: 40px; height: 40px; }
+
+/* ---------- Téléphone : raccourcis Tracés et Mode photo ---------- */
+.mz-navbtn.mzb-navx { margin-top: 6px; }
+.mz-compact .mz-navbtn.mzb-navx { margin: 0 7px; border: 0; border-radius: 0; }
+.mzb-invited h3 { font-size: 16px; }
+
+/* ---------- Indicateur de vol : à la place du compteur de vitesse (qui n'existe qu'au volant) ---------- */
+.mzb-glide { position: absolute; right: 26px; bottom: 26px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; text-shadow: var(--shadow); animation: mz-rise .3s ease both; }
+.mzb-glide-row { display: flex; align-items: baseline; gap: 14px; padding: 10px 16px; color: var(--gold); background: rgba(var(--ink-rgb), .68); border: 1px solid var(--line); border-radius: 26px; }
+.mzb-glide-row .mz-ico { align-self: center; }
+.mzb-glide-v { display: inline-flex; align-items: baseline; gap: 4px; }
+.mzb-glide-v b { min-width: 2ch; text-align: right; font: 400 30px/1 var(--serif); color: #fff; font-variant-numeric: lining-nums tabular-nums; }
+.mzb-glide-v small { font: 600 10.5px/1 var(--cond); letter-spacing: .14em; color: var(--mute); }
+.mzb-glide-tip { max-width: min(78vw, 420px); padding: 7px 12px; font: 500 12.5px/1.35 var(--sans); color: var(--txt); text-align: right; background: rgba(var(--ink-rgb), .82); border: 1px solid var(--line-2); border-radius: 4px; }
+.mz-compact .mzb-glide { right: auto; left: 180px; bottom: 8px; align-items: flex-start; gap: 4px; }
+.mz-compact .mzb-glide-row { gap: 10px; padding: 6px 12px; }
+.mz-compact .mzb-glide-v b { font-size: 21px; }
+.mz-compact .mzb-glide-tip { text-align: left; font-size: 11.5px; padding: 5px 9px; }
+
+/* ---------- Carte de fin d'un tracé (dans .mz-endcard, emplacement haut-gauche) ---------- */
+.mzb-endtrack .mz-btn { pointer-events: auto; }
+.mzb-end-why { font: 500 12.5px/1.3 var(--sans); color: #e7c9cb; }
+.mzb-endtrack.is-ok .mzb-end-why { color: var(--mute); }
+.mzb-end-tag.is-off { color: var(--mute); font-weight: 600; }
+.mzb-podium { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 0; padding: 0; list-style: none; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.mzb-podium li { display: flex; align-items: baseline; gap: 8px; padding: 2px 6px; color: var(--mute); border-radius: 2px; }
+.mzb-podium li i { flex: none; width: 1.2em; font: 600 11px/1 var(--cond); font-style: normal; color: var(--dim); }
+.mzb-podium li span, .mzb-podium li s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mzb-podium li b, .mzb-podium li s + s { flex: none; font-weight: 600; color: var(--txt); }
+.mzb-podium li.is-me { color: #fff; background: rgba(var(--gold-rgb), .16); box-shadow: inset 2px 0 0 var(--gold); }
+.mzb-podium li.is-me b { color: var(--gold); }
+.mzb-podium li.is-prev, .mzb-podium li.is-prev s { color: var(--dim); }
+.mzb-end-ghost { font: 500 12.5px/1.3 var(--sans); color: var(--ciel); }
+.mzb-end-foot .mzb-end-share { margin-left: auto; height: 28px; }
+.mz-compact .mzb-podium { font-size: 11.5px; }
+.mz-compact .mzb-podium li:nth-child(n+4):not(.is-me) { display: none; }
+.mz-compact .mzb-end-ghost, .mz-compact .mzb-end-why { font-size: 11.5px; }
+.mz-compact .mzb-endtrack.is-ok .mzb-end-title { display: block; font-size: 14px; }
+
+/* ---------- Carnet : lignes des tracés ---------- */
+.mzb-tracklines { margin: 0; }
+
+/* ---------- Mode photo : tout le HUD (minicarte, toasts, chat compris) est masqué ---------- */
+.mz.is-photo .mz-hud { opacity: 0 !important; visibility: hidden; pointer-events: none; transition: none; }
+.mzb-photo { position: absolute; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; align-items: flex-end; justify-content: space-between; padding: 0 16px 14px; pointer-events: none; animation: mz-rise .25s ease both; }
+/* deux groupes, à gauche et à droite : le bas-centre (40-60 % de la largeur sur 90 px) reste au menu gamzu */
+.mzb-photo-g { pointer-events: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; max-width: calc(40% - 16px); padding: 10px 12px; color: var(--txt); background: rgba(var(--ink-rgb), .8); border: 1px solid var(--line); border-radius: 6px; }
+.mzb-photo-r { justify-content: flex-end; }
+.mzb-photo-field { display: flex; flex-direction: column; gap: 4px; font: 600 10.5px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
+.mzb-photo-field b { font: 600 12px/1 var(--sans); letter-spacing: 0; text-transform: none; color: #fff; font-variant-numeric: tabular-nums; }
+.mzb-photo-field .mz-range { width: 132px; height: 22px; }
+.mzb-photo-wxs, .mzb-photo-fs { display: flex; gap: 6px; flex-wrap: wrap; }
+.mzb-photo-wx { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; cursor: pointer; color: var(--mute); background: rgba(255, 255, 255, .06); border: 1px solid var(--line-2); border-radius: 50%; }
+.mzb-photo-wx.is-on { color: var(--ink); background: var(--gold); border-color: var(--gold); }
+.mzb-photo-f { pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 5px; cursor: pointer; font: 600 11px/1 var(--sans); color: var(--mute); background: rgba(255, 255, 255, .06); border: 1px solid var(--line-2); border-radius: 16px; }
+.mzb-photo-f i { width: 22px; height: 22px; border-radius: 50%; background: linear-gradient(135deg, #7ec3ff, #f3c26b 55%, #5f9d5a); border: 1px solid rgba(255, 255, 255, .35); }
+.mzb-photo-f[data-filter="carte"] i { filter: saturate(1.5) contrast(1.1) sepia(.15); }
+.mzb-photo-f[data-filter="nuit"] i { background: linear-gradient(135deg, #1d2f6b, #4a6fc4 60%, #9fb6e8); }
+.mzb-photo-f[data-filter="sepia"] i { background: linear-gradient(135deg, #e9c3b1, #b98672 60%, #6d4a40); }
+.mzb-photo-f[data-filter="nb"] i { background: linear-gradient(135deg, #f2f2f2, #8a8a8a 55%, #1c1c1c); }
+.mzb-photo-f.is-on { color: #fff; border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
+.mzb-photo-wx:focus-visible, .mzb-photo-f:focus-visible, .mzb-photo-shot:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.mzb-photo-check { pointer-events: auto; display: inline-flex; align-items: center; gap: 7px; min-height: 36px; cursor: pointer; font: 500 13px/1.1 var(--sans); color: var(--txt); }
+.mzb-photo-check input { width: 18px; height: 18px; accent-color: var(--gold); cursor: pointer; }
+.mzb-photo-shot { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; width: 54px; height: 54px; flex: none; cursor: pointer; color: var(--ink); background: #fff; border: 3px solid var(--gold); border-radius: 50%; box-shadow: 0 0 0 3px rgba(var(--ink-rgb), .6); }
+.mzb-photo-shot:active { transform: scale(.94); }
+.mzb-flash { position: absolute; inset: 0; z-index: 45; background: #fff; opacity: 0; pointer-events: none; }
+.mzb-flash.is-on { animation: mzb-flash .15s ease-out both; }
+@keyframes mzb-flash { from { opacity: .9; } to { opacity: 0; } }
+.mz-fx-off .mzb-flash.is-on, .mz-fx-soft .mzb-flash.is-on { animation-duration: .01s; }
+/* fenêtre de la carte postale */
+.mzb-card { z-index: 48; }
+.mzb-card-sheet { display: flex; flex-direction: column; gap: 14px; width: min(92vw, 860px); padding: 16px; overflow: auto; }
+.mzb-card-img { display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #05070d; border-radius: 3px; }
+.mzb-card-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.mzb-card-row a.mz-btn { text-decoration: none; }
+.mz.is-photocard .mzb-photo { visibility: hidden; }
+
+/* paysage compact (téléphone couché) : commandes resserrées, libellés des filtres masqués */
+.mz-compact .mzb-photo { padding: 0 10px 8px; }
+.mz-compact .mzb-photo-g { gap: 5px 8px; padding: 6px 8px; max-width: calc(40% - 10px); }
+.mz-compact .mzb-photo-field .mz-range { width: 104px; }
+.mz-compact .mzb-photo-f { padding: 0 4px; height: 30px; }
+.mz-compact .mzb-photo-f span { display: none; }
+.mz-compact .mzb-photo-wx { width: 32px; height: 32px; }
+.mz-compact .mzb-photo-shot { width: 46px; height: 46px; }
+.mz-compact .mzb-photo-check { font-size: 12px; min-height: 30px; }
+.mz-compact .mzb-card-sheet { gap: 8px; padding: 10px; }
+.mz-compact .mzb-card-img { max-height: 54vh; }
+/* portrait : deux lignes pleine largeur, au-dessus de la bande du menu gamzu (90 px) */
+@media (orientation: portrait) and (max-width: 700px) {
+  .mzb-photo { flex-direction: column; align-items: stretch; gap: 6px; bottom: 96px; padding: 0 8px; }
+  .mz .mzb-photo-g { max-width: none; justify-content: space-between; }
+  .mzb-photo-field .mz-range, .mz-compact .mzb-photo-field .mz-range { width: 118px; }
+  .mz-compact .mzb-glide { left: 18px; bottom: 182px; }
+  .mz-compact .mzb-card-img { max-height: 46vh; }
+}

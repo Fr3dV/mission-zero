@@ -33,6 +33,9 @@ export function createRemotes(ctx, players) {
   labelRoot.name = 'net:étiquettes';
   labelRoot.frustumCulled = false;
   scene.add(labelRoot);
+  // Mode photo (contrat v7) : aucun pseudo d'autrui dans l'image — étiquettes ET bulles (créées dans labelRoot) masquées
+  ctx.bus?.on?.('photo:open', () => { labelRoot.visible = false; });
+  ctx.bus?.on?.('photo:close', () => { labelRoot.visible = true; });
   /** Étiquette « pseudo » ou « pseudo ★n » (n = étoiles de Légende, dorées). */
   function makeLabel(name, color, stars = 0) {
     const H = 64, font = '700 36px system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -263,6 +266,7 @@ export function createRemotes(ctx, players) {
         ch.group.rotation.y = s.yaw;
         try { applyAnim(e, ch, inCar ? 'sit' : s.anim, Math.abs(s.speed), s); ch.update?.(dt); } catch { /* idem */ }
         top -= 1.15 * (ch.down || 0); // renversé : l'étiquette descend avec lui
+        if (s.anim === 'glide') top = 4.45; // plané : au-dessus de la voile
       }
       // étiquette : taille compensée par la distance, masquée au loin
       const dist = Math.hypot(cam.x - s.x, cam.y - y, cam.z - s.z);

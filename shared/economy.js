@@ -18,6 +18,10 @@ import * as P from './properties.js';
 import * as J from './journal.js';
 import { CITIES, DEFAULT_CITY } from './cities.js';
 import { normColor } from './protocol.js';
+// contrat v7 : lus par espace de noms et seulement DANS le corps des fonctions (shared/tracks.js n'importe pas ce module)
+import * as TRK from './tracks.js';
+import * as PARIS_PLACES from './cities/paris/places.js';
+import * as TOULOUSE_PLACES from './cities/toulouse/places.js';
 
 const SELL_BACK_RATIO = P.SELL_BACK_RATIO ?? 0.7;
 
@@ -72,7 +76,8 @@ export const DEFAULT_HORN = 'std';
  * escapes, bestEscapeSec (cavale la plus COURTE ; 0 = aucune), fines, daresWon, bumpsGiven, bumpsTaken, dailyDone.
  */
 export const STAT_KEYS = ['missionsDone', 'earned', 'playSeconds', 'distance', 'topSpeed', 'fares', 'fareBestChain', 'fareEarned', 'bestCombo', 'bestDrift', 'bestAir',
-  'nearMisses', 'propsBroken', 'escapes', 'bestEscapeSec', 'fines', 'daresWon', 'bumpsGiven', 'bumpsTaken', 'dailyDone'];
+  'nearMisses', 'propsBroken', 'escapes', 'bestEscapeSec', 'fines', 'daresWon', 'bumpsGiven', 'bumpsTaken', 'dailyDone',
+  'belvs', 'tracksMade', 'trackRuns', 'dailyRuns']; // contrat v7
 const newStats = () => Object.fromEntries(STAT_KEYS.map((k) => [k, 0]));
 export const CLASS_SPEED = 62; // m/s : au-dessus, la voiture est de catégorie Sport pour les records
 export const FINISH_SLACK_M = 250; // tolérance de position à l'arrivée d'une mission (en plus du rayon et de snapTo.max)
@@ -150,6 +155,8 @@ export function newProfile(id, name) {
     carColors: {}, // typeId -> '#rrggbb' : teinte de chaque voiture possédée (absent = première teinte du catalogue)
     look: { h: DEFAULT_HORN }, // apparence : klaxon signature
     journal: J.newJournal(), // carnet de bord (shared/journal.js ; jamais dans publicProfile)
+    // contrat v7 : belvédères découverts, codes de ses tracés, quota de création, Parcours du jour (tableaux plats)
+    seen: { belv: [] }, tracks: [], tracksSeenAt: 0, trackMadeAt: [], daily: null,
   };
 }
 
@@ -183,6 +190,22 @@ export function normalizeProfile(p) {
   const horn = p.look && typeof p.look === 'object' ? p.look.h : null;
   p.look = { h: horn !== DEFAULT_HORN && own(HORN_BY_ID, horn) ? horn : DEFAULT_HORN }; // klaxon retiré du catalogue : retour à l'origine
   p.journal = J.normalizeJournal(p.journal);
+  // ---- champs du contrat v7, absents des profils enregistrés avant (tableaux PLATS : jamais de tableau dans un tableau)
+  const belv = [];
+  for (const id of Array.isArray(p.seen?.belv) ? p.seen.belv : []) if (belvById(id) && !belv.includes(id) && belv.length < SEEN_BELV_MAX) belv.push(id);
+  p.seen = { belv };
+  const isCode = typeof TRK.isCode === 'function' ? TRK.isCode : () => true;
+  const codes = [];
+  for (const c of Array.isArray(p.tracks) ? p.tracks : []) if (typeof c === 'string' && isCode(c) && !codes.includes(c) && codes.length < TRACKS_KEPT) codes.push(c);
+  p.tracks = codes;
+  p.tracksSeenAt = Number.isFinite(p.tracksSeenAt) && p.tracksSeenAt > 0 ? p.tracksSeenAt : 0;
+  p.trackMadeAt = (Array.isArray(p.trackMadeAt) ? p.trackMadeAt : []).filter((t) => Number.isFinite(t) && t > 0).slice(-3);
+  const d = p.daily;
+  if (d && typeof d === 'object' && !Array.isArray(d) && typeof d.k === 'string' && d.k.length <= 16) {
+    const daily = { k: d.k, c: knownCity(d.c) || DEFAULT_CITY, lv: Math.max(1, Math.floor(+d.lv || 1)), paid: !!d.paid };
+    for (const cls of ['v', 's']) if (Number.isFinite(d[cls]) && d[cls] > 0) daily[cls] = Math.round(d[cls] * 10) / 10;
+    p.daily = daily;
+  } else p.daily = null;
   return p;
 }
 
@@ -204,7 +227,49 @@ export function publicProfile(p, properties = [], city) {
   return {
     id: p.id, name: p.name, money: p.money, properties: [...properties], cars: [...p.cars], activeCar: p.activeCar,
     stats, cooldowns: { ...cooldowns }, carColors: { ...(p.carColors || {}) }, look: { h: p.look?.h || DEFAULT_HORN },
+    // contrat v7 : belvédères découverts, filtrés sur la ville de la salle (sans ville : tous)
+    seen: { belv: (Array.isArray(p.seen?.belv) ? p.seen.belv : []).filter((id) => (city == null ? true : belvederesOf(city).some((b) => b.id === id))) },
   };
+}
+
+// ---------------------------------------------------------------- belvédères (contrat v7, chantier V2)
+export const BELV_REWARD = 300; // prime UNIQUE par belvédère et par compte
+export const SEEN_R = 80; // rayon en plan autour du point (x, z) de l'entrée (m)
+export const SEEN_Y_SLACK = 8; // le y déclaré doit atteindre h − 8
+const SEEN_BELV_MAX = 10, TRACKS_KEPT = 20;
+/** Belvédères par ville : [{ id, lm, name, h, x, z }] (shared/cities/<ville>/places.js ; vide tant que le contenu manque). */
+export const BELVEDERES_BY_CITY = {
+  paris: Array.isArray(PARIS_PLACES.BELVEDERES) ? PARIS_PLACES.BELVEDERES : [],
+  toulouse: Array.isArray(TOULOUSE_PLACES.BELVEDERES) ? TOULOUSE_PLACES.BELVEDERES : [],
+};
+export function belvederesOf(city) { const l = own(BELVEDERES_BY_CITY, knownCity(city) || DEFAULT_CITY); return Array.isArray(l) ? l : []; }
+function belvById(id) {
+  if (typeof id !== 'string') return null;
+  for (const list of Object.values(BELVEDERES_BY_CITY)) for (const b of Array.isArray(list) ? list : []) if (b && b.id === id) return b;
+  return null;
+}
+/**
+ * Découverte d'un belvédère (pur). `ctx` = { city: ville de la salle, pos: {x, z} connue du serveur, y: hauteur ABSOLUE du
+ * dernier état, foot: dernier état à pied }. Refus : 'unknown', 'no_pos', 'too_far', 'too_low', 'done' (reward 0).
+ * @returns {{ ok, reward, n (découverts dans la ville), total (entrées de la ville), code?, text?, delta?, reason?: 'belvédère', name? }}
+ */
+export function seeBelvedere(p, id, ctx = {}) {
+  const list = belvederesOf(ctx.city), total = list.length;
+  if (!Array.isArray(p.seen?.belv)) p.seen = { belv: [] };
+  const seen = p.seen.belv, count = () => seen.filter((s) => list.some((b) => b.id === s)).length;
+  const no = (code, text) => ({ ok: false, code, text, reward: 0, n: count(), total });
+  const b = typeof id === 'string' ? list.find((e) => e.id === id) : null;
+  if (!b) return no('unknown', 'Belvédère inconnu.');
+  const pos = ctx.pos;
+  if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return no('no_pos', 'Position inconnue.');
+  if (Math.hypot(pos.x - b.x, pos.z - b.z) > SEEN_R) return no('too_far', 'Trop loin du belvédère.');
+  if (!ctx.foot || !Number.isFinite(ctx.y) || ctx.y < (+b.h || 0) - SEEN_Y_SLACK) return no('too_low', 'Montez jusqu\'au belvédère.');
+  if (seen.includes(id)) return no('done', 'Belvédère déjà découvert.');
+  if (seen.length >= SEEN_BELV_MAX) seen.shift();
+  seen.push(id);
+  p.stats.belvs = (p.stats.belvs || 0) + 1;
+  const delta = credit(p, BELV_REWARD);
+  return { ok: true, reward: BELV_REWARD, n: count(), total, delta, reason: 'belvédère', name: b.name || id };
 }
 
 /** Crédite (ou débite) le solde, borné à [0, MAX_MONEY] ; un gain compte dans stats.earned sauf `earned = false`. Retourne la variation réelle. */
@@ -335,18 +400,21 @@ export function missionComplete(p, session, id, now, city = DEFAULT_CITY, ctx = 
   // reste payée, mais ni record ni prime
   const moved = ctx?.moved;
   const feasible = elapsed + DURATION_TOLERANCE_SEC >= recordFloorSec(id, cls) && (!Number.isFinite(moved) || moved >= recordFloorMoved(id));
-  const finishOk = finishOkAt(m, ctx?.pos) && feasible;
+  // contrat v7, classe « plané » : ni record, ni prime vedette ; la prime de première réussite ne dépend plus que de la position
+  const air = !!(ctx?.air || cur.air);
+  const posOk = finishOkAt(m, ctx?.pos);
+  const finishOk = posOk && feasible;
   const timed = m.type !== 'photo';
   const base = Math.max(0, Math.floor(+m.reward || 0));
   // prime de première réussite : aucune clé dans cooldowns = mission jamais réussie
-  const first = finishOk && !Object.hasOwn(p.cooldowns, id) ? Math.floor(base * FIRST_BONUS) : 0;
+  const first = (finishOk || (air && posOk)) && !Object.hasOwn(p.cooldowns, id) ? Math.floor(base * FIRST_BONUS) : 0;
   // prime de mission vedette : une fois par jour, toutes villes confondues
-  const isStar = finishOk && !day.c.star && id === J.starFor(day.k, city, day.lv);
+  const isStar = finishOk && !air && !day.c.star && id === J.starFor(day.k, city, day.lv);
   const star = isStar ? Math.floor(base * STAR_BONUS) : 0;
   // record personnel de la catégorie
   const old = own(p.best, id)?.[cls];
   const best = Number.isFinite(old) ? old : null;
-  const pb = finishOk && timed && (best == null || sec < best);
+  const pb = finishOk && !air && timed && (best == null || sec < best);
   if (pb) { if (!Object.hasOwn(p.best, id)) p.best[id] = {}; p.best[id][cls] = sec; }
 
   p.cooldowns[id] = now;
@@ -357,10 +425,12 @@ export function missionComplete(p, session, id, now, city = DEFAULT_CITY, ctx = 
   J.countType(p, m.type);
   if (isStar) J.count(p, 'star', 1);
   const level = levelOf(p), stars = starsOf(p);
-  return {
+  const res = {
     ok: true, id, reward: delta, base, first, star, sec, cls, best, pb, finishOk, timed, done: p.stats.missionsDone,
     level, levelUp: level > levelBefore, stars, starUp: stars > starsBefore, title: m.title || id, delta, reason: 'mission',
   };
+  if (air) res.air = true; // S.MISSION_RESULT.air ; le podium de salle est refusé par l'appelant
+  return res;
 }
 
 // ---------------------------------------------------------------- véhicules

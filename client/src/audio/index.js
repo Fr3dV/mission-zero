@@ -8,10 +8,15 @@
 // et beep ; Hz pour honk), t (retard en secondes, calé sur l'horloge audio), h (klaxon du catalogue), notes }.
 // Qui joue quoi : les sons de mission viennent des appels directs du gameplay ; les fanfares de bandeau arrivent
 // par ui:bannerShow {sound} ; le reste (style, képis, taxi, Chiche, klaxons, social) est branché ici sur le bus.
+// Contrat v7 « La ville à vous » : wingOpen, wingClose, lift, splash, ring (opts.i, opts.n), bullseye, flag, babble
+// (opts.mood 'angry' | 'happy' | 'surprised' | 'worried', opts.seed, x, z), applause (opts.n, x, z), flutter (opts.n,
+// x, z), coo. Le souffle du plané est une boucle pilotée par update() (ctx.player.gliding, .speed), comme la sirène.
+// Silences : en mode photo (photo:open … photo:close) seuls 'photo' et l'ambiance jouent, le reste est perdu ;
+// préférence quiet : ni babil ni applaudissements ; prefs.voices === false : pas de babil.
 // Mise au point : ?audiolog=1 consigne chaque déclenchement dans window.__audiolog ({ name, t (ms, performance.now()
 // de l'instant où le son démarre, retard compris), ok, et les options impact, pitch, pan, volume, kind, h }).
 import * as CAT from '@shared/catalog.js';
-import { createEngineAudio, createTrafficVoices, createSiren } from './engine.js';
+import { createEngineAudio, createTrafficVoices, createSiren, createGlideWind } from './engine.js';
 import { createMusic } from './music.js';
 
 const LS_KEY = 'mz.audio.volume';
@@ -31,6 +36,21 @@ const EVENT_MS = 150;        // ms : un toast collé à un son d'événement ne 
 const EVENT_SND = { checkpoint: 1, photo: 1, pickup: 1, bank: 1, bust: 1 };
 const JINGLES = { missionStart: 1, missionSuccess: 1, missionFail: 1, levelUp: 1, record: 1, fanfare: 1 };
 const GO_CHORD = [466.16, 587.33, 698.46];
+// ---- contrat v7
+const PHOTO_OK = { photo: 1, bird: 1, bell: 1, coo: 1 };   // seuls sons permis en mode photo (le reste est perdu, pas différé)
+const BABBLE_RANGE = 40;     // m : au-delà, un babil n'est pas synthétisé
+const BABBLE_MAX = 2;        // babils simultanés, au plus
+const COO_EVERY = 12;        // s : au plus un roucoulement par période
+const COO_RANGE = 25;        // m : distance d'un groupe de pigeons au sol
+const CD_LEAD = 120;         // ms : un bip de compte à rebours est programmé au plus tôt ce délai avant son instant
+const CD_LATE = 250;         // ms : passé ce retard, le bip est sauté (compte pris en cours de route)
+const SCALE = [0, 2, 4, 5, 7, 9, 11];                     // gamme majeure : un degré par anneau
+const VOWELS = [[730, 1090], [530, 1840], [270, 2290], [570, 840], [300, 870], [660, 1720]];
+const MOODS = { // hauteur de base (Hz), durée totale (s), syllabes, volume
+  angry: { f: [105, 150], len: [0.5, 0.66], syl: [4, 6], vol: 0.2 }, happy: { f: [250, 340], len: [0.6, 0.8], syl: [4, 6], vol: 0.17 },
+  surprised: { f: [190, 250], len: [0.5, 0.6], syl: [3, 3], vol: 0.18 }, worried: { f: [170, 230], len: [0.75, 0.9], syl: [3, 4], vol: 0.12 },
+};
+function rng(seed) { let a = (Math.floor(+seed || 0) ^ 0x9e3779b9) >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 export function createAudio(ctx) {
   const { bus, camera, params } = ctx;
@@ -55,7 +75,11 @@ export function createAudio(ctx) {
   const tickT = new Float64Array(TICK_MAX).fill(-1e9); let tickI = 0, comboN = 0, lastMult = 1, whooshT = -1e9;
   const honkT = new Float64Array(3).fill(-1e9), hornEnd = new Map(); let honkI = 0, myHornEnd = 0;
   let wantedPrev = false, sirenVeh = null, sirenScan = 0, sirenPan = 0;
-  let tlPrev = null, tlId = null, dareAt = 0, dareK = 0;
+  let tlPrev = null, tlId = null;
+  let cdAt = 0, cdJ = -1, cdSrc = '';                       // compte à rebours en cours (Chiche ou tracé) : un seul à la fois
+  let photoOpen = false, draftN = 0, cooT = 4, active = 0;  // active : sources ponctuelles en cours (sonde de fuite)
+  const babEnd = new Float64Array(BABBLE_MAX);             // fin (ms) des babils en cours
+  const srcEnd = () => { active--; };
   const quiet = () => ctx.ui?.prefs?.quiet === true;      // préférence lue au moment de l'usage, jamais à l'init
 
   // ---------- création du graphe ----------
@@ -97,6 +121,7 @@ export function createAudio(ctx) {
       traffic: createTrafficVoices(ac, engineBus, noise, ctx.quality === 'low' ? 3 : 4),
       music: createMusic(ac, musicBus),
       siren: createSiren(ac, sfx),
+      glide: createGlideWind(ac, master, noise),
     };
     if (ctx.player?.mode === 'vehicle' && ctx.player.vehicle) { inVehicle = true; G.engine.setVehicle(ctx.player.vehicle); }
     if (!loggedIn) G.music.start();
@@ -121,7 +146,7 @@ export function createAudio(ctx) {
     const t0 = ac.currentTime + tOff + t, o = ac.createOscillator(), g = ac.createGain();
     o.type = type; o.frequency.setValueAtTime(f, t0); if (f2) o.frequency.exponentialRampToValueAtTime(f2, t0 + dur); o.detune.value = detune;
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + attack); g.gain.exponentialRampToValueAtTime(0.0006, t0 + dur);
-    o.connect(g).connect(out); o.start(t0); o.stop(t0 + dur + 0.03);
+    o.connect(g).connect(out); active++; o.onended = srcEnd; o.start(t0); o.stop(t0 + dur + 0.03);
     return o;
   }
   function burst(out, { buf = 'white', type = 'lowpass', f = 1000, f2, q = 0.7, t = 0, dur = 0.2, vol = 0.3, attack = 0.003, rate = 1 }) {
@@ -129,7 +154,7 @@ export function createAudio(ctx) {
     s.buffer = G.noise[buf]; s.playbackRate.value = rate; fl.type = type; fl.Q.value = q;
     fl.frequency.setValueAtTime(f, t0); if (f2) fl.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + attack); g.gain.exponentialRampToValueAtTime(0.0006, t0 + dur);
-    s.connect(fl).connect(g).connect(out); s.start(t0, Math.random() * 1.5); s.stop(t0 + dur + 0.03);
+    s.connect(fl).connect(g).connect(out); active++; s.onended = srcEnd; s.start(t0, Math.random() * 1.5); s.stop(t0 + dur + 0.03);
   }
 
   const lowpass = (out, f) => { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = f; lp.connect(out); return lp; };
@@ -339,17 +364,109 @@ export function createAudio(ctx) {
       tone(out, { f: 2637, t: n * 0.065, dur: 0.5, vol: 0.07, attack: 0.002 }); tone(out, { f: 3951, t: n * 0.065, dur: 0.3, vol: 0.025, attack: 0.002 });
     },
   });
+  // ---- contrat v7 : Aile, belvédères, cibles, tracés, passants, pigeons
+  Object.assign(SOUNDS, {
+    wingOpen(o) { // la toile se tend d'un coup : claquement, souffle bref, coup grave
+      const out = outFor(o);
+      burst(out, { type: 'highpass', f: 2200, dur: 0.035, vol: 0.22 }); burst(out, { type: 'bandpass', f: 1100, f2: 320, q: 0.9, dur: 0.16, vol: 0.34 });
+      tone(out, { f: 118, f2: 58, dur: 0.16, vol: 0.34 }); burst(out, { buf: 'brown', type: 'lowpass', f: 420, t: 0.03, dur: 0.22, vol: 0.3, attack: 0.03 });
+    },
+    wingClose(o) { // la toile se replie : froissement qui remonte, petit coup mat
+      const out = outFor(o);
+      burst(out, { type: 'bandpass', f: 380, f2: 1500, q: 1, dur: 0.12, vol: 0.24, attack: 0.03 }); burst(out, { type: 'bandpass', f: 2400, q: 3, t: 0.1, dur: 0.03, vol: 0.12 });
+      tone(out, { f: 150, f2: 85, t: 0.09, dur: 0.08, vol: 0.18 });
+    },
+    lift(o) { // ascenseur de belvédère : deux notes et un souffle, 1,2 s
+      const out = outFor(o);
+      tone(out, { f: 783.99, dur: 0.5, vol: 0.11, attack: 0.004 }); tone(out, { f: 1174.66, t: 0.22, dur: 0.75, vol: 0.11, attack: 0.004 }); tone(out, { f: 2349.3, t: 0.22, dur: 0.4, vol: 0.025 });
+      burst(out, { type: 'bandpass', f: 300, f2: 1600, q: 0.8, dur: 1.2, vol: 0.09, attack: 0.5 }); burst(out, { buf: 'brown', type: 'lowpass', f: 300, dur: 1.1, vol: 0.14, attack: 0.3 });
+    },
+    splash(o) { // plouf : la masse d'eau, la gerbe, les gouttes qui retombent
+      const out = outFor(o, 120);
+      tone(out, { f: 150, f2: 48, dur: 0.24, vol: 0.4 }); burst(out, { buf: 'brown', type: 'lowpass', f: 900, f2: 180, dur: 0.5, vol: 0.5 });
+      burst(out, { type: 'highpass', f: 2600, t: 0.03, dur: 0.6, vol: 0.2, attack: 0.04 });
+      for (let i = 0; i < 5; i++) { const f = 900 + Math.random() * 1500; tone(out, { f, f2: f * 1.5, t: 0.3 + Math.random() * 0.5, dur: 0.05, vol: 0.05, attack: 0.004 }); }
+    },
+    ring(o) { // anneau franchi : carillon qui monte d'un degré par anneau (opts.i) ; le dernier (opts.n) scintille
+      const out = outFor(o), i = Math.max(0, Math.min(14, Math.floor(+o?.i || 0))), f = 880 * semi(SCALE[i % 7] + 12 * Math.floor(i / 7));
+      tone(out, { f, dur: 0.5, vol: 0.12, attack: 0.002 }); tone(out, { f: f * 2, dur: 0.3, vol: 0.05, attack: 0.002 }); tone(out, { type: 'triangle', f: f / 2, dur: 0.14, vol: 0.05 });
+      if (o?.n > 0 && i >= o.n - 1) [1.5, 2, 3].forEach((r, k) => tone(out, { f: f * r, t: 0.08 + k * 0.06, dur: 0.35, vol: 0.04, attack: 0.002 }));
+    },
+    bullseye(o) { // cible à 100 : en plein dans le mille
+      const out = outFor(o);
+      tone(out, { f: 95, f2: 55, dur: 0.12, vol: 0.3 }); burst(out, { type: 'bandpass', f: 1800, q: 2, dur: 0.03, vol: 0.2 });
+      [1046.5, 1318.5, 1568, 2093].forEach((f, i) => { tone(out, { type: 'triangle', f, t: 0.05 + i * 0.07, dur: i === 3 ? 0.8 : 0.16, vol: 0.12 }); tone(out, { f: f * 2, t: 0.05 + i * 0.07, dur: 0.25, vol: 0.03 }); });
+      [3136, 4186, 5274].forEach((f, i) => tone(out, { f, t: 0.36 + i * 0.07, dur: 0.4, vol: 0.03, attack: 0.002 }));
+    },
+    flag(o) { // drapeau planté : la hampe dans le sol, un bip court, la toile qui claque
+      const out = outFor(o);
+      tone(out, { f: 130, f2: 70, dur: 0.07, vol: 0.25 }); tone(out, { type: 'triangle', f: 1046.5, t: 0.03, dur: 0.09, vol: 0.1, attack: 0.003 });
+      burst(out, { type: 'bandpass', f: 700, f2: 1700, q: 1, t: 0.07, dur: 0.13, vol: 0.2, attack: 0.02 }); burst(out, { type: 'highpass', f: 2600, t: 0.16, dur: 0.03, vol: 0.1 });
+    },
+    // Babil d'un passant : 3 à 6 syllabes sans mots (dents de scie dans deux formants passe-bande), hauteur, voyelles
+    // et rythme tirés de opts.seed ; l'humeur donne le registre et le contour. Renvoie false s'il n'est pas joué
+    // (préférences, hors de portée, déjà BABBLE_MAX babils en cours).
+    babble(o) {
+      if (quiet() || ctx.ui?.prefs?.voices === false) return false;
+      const pos = Number.isFinite(o?.x) && Number.isFinite(o?.z);
+      if (pos && Math.hypot(o.x - listener.x, o.z - listener.z) >= BABBLE_RANGE) return false;
+      const now = performance.now(); let slot = -1;
+      for (let i = 0; i < BABBLE_MAX; i++) if (babEnd[i] <= now) { slot = i; break; }
+      if (slot < 0) return false;
+      const mood = MOODS[o?.mood] ? o.mood : 'surprised', M = MOODS[mood], r = rng(o?.seed ?? Math.random() * 1e9);
+      const pick = (a) => a[0] + (a[1] - a[0]) * r();
+      const n = Math.round(pick(M.syl)), len = pick(M.len), f0 = pick(M.f), step = len / n, t0 = ac.currentTime + tOff + 0.01;
+      babEnd[slot] = now + (tOff + len) * 1000 + 60;
+      const out = outFor(o, BABBLE_RANGE), osc = ac.createOscillator(), env = ac.createGain(), b1 = ac.createBiquadFilter(), b2 = ac.createBiquadFilter(), g2 = ac.createGain();
+      osc.type = 'sawtooth'; b1.type = b2.type = 'bandpass'; b1.Q.value = mood === 'angry' ? 4 : 6; b2.Q.value = 8; g2.gain.value = 0.6; env.gain.value = 0;
+      osc.connect(b1).connect(env); osc.connect(b2).connect(g2).connect(env); env.connect(out);
+      let f = f0;
+      for (let i = 0; i < n; i++) {
+        const t = t0 + i * step, k = n > 1 ? i / (n - 1) : 0, last = i === n - 1, v = VOWELS[Math.floor(r() * VOWELS.length)];
+        let a = f, b = f, hold = 0.62;                              // hauteur au début et à la fin de la syllabe, part tenue
+        if (mood === 'angry') { a = f0 * (1.15 - 0.4 * k) * (0.96 + 0.08 * r()); b = a * 0.86; hold = 0.5; }
+        else if (mood === 'happy') { a = f0 * (i % 2 ? 1.33 : 1) * (0.95 + 0.1 * r()); b = a * 1.1; hold = 0.5; }
+        else if (mood === 'surprised') { a = f0 * (1 + 0.55 * k); b = a * (last ? 1.5 : 1.15); hold = last ? 0.85 : 0.6; }
+        else { a = f0 * (0.97 + 0.06 * r()) * (last ? 1.05 : 1 - 0.06 * k); b = a * (last ? 1.3 : 0.97); hold = 0.8; }
+        f = b;
+        osc.frequency.setValueAtTime(a, t); osc.frequency.linearRampToValueAtTime(b, t + step * hold);
+        b1.frequency.setValueAtTime(v[0], t); b2.frequency.setValueAtTime(v[1], t);
+        env.gain.setValueAtTime(0, t); env.gain.linearRampToValueAtTime(M.vol * (0.85 + 0.3 * r()), t + (mood === 'worried' ? 0.04 : 0.012));
+        env.gain.setValueAtTime(M.vol * 0.8, t + step * hold * 0.7); env.gain.linearRampToValueAtTime(0, t + step * hold);
+      }
+      active++; osc.onended = srcEnd; osc.start(t0); osc.stop(t0 + len + 0.03);
+    },
+    applause(o) { // opts.n personnes (1 à 6) qui battent des mains 1,4 s, chacune à son rythme
+      if (quiet()) return false;
+      const out = outFor(o, 60), n = Math.min(6, Math.max(1, Math.round(+o?.n || 3)));
+      for (let p = 0; p < n; p++) {
+        const rate = 3.6 + Math.random() * 1.8, f = 1000 + Math.random() * 900; let t = Math.random() * 0.2;
+        while (t < 1.4) { burst(out, { type: 'bandpass', f: f * (0.95 + Math.random() * 0.1), q: 1.6, t, dur: 0.035, vol: (0.2 / Math.sqrt(n)) * (t > 1 ? 0.6 : 1), attack: 0.002 }); t += 1 / rate + (Math.random() - 0.5) * 0.03; }
+      }
+    },
+    flutter(o) { // envol de pigeons : rafale de 6 à 14 battements d'ailes à 12-18 Hz, 0,8 s au plus
+      const out = outFor(o, 70), n = Math.min(14, Math.max(6, Math.round(+o?.n || 8))), rate = 12 + Math.random() * 6;
+      for (let i = 0; i < n; i++) { const t = i / rate + Math.random() * 0.012, k = 1 - 0.55 * (i / n); burst(out, { type: 'bandpass', f: 1300 + Math.random() * 1100, f2: 700, q: 1.2, t, dur: 0.045, vol: 0.2 * k, attack: 0.006 }); }
+      burst(out, { buf: 'brown', type: 'lowpass', f: 500, dur: Math.min(0.8, n / rate + 0.1), vol: 0.18, attack: 0.05 });
+    },
+    coo(o) { // roucoulement discret : « rou-rouu »
+      const out = outFor(o, 40), f = 300 + Math.random() * 50;
+      tone(out, { f, f2: f * 0.9, dur: 0.16, vol: 0.045, attack: 0.03 }); tone(out, { f: f * 0.96, f2: f * 0.8, t: 0.2, dur: 0.42, vol: 0.05, attack: 0.05 });
+      tone(out, { type: 'triangle', f: f * 2, f2: f * 1.7, t: 0.2, dur: 0.3, vol: 0.008, attack: 0.05 });
+    },
+  });
   // opts.t = retard en secondes (calé sur l'horloge audio). Renvoie true si le son a réellement été lancé.
   function play(name, opts) {
     const fn = SOUNDS[name], now = performance.now(), d = Math.max(0, +(opts && opts.t) || 0);
     let ok = false;
-    if (fn && ac && G && ac.state === 'running') {
+    const shut = photoOpen && !PHOTO_OK[name];              // mode photo : le son est perdu (ni joué, ni différé)
+    if (fn && !shut && ac && G && ac.state === 'running') {
       tOff = d;
-      try { fn(opts || NONE); ok = true; } catch (e) { console.warn('[audio]', name, e); }
+      try { ok = fn(opts || NONE) !== false; } catch (e) { console.warn('[audio]', name, e); }
       tOff = 0;
     }
-    if (LOG) { if (LOG.length >= 4000) LOG.splice(0, 2000); LOG.push({ name, t: now + d * 1000, ok, impact: opts?.impact, pitch: opts?.pitch, pan: opts?.pan, volume: opts?.volume, kind: opts?.kind, h: opts?.h }); }
-    if (!fn) return false;
+    if (LOG) { if (LOG.length >= 4000) LOG.splice(0, 2000); LOG.push({ name, t: now + d * 1000, ok, impact: opts?.impact, pitch: opts?.pitch, pan: opts?.pan, volume: opts?.volume, kind: opts?.kind, h: opts?.h, i: opts?.i, n: opts?.n, mood: opts?.mood }); }
+    if (!fn || shut) return false;
     lastAt[name] = now + d * 1000;
     // son d'événement : le toast du même fait se taira (klaxon mélodique non spatialisé = le mien ou l'essai au garage)
     if (EVENT_SND[name] || (name === 'honk' && opts?.h != null && !Number.isFinite(opts.x))) eventT = now + d * 1000;
@@ -532,10 +649,55 @@ export function createAudio(ctx) {
   bus.on('style:bust', () => { comboN = 0; lastMult = 1; play('bust'); });
   bus.on('heat:change', (e) => { const w = !!e?.wanted; if (w && !wantedPrev) play('whistle'); wantedPrev = w; }); // coup de sifflet à l'entrée en poursuite
   bus.on('dare:state', (e) => { // Chiche : le compte à rebours est égrené dans update(), calé sur startAt (horloge performance.now())
-    if (e?.mine && e.phase === 'run' && Number.isFinite(e.startAt)) { if (e.startAt !== dareAt && e.startAt > performance.now()) { dareAt = e.startAt; dareK = 99; } }
-    else dareAt = 0;
+    if (e?.mine && e.phase === 'run' && Number.isFinite(e.startAt)) countdown(e.startAt, 'dare');
+    else if (cdSrc === 'dare') cdAt = 0;
   });
-  bus.on('dare:end', () => { dareAt = 0; });
+  bus.on('dare:end', () => { if (cdSrc === 'dare') cdAt = 0; });
+  // Compte à rebours commun au Chiche et aux tracés : trois bips puis la corne, calés sur startAt (performance.now()).
+  // Un seul compte à la fois : le dernier demandé remplace l'autre. Égrené par update(), chaque bip étant programmé
+  // sur l'horloge audio un peu avant son instant (précision indépendante de la cadence d'image).
+  function countdown(startAt, src) {
+    if (!(startAt > performance.now()) || (startAt === cdAt && src === cdSrc)) return;
+    cdAt = startAt; cdSrc = src; cdJ = 3;
+  }
+
+  // ---- contrat v7 : Aile, belvédères, cibles, tracés, passants, pigeons, photo, invitations
+  bus.on('player:glide', () => play('wingOpen'));
+  bus.on('player:glideEnd', (e) => {
+    const how = e?.how;
+    if (how === 'land') play('land', { impact: Math.min(4, Math.max(2, +e.sink || 3)), volume: 0.8 });   // posé en douceur
+    else if (how === 'water') play('splash');
+    else { play('wingClose'); if (how === 'wall') play('thud', { impact: Math.min(10, Math.max(4, (+e.speed || 12) * 0.5)) }); }
+  });
+  bus.on('belv:lift', () => play('lift'));
+  bus.on('air:ring', (e) => play('ring', { i: e?.i, n: e?.n }));
+  bus.on('air:result', (e) => play(e?.score === 100 ? 'bullseye' : e?.record ? 'record' : 'checkpoint'));
+  bus.on('track:draft', (e) => { // un drapeau par jalon posé : seulement quand le compte augmente
+    if (!e?.ok || !Number.isFinite(e.n)) return;
+    if (e.n > draftN) play('flag');
+    draftN = e.n;
+  });
+  bus.on('track:run', (e) => { if (Number.isFinite(e?.startAt)) countdown(e.startAt, 'track'); });
+  bus.on('track:cp', () => play('checkpoint'));
+  // track:end : aucun écouteur (les fanfares sont des appels directs de gameplay/track.js ; la cloche de record vient
+  // de mission:end, que track.js émet avec rank).
+  bus.on('witness:say', (e) => { if (e) play('babble', { mood: e.mood, seed: e.seed, x: e.x, z: e.z }); });
+  bus.on('birds:scatter', (e) => { if (e) play('flutter', { n: e.n, x: e.x, z: e.z }); });
+  bus.on('photo:open', () => { photoOpen = true; });
+  bus.on('photo:close', () => { photoOpen = false; });
+  bus.on('photo:shot', () => play('photo'));
+  bus.on('net:invited', () => { if (!quiet()) play('beep', { kind: 'pop' }); });   // Mode tranquille : l'invitation est ignorée de tous
+  bus.on('gameplay:arrived', () => play('whoosh', { volume: 0.5 }));
+  // groupe de pigeons au sol à portée de l'auditeur (ctx.traffic.birds.groups, lot traffic ; forme lue prudemment)
+  function birdsNear() {
+    const gs = ctx.traffic?.birds?.groups; if (!gs || typeof gs.length !== 'number') return null;
+    for (let i = 0; i < gs.length; i++) {
+      const b = gs[i], x = b?.x ?? b?.pos?.x, z = b?.z ?? b?.pos?.z;
+      if (b?.flying || b?.air || !Number.isFinite(x) || !Number.isFinite(z)) continue;
+      if (Math.hypot(x - listener.x, z - listener.z) < COO_RANGE) return { x, z };
+    }
+    return null;
+  }
 
   // ---- salon : bips discrets (coupés en mode tranquille)
   function social(kind) {
@@ -589,6 +751,10 @@ export function createAudio(ctx) {
     get master() { return G?.master || null; },
     get engineState() { return G?.engine.state || null; },
     get siren() { return G?.siren || null; },   // { gain (GainNode), pan (StereoPannerNode), level }
+    get glide() { return G?.glide || null; },   // souffle du plané : { gain (GainNode), filter (BiquadFilterNode), level }
+    get babbling() { const now = performance.now(); let n = 0; for (let i = 0; i < BABBLE_MAX; i++) if (babEnd[i] > now) n++; return n; },   // babils en cours
+    get activeSources() { return active; },      // sources ponctuelles (tone, burst, babil) pas encore terminées
+    get photoMode() { return photoOpen; },
     get music() { return G?.music || null; },
     get buses() { return G ? { sfx: G.sfx, amb: G.amb, engine: G.engineBus, music: G.musicBus } : null; },   // pour les sondes (niveaux)
     get uiOpen() { return uiOpen; },
@@ -638,10 +804,21 @@ export function createAudio(ctx) {
         }
       } else if (sirenVeh) { sirenVeh = null; sirenScan = 0; }
       G.siren.set(siren, sirenPan, t);
-      // Chiche : trois bips puis la corne de départ
-      if (dareAt) {
-        const left = dareAt - performance.now(), k = left > 0 ? Math.ceil(left / 1000) : 0;
-        if (k !== dareK) { if (k === 0) { play('go'); dareAt = 0; } else if (k <= 3 && k < dareK) play('beep', { pitch: 0 }); dareK = k; }
+      // souffle du plané : rien (aucun appel audio) tant que le joueur ne plane pas
+      G.glide.set(player?.gliding === true, player?.speed, t);
+      // compte à rebours (Chiche, tracé) : bips à −3, −2, −1 s puis la corne de départ à 0
+      if (cdAt) {
+        if (cdSrc === 'track' && ctx.store?.run === null) cdAt = 0;   // course quittée avant le départ
+        else {
+          const left = cdAt - performance.now();
+          while (cdJ >= 0) {
+            const due = left - cdJ * 1000;
+            if (due > CD_LEAD) break;
+            if (due > -CD_LATE) { const o = { t: Math.max(0, due) / 1000 }; if (cdJ) { o.pitch = 0; play('beep', o); } else play('go', o); }
+            cdJ--;
+          }
+          if (cdJ < 0) cdAt = 0;
+        }
       }
       // pas à pied (jamais en l'air : la vitesse horizontale est conservée pendant un saut)
       if (player && player.mode !== 'vehicle' && player.enabled !== false && player.grounded !== false) {
@@ -657,6 +834,12 @@ export function createAudio(ctx) {
         if (birdT <= 0) {
           const prox = parkProximity(); birdT = (prox > 0.2 ? 1.2 : 5) + Math.random() * (prox > 0.2 ? 4 : 12);
           if (!night && rain < 0.2 && !veh) play('bird', { volume: 0.35 + 0.65 * prox });
+        }
+        // roucoulement : au plus un par COO_EVERY s, de jour, sans pluie, à pied ou à l'arrêt, près d'un groupe au sol
+        cooT -= dt;
+        if (cooT <= 0) {
+          cooT = 2;
+          if (!night && rain < 0.2 && (!veh || Math.abs(veh.speed || 0) < 0.5) && !player?.gliding) { const b = birdsNear(); if (b && play('coo', b)) cooT = COO_EVERY + Math.random() * 8; }
         }
         farT -= dt;
         if (farT <= 0) { farT = 18 + Math.random() * 35; if (!night || Math.random() < 0.3) play('honk', { volume: 0.05 + Math.random() * 0.05, pan: Math.random() * 1.6 - 0.8, dur: 0.15 + Math.random() * 0.3 }); }

@@ -29,6 +29,8 @@ export default {
     [/^Quai /, { surface: null }],
   ],
   noLaneMarkings: /^Place /,   // les places pavées n'ont pas de marquage de voies
+  // voies internes d'une place pavée (polygone plazas des données) : un seul pavage, ni trottoir, ni bordure, ni marquage
+  plazaRoads: /^(Place|Parvis|Esplanade) /,
   /** Places entièrement revêtues (disque pavé, îlot central) : [{x, z, r, island, name}]. */
   zones(ctx, roads) {
     const a = ctx.LANDMARK_BY_ID?.arc;

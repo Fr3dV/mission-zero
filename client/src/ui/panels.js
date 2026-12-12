@@ -26,6 +26,8 @@ const STATS = {
   bestCombo: ['Meilleur combo de style', 'pts'], bestDrift: ['Plus longue dérive', 'sec'], bestAir: ['Plus long saut', 'sec'], nearMisses: ['Frôlements', 'int'], propsBroken: ['Objets fauchés', 'int'],
   escapes: ['Cavales réussies', 'int'], bestEscapeSec: ['Cavale la plus rapide', 'clock'], fines: ['Amendes', 'int'], daresWon: ['Chiches gagnés', 'int'],
   bumpsGiven: ['Amis bousculés', 'int'], bumpsTaken: ['Bousculades reçues', 'int'],
+  // contrat v7 : belvédères et tracés
+  belvs: ['Belvédères découverts', 'int'], tracksMade: ['Tracés créés', 'int'], trackRuns: ['Courses de tracé', 'int'], dailyRuns: ['Parcours du jour courus', 'int'],
 };
 // anciennes clés (profils et bancs d'essai antérieurs au contrat v6)
 const STAT_LABEL = { missions: 'Missions réussies', missionsCompleted: 'Missions réussies', missionsFailed: 'Missions échouées', totalEarned: 'Total gagné', spent: 'Total dépensé', totalSpent: 'Total dépensé', distanceM: 'Distance parcourue', km: 'Distance parcourue', playTime: 'Temps de jeu', playTimeSec: 'Temps de jeu', timePlayed: 'Temps de jeu', crashes: 'Accrochages', rentEarned: 'Loyers encaissés', xp: 'Expérience', transfersSent: 'Virements envoyés', transfersReceived: 'Virements reçus' };
@@ -55,7 +57,9 @@ const unlockLabel = (rule) => Object.keys(rule || {}).map((k) => (UNLOCK_TEXT[k]
 // [touche, action, capacité requise (store.feat) ou rien]
 export const CONTROLS = [
   ['ZQSD', 'Se déplacer · conduire'], ['Souris', 'Orienter la caméra'], ['Maj', 'Courir'], ['Espace', 'Sauter · frein à main'],
+  ['Espace (en l’air)', 'Ouvrir / fermer l’Aile', 'wing'], ['Maj (en vol)', 'Piquer', 'wing'],
   ['F', 'Monter · descendre'], ['E', 'Interagir · suivre l’objectif'], ['H', 'Klaxon'], ['G', 'Lancer un « Chiche ! »', 'dare'], ['1 – 4', 'Bulles express', 'fun1'],
+  ['N', 'Tracer une course', 'track'], ['P', 'Mode photo', 'photo'],
   ['C', 'Changer de caméra'], ['M', 'Carte'], ['T', 'Chat'], ['Tab', 'Téléphone'],
 ];
 /**
@@ -71,6 +75,7 @@ export function controlsGrid(has, touch) {
 const TOUCH_CONTROLS = [
   ['stick', 'Manette, à gauche : se déplacer · diriger', null], ['swipe', 'Glisser sur l’image : orienter la caméra', null],
   ['up', 'Accélérer · courir', null], ['down', 'Freiner · reculer', null], ['jump', 'Sauter · frein à main', null],
+  ['wing', 'Saut, en l’air : l’Aile', 'wing'], ['up', 'Accélérateur, en vol : piquer', 'wing'], ['camera', 'Appareil photo, en haut à droite', 'photo'],
   ['car', 'Monter · descendre', null], ['hand', 'Interagir · suivre l’objectif', null],
   ['horn', 'Klaxon', null], ['horn', 'Klaxon, appui long : bulles express', 'fun1'],
   ['phone', 'Téléphone', null], ['map', 'Carte', null], ['chat', 'Chat', null],
@@ -156,11 +161,13 @@ export function createPanels(ctx, api) {
   bus.on('store:change', (p) => { if (p?.me) playSeconds(); });
 
   // Révisions des données poussées par le réseau (le rafraîchissement à 2 Hz ne reconstruit que si elles bougent).
-  const rev = { records: 0, dare: 0, look: 0 };
+  const rev = { records: 0, dare: 0, look: 0, feat: 0 };
   bus.on('records:change', () => { rev.records++; });
   bus.on('dare:state', () => { rev.dare++; });
   bus.on('dare:end', () => { rev.dare++; });
   bus.on('net:look', () => { rev.look++; });
+  // contrat v7 : net:feat après CHAQUE accueil (reconnexions comprises) — les entrées liées à une capacité suivent sans rechargement
+  bus.on('net:feat', () => { rev.feat++; setTimeout(() => { if (!phone.hidden) render(true); }, 0); });
 
   // =====================================================================
   // Téléphone
@@ -173,12 +180,18 @@ export function createPanels(ctx, api) {
   const net = h('span', { class: 'mz-phone-net' });
   const wallet = h('strong', { class: 'mz-phone-wallet' });
   const titleEl = h('h2', { class: 'mz-phone-title' });
+  // contrat v7 : raccourcis « Tracés » (onglet de la carte) et « Mode photo », masqués sans leur capacité
+  const tracksBtn = h('button', { class: 'mz-navbtn mz-navbtn--map mzb-navx', type: 'button', 'aria-label': 'Tracés', hidden: true, dataset: { act: 'tracks' },
+    onclick: () => { api.open('map'); try { api.maps.tracks?.open('list'); } catch (e) { console.warn('[ui] tracés', e); } } }, icon('flag'), h('span', { text: 'Tracés' }));
+  const photoBtn = h('button', { class: 'mz-navbtn mz-navbtn--map mzb-navx', type: 'button', 'aria-label': 'Mode photo', hidden: true, dataset: { act: 'photo' },
+    onclick: () => { api.close(); api.openPhoto?.(); } }, icon('camera'), h('span', { text: 'Mode photo' }), api.touch ? null : h('kbd', { text: 'P' }));
   const phone = h('div', { class: 'mz-modal mz-phone', hidden: true, onpointerdown: (e) => { if (e.target === phone) api.close(); } },
     h('div', { class: 'mz-sheet mz-phone-sheet' },
       h('aside', { class: 'mz-phone-side' },
         h('div', { class: 'mz-phone-brand' }, h('em', { text: 'Mission' }), h('b', { text: 'Zéro' })),
         nav,
-        h('button', { class: 'mz-navbtn mz-navbtn--map', type: 'button', 'aria-label': 'Carte', onclick: () => api.open('map') }, icon('map'), h('span', { text: 'Carte' }), api.touch ? null : h('kbd', { text: 'M' }))),
+        h('button', { class: 'mz-navbtn mz-navbtn--map', type: 'button', 'aria-label': 'Carte', onclick: () => api.open('map') }, icon('map'), h('span', { text: 'Carte' }), api.touch ? null : h('kbd', { text: 'M' })),
+        tracksBtn, photoBtn),
       h('section', { class: 'mz-phone-main' },
         h('header', { class: 'mz-phone-head' }, titleEl, h('div', { class: 'mz-phone-status' }, net, clock, wallet),
           h('button', { class: 'mz-iconbtn', type: 'button', title: CLOSE_TITLE, 'aria-label': 'Fermer', onclick: () => api.close() }, icon('close'))),
@@ -187,7 +200,7 @@ export function createPanels(ctx, api) {
   TABS.forEach(([id, t, ic]) => nav.appendChild(navBtns[id] = h('button', { class: 'mz-navbtn', type: 'button', title: t, dataset: { tab: id }, onclick: () => setTab(id) }, icon(ic), h('span', { text: t }))));
   const tabOk = (id) => { const t = TABS.find((x) => x[0] === id); return !!t && (!t[3] || has(t[3])); };
 
-  const carnet = createCarnet(ctx, { touch: !!api.touch, has, open: (p, d) => api.open(p, d), close: () => api.close(), distTo, repaint: () => { if (!phone.hidden && st.tab === 'carnet') render(true); } });
+  const carnet = createCarnet(ctx, { touch: !!api.touch, has, open: (p, d) => api.open(p, d), close: () => api.close(), distTo, tracksOpen: (v) => api.maps.tracks?.open(v), repaint: () => { if (!phone.hidden && st.tab === 'carnet') render(true); } });
 
   function setTab(id) { st.tab = id; st.sendTo = null; lsSet('mz.tab', id); render(true); body.scrollTop = 0; }
   function header() {
@@ -211,13 +224,21 @@ export function createPanels(ctx, api) {
     try { if (g?.abortActivity) g.abortActivity(); else g?.abortMission?.(); } catch (e) { console.warn('[ui] abandon', e); }
     api.close();
   }
-  const ACT = { mission: ['Mission en cours', 'Abandonner'], job: ['Course de taxi en cours', 'Abandonner la course'], dare: ['Chiche ! en cours', 'Me retirer'], track: ['Guidage en cours', 'Arrêter le guidage'] };
+  const ACT = { mission: ['Mission en cours', 'Abandonner'], job: ['Course de taxi en cours', 'Abandonner la course'], dare: ['Chiche ! en cours', 'Me retirer'], track: ['Guidage en cours', 'Arrêter le guidage'],
+    draft: ['Tracé en cours', 'Abandonner le tracé'], run: ['Course en cours', 'Abandonner la course'] };
+  /** Au tactile et à la manette, la carte et le téléphone sont les seuls moyens de terminer un tracé (la touche N n'existe qu'au clavier). */
+  function finishDraft() {
+    api.close();
+    try { ctx.gameplay?.tracks?.finish?.(); } catch (e) { console.warn('[ui] fin du tracé', e); }
+  }
   function activityCard(a) {
     if (!a) return null;
     const L = ACT[a.kind] || ACT.mission;
     return h('article', { class: 'mz-card mz-activity is-active' },
       h('div', { class: 'mz-card-main' }, h('span', { class: 'mz-eyebrow', text: L[0] }), h('h3', { text: a.title || L[0] })),
-      h('div', { class: 'mz-card-side' }, h('button', { class: 'mz-btn mz-btn--sm', type: 'button', disabled: a.canAbort === false, title: a.canAbort === false ? 'Impossible pour l’instant' : null, dataset: { act: 'abort' }, text: L[1], onclick: abortActivity })));
+      h('div', { class: 'mz-card-side' }, h('div', { class: 'mz-row' },
+        a.kind === 'draft' ? h('button', { class: 'mz-btn mz-btn--gold mz-btn--sm', type: 'button', dataset: { act: 'track-finish' }, onclick: finishDraft }, icon('flag', 14), 'Terminer le tracé') : null,
+        h('button', { class: 'mz-btn mz-btn--sm', type: 'button', disabled: a.canAbort === false, title: a.canAbort === false ? 'Impossible pour l’instant' : null, dataset: { act: 'abort' }, text: L[1], onclick: abortActivity }))));
   }
   /** Records de la mission par catégorie de voiture : le mien et celui de la salle. */
   function recordsRow(id) {
@@ -489,6 +510,73 @@ export function createPanels(ctx, api) {
     b.addEventListener('click', async () => { const ok = await copyText(inviteUrl()); b.lastChild.textContent = ok ? 'Lien copié' : inviteUrl(); });
     return b;
   };
+  // ----- Invitations (contrat v7, capacité 'near') -----
+  // Le lien est TOUJOURS ctx.links.build({ near, room: true }) : il porte la salle, un code expiré mène quand même dans la salle de l'ami.
+  // La copie exige un geste en cours : code encore valable plus de 5 min → copie dans le clic ; sinon la ligne « Lien prêt » et son bouton.
+  const INV = { ready: null, sent: {}, got: [], rev: 0 };
+  const canInvite = () => has('near') && !has('offline') && api.netState() !== 'offline' && !!ctx.links?.build;
+  const nearUrl = (code) => { try { return ctx.links.build({ near: code, room: true }); } catch { return null; } };
+  const invRepaint = () => { INV.rev++; if (!phone.hidden && st.tab === 'joueurs') render(true); };
+  function inviteHere() {
+    const i = store.invite, now = performance.now();
+    if (i && typeof i.code === 'string' && Number(i.until) - now > 5 * 60e3) {
+      const url = nearUrl(i.code);
+      if (url) {
+        INV.ready = { url, copied: false, until: Number(i.until) };
+        copyText(url).then((ok) => { if (INV.ready && INV.ready.url === url) { INV.ready.copied = !!ok; invRepaint(); } });
+        invRepaint();
+        return;
+      }
+    }
+    bus.emit('intent:invite', {});
+  }
+  bus.on('net:invite', (e) => {
+    if (!e || typeof e.code !== 'string') return;
+    if (e.to != null) { INV.sent[e.to] = performance.now(); invRepaint(); return; }
+    const url = nearUrl(e.code);
+    if (!url) return;
+    INV.ready = { url, copied: false, until: performance.now() + (Number(e.ttl) > 0 ? e.ttl : 1800) * 1000 };
+    invRepaint();
+  });
+  bus.on('net:invited', (e) => {
+    if (!e || typeof e.code !== 'string' || api.prefs?.quiet) return; // Mode tranquille : aucune ligne, comme pour les Chiche
+    const id = e.from?.id ?? e.code;
+    INV.got = INV.got.filter((g) => g.id !== id);
+    INV.got.push({ id, name: e.from?.name || 'Un joueur', code: e.code, t: performance.now() });
+    if (INV.got.length > 3) INV.got.shift();
+    invRepaint();
+  });
+  function invPrune() {
+    const now = performance.now(), n = INV.got.length;
+    INV.got = INV.got.filter((g) => now - g.t < 60e3);
+    if (INV.ready && now > INV.ready.until) INV.ready = null;
+    return n !== INV.got.length;
+  }
+  function inviteBlock() {
+    invPrune();
+    const out = [];
+    for (const g of INV.got) out.push(h('article', { class: 'mz-card mzb-invited is-active', dataset: { invited: String(g.id) } },
+      h('div', { class: 'mz-card-main' }, h('span', { class: 'mz-eyebrow', text: 'Invitation' }), h('h3', { text: `${g.name} vous invite à le rejoindre` })),
+      h('div', { class: 'mz-card-side' }, typeof ctx.gameplay?.followInvite === 'function'
+        ? h('button', { class: 'mz-btn mz-btn--gold mz-btn--sm', type: 'button', dataset: { act: 'invite-go' }, text: 'Y aller', onclick: () => {
+          INV.got = INV.got.filter((x) => x !== g); INV.rev++;
+          api.close();
+          try { ctx.gameplay.followInvite(g.code); } catch (err) { console.warn('[ui] invitation', err); }
+        } }) : null)));
+    if (!canInvite()) return out;
+    const r = INV.ready;
+    const copyBtn = r && !r.copied ? h('button', { class: 'mz-btn mz-btn--sm', type: 'button', dataset: { act: 'invite-copy' } }, icon('copy', 14), h('span', { text: 'Copier' })) : null;
+    if (copyBtn) copyBtn.addEventListener('click', async () => { const ok = await copyText(r.url); if (ok) { r.copied = true; invRepaint(); } else copyBtn.lastChild.textContent = 'Copie impossible'; });
+    const shareBtn = r && typeof navigator.share === 'function' ? h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm', type: 'button', dataset: { act: 'invite-share' }, onclick: () => { try { navigator.share({ title: 'Mission Zéro', text: 'Rejoins-moi ici', url: r.url })?.catch?.(() => {}); } catch { /* partage indisponible */ } } }, icon('share', 14), 'Partager') : null;
+    out.push(h('article', { class: 'mz-card mzb-invite' },
+      h('div', { class: 'mz-card-main' }, h('span', { class: 'mz-eyebrow', text: 'Inviter ici' }),
+        h('p', { class: 'mz-dim', text: r ? (r.copied ? 'Lien copié — valable 30 min' : 'Lien prêt — valable 30 min') : 'Un lien qui dépose votre ami à côté de vous, dans cette salle.' })),
+      h('div', { class: 'mz-card-side' }, h('div', { class: 'mz-row' }, copyBtn, shareBtn,
+        r ? null : h('button', { class: 'mz-btn mz-btn--gold mz-btn--sm', type: 'button', dataset: { act: 'invite-here' }, onclick: inviteHere }, icon('pin', 14), 'Inviter ici')))));
+    return out;
+  }
+  const sentTo = (id) => { const t = INV.sent[id]; return !!t && performance.now() - t < 120e3; };
+
   /** « Chiche ! » : lancer (mise 0 / 500 / 2 000), donner le départ, rejoindre ou se retirer. */
   function dareCard(others) {
     if (!has('dare')) return null;
@@ -528,8 +616,9 @@ export function createPanels(ctx, api) {
   }
   function tabJoueurs() {
     const list = players().sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-    if (!list.length) return [dareCard(false), empty('users', 'Personne d’autre pour l’instant', `Partagez le code de salle « ${roomName()} » pour jouer à ${cityName} avec vos amis.`, inviteBtn())];
+    if (!list.length) return [inviteBlock(), dareCard(false), empty('users', 'Personne d’autre pour l’instant', `Partagez le code de salle « ${roomName()} » pour jouer à ${cityName} avec vos amis.`, inviteBtn())];
     return [
+      inviteBlock(),
       h('div', { class: 'mz-row mz-row--between' }, h('p', { class: 'mz-lead', text: `${list.length + 1} joueurs à ${cityName}, salle « ${roomName()} »` }), inviteBtn()),
       dareCard(true),
       h('div', { class: 'mz-list' }, list.map((p) => {
@@ -542,6 +631,7 @@ export function createPanels(ctx, api) {
           h('div', { class: 'mz-card-side' }, p.money != null ? h('div', { class: 'mz-price', text: zc(p.money) }) : null,
             h('div', { class: 'mz-row' },
               isFinite(p.x) ? h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm', type: 'button', onclick: () => { gpsTo(p, p.name || 'Joueur'); api.close(); } }, icon('pin', 14), 'Rejoindre') : null,
+              canInvite() ? h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm', type: 'button', dataset: { act: 'invite-to' }, disabled: sentTo(p.id), text: sentTo(p.id) ? 'Invitation envoyée' : 'Inviter', onclick: () => bus.emit('intent:invite', { to: p.id }) }) : null,
               h('button', { class: 'mz-btn mz-btn--sm', type: 'button', onclick: () => { st.sendTo = p.id; render(true); } }, icon('send', 14), 'Envoyer'))),
           st.sendTo === p.id ? sendForm(p) : null);
       })),
@@ -663,9 +753,10 @@ export function createPanels(ctx, api) {
       api.setPref ? [
         h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Effets' }), h('p', { class: 'mz-dim', text: 'Traits de vitesse, liseré de combo, secousses de caméra et vibrations.' })), pref('fx', [['full', 'Complets'], ['soft', 'Discrets'], ['off', 'Coupés']])),
         h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Prochain objectif' }), h('p', { class: 'mz-dim', text: 'L’encart en haut à gauche et la jauge de niveau sous le portefeuille.' })), pref('hideObjective', [[false, 'Affichés'], [true, 'Masqués']])),
+        !Array.isArray(store.feat) || has('voices') ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Répliques des passants' }), h('p', { class: 'mz-dim', text: 'Les petites phrases des piétons quand vous passez près d’eux.' })), pref('voices', [[true, 'Oui'], [false, 'Non']])) : null,
         social ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Mode tranquille' }), h('p', { class: 'mz-dim', text: has('dare') ? 'Coupe les klaxons et les bulles des autres joueurs et masque les invitations « Chiche ! ».' : 'Coupe les klaxons et les bulles des autres joueurs.' })), pref('quiet', [[false, 'Non'], [true, 'Oui']])) : null,
       ] : null,
-      h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Coincé ?' }), h('p', { class: 'mz-dim', text: 'Vous replace sur la chaussée la plus proche ou à votre domicile.' })),
+      h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Coincé ?' }), h('p', { class: 'mz-dim', text: 'Vous replace sur la chaussée la plus proche ou devant votre bien.' })),
         h('button', { class: 'mz-btn', type: 'button', onclick: () => { bus.emit('intent:respawn', {}); api.close(); } }, icon('locate', 14), 'Me débloquer')),
       h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Inviter des amis' }), h('p', { class: 'mz-dim', text: `${cityName}, salle « ${roomName()} » — le lien ouvre directement cette ville et cette salle.` })), inviteBtn()),
       others.length ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Changer de ville' }), h('p', { class: 'mz-dim', text: `Vous êtes à ${cityName}. Changer de ville recharge le jeu : votre argent et vos voitures vous suivent, les biens restent dans leur ville.` })),
@@ -686,7 +777,7 @@ export function createPanels(ctx, api) {
       case 'missions': { const a = activity(); return `${base}|${a ? `${a.kind}:${a.id}:${a.canAbort}` : ''}|${rev.records}|${Object.keys(store.records?.room || {}).length}:${Object.keys(store.records?.mine || {}).length}|${starId()}|${myLevel()}`; }
       case 'immo': return base + JSON.stringify(store.propertyOwners || {});
       case 'garage': return `${base}|${JSON.stringify(m.carColors || 0)}|${m.look?.h}|${st.paintFor}|${st.paintColor}|${myLevel()}|${store.journal?.streak?.best}|${s.fares}|${s.escapes}|${s.daresWon}|${s.bestCombo}|${myDone()}`;
-      case 'joueurs': { const d = store.dare; return base + players().map((p) => `${p.id}:${p.name}:${p.money}:${p.mode}:${p.lvl}:${p.st}`).join() + `|${rev.dare}|${d ? `${d.id}:${d.phase}:${d.players?.length}:${d.mine}` : ''}|${st.stake}|${rev.look}`; }
+      case 'joueurs': { const d = store.dare; return base + players().map((p) => `${p.id}:${p.name}:${p.money}:${p.mode}:${p.lvl}:${p.st}`).join() + `|${rev.dare}|${d ? `${d.id}:${d.phase}:${d.players?.length}:${d.mine}` : ''}|${st.stake}|${rev.look}|${INV.rev}|${invPrune()}|${canInvite()}|${Object.keys(INV.sent).filter(sentTo).join()}`; }
       case 'classement': return base + players().map((p) => `${p.id}:${p.money}`).join() + (store.leaderboard || []).map((r) => `${r.name}:${r.money}:${r.worth}:${r.online}:${r.st}:${r.rec}`).join() + st.lbView;
       case 'profil': { const t = playSeconds(); return `${base}${JSON.stringify(s)}|${t == null ? '' : Math.floor(t / 60)}`; }
       default: return base;
@@ -713,6 +804,9 @@ export function createPanels(ctx, api) {
       if (b.hidden === ok) b.hidden = !ok;
       b.classList.toggle('is-on', id === st.tab);
     }
+    if (tracksBtn.hidden === has('track')) tracksBtn.hidden = !has('track');
+    if (photoBtn.hidden === has('photo')) photoBtn.hidden = !has('photo');
+    navBtns.joueurs.classList.toggle('has-dot', INV.got.length > 0);
     navBtns.carnet.classList.toggle('has-dot', carnet.hasReward());
     navBtns.garage.classList.toggle('has-dot', firstCarReady());
     let kids;

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { bus } from './core/bus.js';
 import { store } from './core/store.js';
 import { collision } from './core/collision.js';
+import { LINK, createLinks } from './core/links.js';
 import { heightAt, WATER_LEVEL, setHeightmap } from '@shared/terrain.js';
 import { CITY, CITIES } from '@shared/cities.js';
 import { LANDMARKS, LANDMARK_BY_ID } from '@shared/landmarks.js';
@@ -79,6 +80,7 @@ const ctx = {
   city: CITY, cities: CITIES, // ville courante (?city=) et registre des villes
   quality: params.get('quality') || defaultQuality(), // 'low' | 'medium' | 'high'
   worldData: null,
+  link: LINK, links: null, start: null, // liens (core/links.js) : analyse de l'URL, fabrique de liens, départ retenu
   time: 0, // secondes écoulées
   // remplis ci-dessous : env, world, monuments, vehicles, player, traffic, gameplay, net, ui, audio
 };
@@ -95,6 +97,13 @@ const UPDATE = ['player', 'vehicles', 'traffic', 'gameplay', 'net', 'world', 'mo
 async function boot() {
   document.title = `Mission Zéro — ${CITY.name}`;
   ctx.worldData = await loadWorldData();
+  // Point de départ (contrat v7) : lien at > départ retenu > tp=x,z > point d'apparition de la ville.
+  ctx.links = createLinks(ctx);
+  const s = LINK.at || ctx.links.startPref.get() || (LINK.tp && 'x' in LINK.tp ? LINK.tp : null);
+  if (s) {
+    ctx.primeAt = { x: s.x, z: s.z };
+    if (s !== LINK.tp) ctx.start = { x: s.x, z: s.z, label: s.label || ctx.links.snapPlace(s.x, s.z).label, src: LINK.at ? 'link' : 'saved' };
+  }
   for (const [name, create] of ORDER) {
     bus.emit('boot:progress', { step: name });
     try { ctx[name] = (await create(ctx)) || {}; }
@@ -105,6 +114,10 @@ async function boot() {
     const l = LANDMARK_BY_ID[tp];
     const r = ctx.world.nearestRoadPoint?.(l.x + l.radius + 25, l.z + l.radius + 25);
     ctx.player.teleport?.(r?.x ?? l.x + l.radius + 25, r?.z ?? l.z + l.radius + 25, Math.atan2(-(l.x - (r?.x ?? l.x)), -(l.z - (r?.z ?? l.z - 1))));
+  }
+  if (ctx.primeAt) { // at, départ retenu ou tp=x,z : chaussée carrossable la plus proche
+    const r = ctx.world.nearestRoadPoint?.(ctx.primeAt.x, ctx.primeAt.z);
+    ctx.player.teleport?.(r?.x ?? ctx.primeAt.x, r?.z ?? ctx.primeAt.z, r?.yaw ?? 0, r?.y);
   }
   bus.emit('boot:done');
   if (params.get('autostart')) bus.emit('intent:login', { name: params.get('name') || 'Test', room: params.get('room') || CITY.id });

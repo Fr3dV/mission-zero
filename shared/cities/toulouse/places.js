@@ -311,3 +311,18 @@ export const COLLECTIBLES = [
   { id: 'tls_violette_reynerie', label: 'Lac de la Reynerie', ...PLACE.reynerie },
   { id: 'tls_violette_vieux_blagnac', label: 'Vieux Blagnac', ...PLACE.blagnac },
 ];
+
+// ---- Belvédères (contrat v7, chantier V2) -------------------------------------------------------
+// Registre FERMÉ : { id, lm, name, h, x, z }. h = hauteur nominale de la plateforme au-dessus du SOL au point
+// (x, z) de l'entrée (et non au centre du monument : le grand pylône du Téléo est à 1 600 m du centre de
+// tls_teleo et 70 m plus bas). x, z = centre du monument, sauf le portique d'Ariane et le grand pylône.
+// Les positions exactes sont publiées à l'exécution par le client (ctx.monuments.belvederes) ; le serveur ne
+// lit que cette table (rayon de 80 m, y >= h − 8).
+const BV = (id, lm, name, h, at = tools.near(lm)) => ({ id, lm, name, h, x: at.x, z: at.z });
+export const BELVEDERES = [
+  BV('tls_bv_capitole', 'tls_capitole', 'Capitole — toit de la façade', 18),
+  BV('tls_bv_saintsernin', 'tls_saintsernin', 'Saint-Sernin — clocher', 45),
+  BV('tls_bv_ariane', 'tls_citeespace', "Cité de l'espace — portique d'Ariane", 46, G(43.58556, 1.49301)),
+  BV('tls_bv_teleo', 'tls_teleo', 'Téléo — grand pylône', 70.4, G(43.55517, 1.43357)),
+  BV('tls_bv_tour', 'tls_tourcontrole', 'Tour de contrôle de Blagnac — galerie', 38),
+];

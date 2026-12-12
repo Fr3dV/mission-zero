@@ -15,6 +15,7 @@
 //   buildings.js  immeubles instanciés par tuile + shader de façade procédural (facade.js)
 //   vegetation.js arbres par tuile (2 LOD)       props.js      lampadaires, mobilier, plaques de rue par tuile
 //   terraces.js   terrasses de café              damage.js     dégâts du décor
+//   roofs.js      toits et plateformes praticables (contrat v7) : roofAt, plateformes, couche de hauteur étendue
 import { baseHeightAt, setHeightLayer } from '@shared/terrain.js';
 import { qualityPreset, TiledSurf, clamp, TILE } from './util.js';
 import { getProfile } from './cities/index.js';
@@ -29,6 +30,7 @@ import { createStreets, Y_WALK } from './streets.js';
 import { buildRiver } from './river.js';
 import { createWaterways } from './waterways.js';
 import { createBuildings } from './buildings.js';
+import { createRoofs } from './roofs.js';
 import { createVegetation } from './vegetation.js';
 import { createProps } from './props.js';
 import { createDamage } from './damage.js';
@@ -61,13 +63,13 @@ export function createWorld(ctx) {
   const masks = createMasks(ctx, Q, profile, { voidQuads: levels.voidQuads, waterRibbons: waterways.ribbons }); lap('masques');
 
   // ---------- matériaux partagés
-  const uniforms = { uNight: { value: 0 }, uLampOn: { value: 0 }, uSky: { value: new THREE.Color(0x9fb8cc) }, uSunDir: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() }, uSunK: { value: 1 } };
+  const uniforms = { uNight: { value: 0 }, uLampOn: { value: 0 }, uSky: { value: new THREE.Color(0x9fb8cc) }, uSunDir: { value: new THREE.Vector3(0.4, 0.8, 0.3).normalize() }, uSunK: { value: 1 }, uWet: { value: 0 } };
   const tex = createSurfaceTextures(THREE, ctx.renderer, Q); lap('textures');
-  const classes = masks.mode === 'classes';
-  const surfMat = createSurfaceMaterial(THREE, tex, masks, uniforms, { classes });
-  const farMat = createSurfaceMaterial(THREE, tex, masks, uniforms, { classes });
+  const classes = masks.mode === 'classes', wetGloss = ctx.quality !== 'low'; // chaussée mouillée : reflet en moyenne et haute, assombrissement seul en basse
+  const surfMat = createSurfaceMaterial(THREE, tex, masks, uniforms, { classes, wetGloss });
+  const farMat = createSurfaceMaterial(THREE, tex, masks, uniforms, { classes, wetGloss });
   farMat.polygonOffset = true; farMat.polygonOffsetFactor = 1; farMat.polygonOffsetUnits = 6; // le sol lointain passe derrière le sol proche
-  const mats = { ground: surfMat, groundFar: farMat, makeGround: (fine) => createSurfaceMaterial(THREE, tex, fine, uniforms, { classes }) };
+  const mats = { ground: surfMat, groundFar: farMat, makeGround: (fine) => createSurfaceMaterial(THREE, tex, fine, uniforms, { classes, wetGloss }) };
 
   // ---------- fleuve (construit d'un bloc : ouvrage linéaire) et canaux
   const riverSurf = new TiledSurf(1000);
@@ -129,7 +131,9 @@ export function createWorld(ctx) {
 
   // Relief local (contrats v4 / v5) : ponts routiers, trémies, berges basses. Posée APRÈS les index : tout le sol de la
   // ville est bâti sur le relief de base (baseHeightAt).
-  setHeightLayer(levels.layer);
+  // Contrat v7 : la couche est étendue par les toits et les plateformes (roofs.js) ; au sol (y <= relief + 2,0 m) rien ne change.
+  const roofs = createRoofs(bld, levels, { on: ctx.params?.get?.('roofs') !== '0' });
+  setHeightLayer(roofs.layer);
 
   // ---------- premier affichage : tout ce qui entoure le point de départ est construit avant de rendre la main
   let px = 0, pz = 0;
@@ -173,19 +177,32 @@ export function createWorld(ctx) {
     isWater: (x, z) => masks.isWater(x, z) && !river.nearDeck(x, z, 0) && river.bergeHeight(x, z) === undefined,
     isPark: (x, z) => masks.isPark(x, z),
     inBuilding: (x, z, pad) => bld.inBuilding(x, z, pad),
+    // --- contrat v7 « La ville à vous » : toits et plateformes
+    /** Hauteur absolue du toit praticable en (x, z) : le plus haut sous y + 1,2 (sans y : le plus haut), ou undefined. */
+    roofAt: (x, z, y) => roofs.roofAt(x, z, y),
+    /** Plateforme horizontale (rectangle orienté, hauteur absolue y) : { x, z, hw, hd, rot = 0, y } -> poignée. */
+    addPlatform: (p) => roofs.addPlatform(p),
+    removePlatform: (h) => roofs.removePlatform(h),
+    get platforms() { return roofs.platforms; },
+    setRoofs: (on) => roofs.setRoofs(on),
+    get roofs() { return roofs.roofs; },
+    /** Fleuve proprement dit (plan d'eau à WATER_LEVEL) ; canaux et ruisseaux exclus, alors que isWater les compte. */
+    isRiver: (x, z) => masks.isRiver(x, z),
     get stats() {
-      const pc = props.counts();
+      const pc = props.counts(), td = veg.drawn();
       return { timings, city: profile.id, buildings: bld.count(), buildingsTotal: bld.total, proceduralBuildings: bld.procedural, trees: veg.count(), lamps: pc.lamps, props: pc.props, roads: net.roads.length, leveledRoads: net.leveled, levelQuads: levels.count,
         bridges: river.decks.length, bergeLen: river.bergeLen, ramps: river.ramps, stairs: river.stairs, boats: river.boats, bookstalls: river.bookstalls, terraces: terraces.count, terraceTables: terraces.tables || 0,
-        plaques: props.plaque?.count || 0, tiles: tm.counts(), pending: tm.stat.pending, maxSliceMs: +tm.stat.maxSliceMs.toFixed(1), quality: ctx.quality };
+        plaques: props.plaque?.count || 0, tiles: tm.counts(), pending: tm.stat.pending, maxSliceMs: +tm.stat.maxSliceMs.toFixed(1), quality: ctx.quality,
+        treeNear: td.near, treeFar: td.far, roofs: roofs.roofs, platforms: roofs.platforms.length, roofCalls: roofs.stat.roofCalls };
     },
-    _damage: damage, _maskWater: (x, z) => masks.isWater(x, z), _river: river, _terraces: terraces, _tiles: tm, _levels: levels, _net: net, _masks: masks, _profile: profile,
+    _damage: damage, _maskWater: (x, z) => masks.isWater(x, z), _river: river, _terraces: terraces, _tiles: tm, _levels: levels, _net: net, _masks: masks, _profile: profile, _roofs: roofs, _bld: bld, _veg: veg, _uniforms: uniforms,
     update(dt) {
       // transition douce jour/nuit
       if (night < 0) night = nightTarget;
       night += clamp(nightTarget - night, -dt * 0.5, dt * 0.5);
       uniforms.uNight.value = night;
       uniforms.uLampOn.value = clamp(night * 1.6, 0, 1);
+      const wet = ctx.env?.wetness; uniforms.uWet.value = typeof wet === 'number' && wet === wet ? clamp(wet, 0, 1) : 0; // chaussée mouillée (lot env)
       const src = scene.fog?.color || (scene.background?.isColor ? scene.background : null);
       if (src) skyTmp.copy(src); else skyTmp.setRGB(0.55, 0.68, 0.8).multiplyScalar(1 - night * 0.95);
       uniforms.uSky.value.lerp(skyTmp, 0.1);

@@ -94,8 +94,8 @@ const RAW = [
     id: 'taxi_opera_louvre', level: 2, type: 'taxi', reward: 3000, cooldownSec: 240, requireVehicle: true,
     title: 'Soirée à l\'Opéra',
     description: "Une cantatrice arrive gare Saint-Lazare. Passez prendre son costume place Vendôme, puis déposez-la à l'Opéra Garnier.",
-    giver: { name: 'La Castafiore', role: 'Cantatrice' },
-    passenger: { name: 'La Castafiore', color: '#d62828' },
+    giver: { name: 'Mme Contre-Ut', role: 'Cantatrice' },
+    passenger: { name: 'Mme Contre-Ut', color: '#d62828' },
     start: PLACE.saintLazare,
     steps: [
       S(PLACE.saintLazare, 'Prendre la cantatrice', { kind: 'pickup', holdSec: 2 }),
@@ -221,8 +221,8 @@ const RAW = [
     id: 'taxi_vip_mode', level: 4, type: 'taxi', reward: 15000, cooldownSec: 720, requireVehicle: true,
     title: 'Fashion Week',
     description: "Une créatrice de mode quitte l'avenue Montaigne pour son défilé à l'Opéra, puis file à la gare du Nord. Elle ne monte que dans une belle voiture.",
-    giver: { name: 'Coco Lagerfeld', role: 'Créatrice' },
-    passenger: { name: 'Coco', color: '#111111' },
+    giver: { name: 'Zélie Paillette', role: 'Créatrice' },
+    passenger: { name: 'Zélie', color: '#111111' },
     vehicleMinPrice: 45000,
     start: PLACE.montaigne, pace: 13,
     steps: [
@@ -329,7 +329,7 @@ const RAW = [
   {
     id: 'convoi_aventador', level: 6, type: 'convoy', reward: 45000, cooldownSec: 1500, requireVehicle: true,
     title: 'Silence, on tourne !',
-    description: "Un tournage sur le parvis de Notre-Dame réclame une Furiosa orange. Traversez tout Paris depuis la Grande-Armée… et rendez-la comme neuve.",
+    description: "Un tournage sur le parvis de Notre-Dame réclame une Furibonda orange. Traversez tout Paris depuis la Grande-Armée… et rendez-la comme neuve.",
     giver: { name: 'Luc Clap', role: 'Réalisateur' },
     vehicle: { typeId: 'lambo_aventador', provided: true }, maxDamage: 12,
     start: PLACE.lamboGrandeArmee, pace: 14,

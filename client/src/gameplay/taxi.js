@@ -209,7 +209,7 @@ export function createTaxi(g) {
     if (riding()) { dropRider(false); endRide(); } // une nouvelle course remplace la précédente
     const t = resolveTarget(to), r = fin(to.r) && to.r > 0 ? to.r : 45;
     job = {
-      id: e.id ?? null, mood: LINES.pickup[e.mood] ? e.mood : 'normal', to, fare: +e.fare || 0, parSec: +e.parSec > 0 ? +e.parSec : 0, chain: e.chain || 1, taxi: !!e.taxi,
+      id: e.id ?? null, mood: LINES.pickup[e.mood] ? e.mood : 'normal', to, fare: +e.fare || 0, parSec: +e.parSec > 0 ? +e.parSec : 0, chain: e.chain || 1, taxi: !!e.taxi, bonus: e.bonus || null,
       startAt: fin(e.startAt) ? e.startAt : performance.now(), tx: t.x, tz: t.z, ty: t.y, ele: t.ele, label: to.label || 'la destination',
       dropR: Math.max(8, r - DROP_MARGIN), ringR: Math.min(Math.max(8, r - DROP_MARGIN), 18),
     };
@@ -272,7 +272,7 @@ export function createTaxi(g) {
   function emitUpdate(text, dist) {
     bus.emit('mission:update', {
       mission: pseudo, step: stepEv, stepIndex: 0, stepCount: 1, text, timeLeft: null, distance: dist, damage: null, maxDamage: null,
-      eyebrow: 'Course', elapsed, reward: job.fare, rival: null, mine: null, tip,
+      eyebrow: job.bonus === 'pluie' ? 'Course · Pluie +25 %' : 'Course', elapsed, reward: job.fare, rival: null, mine: null, tip,
     });
   }
   function updateRide(dt) {
@@ -323,12 +323,15 @@ export function createTaxi(g) {
   }
   /** Course payée : bandeau, le client s'éloigne, le suivant attend déjà tout près. */
   function paid(e) {
+    const rainBonus = job?.bonus || null; // lu avant endRide()
     // total = somme réellement créditée (peut valoir 0 : plafond dur de l'heure) ; sans ce champ, prix + pourboire
     const fare = +e.fare || 0, tipZ = +e.tip || 0, total = fin(e.total) ? Math.max(0, e.total) : fare + tipZ;
     const chain = e.chain || 1, mult = 1 + 0.1 * Math.min(Math.max(1, chain) - 1, 5);
     let sub = `Course ${fmtZ(fare)} + pourboire ${fmtZ(tipZ)}`;
+    if ((e.bonus || rainBonus) === 'pluie') sub += ' · dont pluie +25 %';
     if (chain > 1) sub += ` · série ×${mult.toLocaleString('fr-FR', { maximumFractionDigits: 1 })}`;
     if (e.capped) sub += ' · plafond de l\'heure atteint';
+    if (e.air) sub = 'Pourboire annulé : vous avez plané.';
     dropRider(true);
     endRide();
     wait = NEXT_WAIT; nextMax = NEXT_MAX;

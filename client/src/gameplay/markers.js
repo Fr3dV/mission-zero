@@ -7,14 +7,16 @@
 export const ICON = {
   mission: 0, flag: 1, house: 2, key: 3, car: 4, garage: 5, lock: 6, camera: 7,
   star: 8, person: 9, parcel: 10, coin: 11, clock: 12, pin: 13, dealer: 14, wait: 15,
+  // v7 : damier d'arrivée (tracés), cible (Aile), belvédère, parcours du jour
+  finish: 16, target: 17, belv: 18, daily: 19,
 };
 
 const CAP = 256;
-const ATLAS_N = 4; // 4 x 4 cases
+const ATLAS_N = 5; // 5 x 5 cases (v7 : les 16 premières étaient prises)
 const NEAR_FADE = 15; // m
 const STAR_FLAG = 10; // ajouté à la phase (aData.z) d'un marqueur « vedette » : colonne étoilée
 /** Couches servies en premier quand le budget d'instances est atteint (les autres suivent dans l'ordre de création). */
-const PRIORITY = ['objective', 'dare', 'job', 'advisor', 'personal', 'missionStarts', 'estate'];
+const PRIORITY = ['objective', 'dare', 'job', 'track', 'daily', 'air', 'advisor', 'personal', 'belv', 'ghost', 'missionStarts', 'estate'];
 
 /** Atlas d'icônes dessiné au canvas. Rouge = pastille (teintée), noir = pictogramme, alpha = couverture. */
 function makeAtlas(THREE) {
@@ -53,6 +55,10 @@ function makeAtlas(THREE) {
   cell(ICON.pin, () => { poly([[-24, -10], [0, 40], [24, -10]]); g.beginPath(); g.arc(0, -12, 25, 0, Math.PI * 2); g.fill(); red(); g.beginPath(); g.arc(0, -12, 10, 0, Math.PI * 2); g.fill(); });
   cell(ICON.dealer, () => { g.beginPath(); g.arc(0, 0, 30, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.arc(0, 0, 9, 0, Math.PI * 2); g.fill(); for (let i = 0; i < 3; i++) { const a = -Math.PI / 2 + (i * Math.PI * 2) / 3; g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(a) * 30, Math.sin(a) * 30); g.stroke(); } });
   cell(ICON.wait, () => text('…', 70, -8));
+  cell(ICON.finish, () => { for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) if ((i + j) % 2 === 0) g.fillRect(-32 + i * 16, -32 + j * 16, 16, 16); g.lineWidth = 5; g.strokeRect(-32, -32, 64, 64); });
+  cell(ICON.target, () => { g.lineWidth = 8; g.beginPath(); g.arc(0, 0, 34, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.arc(0, 0, 19, 0, Math.PI * 2); g.stroke(); g.beginPath(); g.arc(0, 0, 7, 0, Math.PI * 2); g.fill(); });
+  cell(ICON.belv, () => { poly([[-6, -38], [6, -38], [22, 34], [-22, 34]], false); g.fillRect(-26, -10, 52, 9); poly([[-34, 36], [0, 6], [34, 36]]); red(); poly([[-14, 36], [0, 22], [14, 36]]); });
+  cell(ICON.daily, () => { g.beginPath(); g.arc(0, 0, 17, 0, Math.PI * 2); g.fill(); for (let i = 0; i < 8; i++) { const a = (i * Math.PI) / 4; g.beginPath(); g.moveTo(Math.cos(a) * 26, Math.sin(a) * 26); g.lineTo(Math.cos(a) * 38, Math.sin(a) * 38); g.stroke(); } });
 
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.NoColorSpace;

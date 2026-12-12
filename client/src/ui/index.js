@@ -11,6 +11,7 @@ import { createMaps } from './maps.js';
 import { createPanels } from './panels.js';
 import { createBanners } from './banners.js';
 import { createHudFun } from './hudfun.js';
+import { createPhoto } from './photo.js';
 import { VEHICLE_BY_ID } from '@shared/catalog.js';
 
 export function createUI(ctx) {
@@ -72,18 +73,19 @@ export function createUI(ctx) {
   // =====================================================================
   const FX = ['full', 'soft', 'off'];
   const reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const prefs = { quiet: lsGet('mz.quiet', '0') === '1', fx: FX.includes(lsGet('mz.fx')) ? lsGet('mz.fx') : reducedMotion ? 'soft' : 'full', hideObjective: lsGet('mz.hideobj', '0') === '1' };
+  const prefs = { quiet: lsGet('mz.quiet', '0') === '1', fx: FX.includes(lsGet('mz.fx')) ? lsGet('mz.fx') : reducedMotion ? 'soft' : 'full', hideObjective: lsGet('mz.hideobj', '0') === '1',
+    voices: lsGet('mz.voices', '1') !== '0' }; // contrat v7 : répliques des passants (défaut : oui)
   function applyPrefs() {
     ui.classList.toggle('mz-fx-soft', prefs.fx === 'soft');
     ui.classList.toggle('mz-fx-off', prefs.fx === 'off');
     fun.applyPrefs();
   }
   function setPref(key, value) {
-    if (key === 'quiet' || key === 'hideObjective') value = !!value;
+    if (key === 'quiet' || key === 'hideObjective' || key === 'voices') value = !!value;
     else if (key !== 'fx' || !FX.includes(value)) return false;
     if (prefs[key] === value) return true;
     prefs[key] = value;
-    lsSet(key === 'quiet' ? 'mz.quiet' : key === 'fx' ? 'mz.fx' : 'mz.hideobj', key === 'fx' ? value : value ? '1' : '0');
+    lsSet(key === 'quiet' ? 'mz.quiet' : key === 'fx' ? 'mz.fx' : key === 'voices' ? 'mz.voices' : 'mz.hideobj', key === 'fx' ? value : value ? '1' : '0');
     applyPrefs();
     bus.emit('ui:prefs', { ...prefs });
     return true;
@@ -97,16 +99,38 @@ export function createUI(ctx) {
   const floats = h('div', { class: 'mz-floats' });
   const hourV = h('span', { text: fmtHour(store.timeOfDay) });
   const hourIco = h('span', { class: 'mz-hour-ico' }, icon('sun', 14));
+  // Contrat v7 : pictogramme de météo dans la pastille d'heure (soleil ou lune selon l'heure, nuage, pluie), d'après env:weather et ctx.env.weather.
+  const WX = { name: '', key: '' };
+  const hourTitle = `Heure à ${city.name}`;
+  function paintWeather() {
+    let w = WX.name;
+    if (!w) { try { w = ctx.env?.weather || ''; } catch { w = ''; } }
+    const t = Number(store.timeOfDay) || 0, night = t < 6.5 || t >= 20.5;
+    const ic = w === 'rain' ? 'rain' : w === 'overcast' ? 'cloud' : night ? 'moon' : 'sun';
+    if (ic === WX.key) return;
+    WX.key = ic;
+    hourIco.replaceChildren(icon(ic, 14));
+    hourIco.dataset.wx = ic;
+    hourChip.title = ic === 'rain' ? 'Pluie : courses de taxi +25 %' : hourTitle;
+  }
+  bus.on('env:weather', (e) => { if (e && typeof e.name === 'string') { WX.name = e.name; paintWeather(); } });
+  const photoBtn = h('button', { class: 'mz-iconbtn mzb-photobtn', type: 'button', 'aria-label': 'Mode photo', hidden: true, onclick: () => photo.toggle() }, icon('camera'));
+  const featHas = (c) => (typeof ctx.net?.has === 'function' ? !!ctx.net.has(c) : Array.isArray(store.feat) && store.feat.includes(c));
+  const syncFeat = () => { const on = !!coarse && featHas('photo'); if (photoBtn.hidden === on) photoBtn.hidden = !on; };
+  // net:feat suit CHAQUE accueil (reconnexions comprises) : les entrées liées à une capacité se masquent ou reviennent sans rechargement
+  bus.on('net:feat', () => { syncFeat(); setTimeout(syncFeat, 0); });
+  const hourChip = h('span', { class: 'mz-chipstat mz-hourchip', title: hourTitle }, hourIco, hourV);
   const onlineV = h('span', { text: '1' });
   const netChip = h('span', { class: 'mz-chipstat mz-netchip', hidden: true }, icon('offline', 14), h('span', { text: 'Hors ligne' }));
   const tr = h('div', { class: 'mz-tr' },
     h('div', { class: 'mz-wallet' }, h('span', { class: 'mz-wallet-s', text: 'Ƶ' }), moneyV, floats),
     fun.els.lvl,
-    h('div', { class: 'mz-meta' }, netChip, h('span', { class: 'mz-chipstat', title: 'Joueurs en ligne' }, icon('users', 14), onlineV), h('span', { class: 'mz-chipstat mz-citychip', title: city.tagline || city.name }, icon('pin', 13), h('span', { text: city.name })), h('span', { class: 'mz-chipstat mz-hourchip', title: `Heure à ${city.name}` }, hourIco, hourV), fun.els.heatChip, fun.els.dailyChip),
+    h('div', { class: 'mz-meta' }, netChip, h('span', { class: 'mz-chipstat', title: 'Joueurs en ligne' }, icon('users', 14), onlineV), h('span', { class: 'mz-chipstat mz-citychip', title: city.tagline || city.name }, icon('pin', 13), h('span', { text: city.name })), hourChip, fun.els.heatChip, fun.els.dailyChip),
     h('div', { class: 'mz-tbtns' },
       h('button', { class: 'mz-iconbtn', type: 'button', 'aria-label': 'Téléphone', onclick: () => api.open('phone') }, icon('phone')),
       h('button', { class: 'mz-iconbtn', type: 'button', 'aria-label': 'Carte', onclick: () => api.open('map') }, icon('map')),
-      h('button', { class: 'mz-iconbtn', type: 'button', 'aria-label': 'Chat', onclick: () => openChat() }, icon('chat'))));
+      h('button', { class: 'mz-iconbtn', type: 'button', 'aria-label': 'Chat', onclick: () => openChat() }, icon('chat')),
+      photoBtn));
 
   // Suivi d'activité unifié (mission, course de taxi, Chiche) : piloté par mission:update SEUL.
   // Masqué quand `mission === null` ou après 3 s sans mise à jour — jamais d'après store.mission (nul pour une course ou un Chiche).
@@ -251,6 +275,7 @@ export function createUI(ctx) {
   bus.on('net:playerLeave', (p) => p?.name && pushLine(null, `${p.name} est parti`, true));
   function openChat() {
     if (S.welcome || S.panel) return;
+    if (photo.on) photo.close();
     S.chat = true; chatBox.hidden = false; chat.classList.add('is-open'); ui.classList.add('is-chat'); capture();
     setTimeout(() => chatIn.focus(), 0);
   }
@@ -266,11 +291,21 @@ export function createUI(ctx) {
   // Bandeaux (ui:banner, file de 4) et carte de fin (mission:end) : la carte occupe .mz-tl, le bandeau le centre.
   const hud = h('div', { class: 'mz-hud' });
   const banners = createBanners(ctx, {
-    hud, touch: !!coarse, level: fun.level, setLevel: fun.setLevel, quiet: () => !!prefs.quiet, sheetOpen: () => S.panel === 'return' || !!pendingReturn,
+    hud, touch: !!coarse, level: fun.level, setLevel: fun.setLevel, quiet: () => !!prefs.quiet, sheetOpen: () => S.panel === 'return' || !!pendingReturn, photoOn: () => photo.on,
     onCard: (shown) => { if (shown && M.on) { M.on = false; fun.setCalm(false); } tlSync(); },
   });
-  hud.append(fun.els.fxSpeed, fun.els.fxGold, vignette, h('div', { class: 'mz-tl' }, tracker, banners.card.el, fun.els.obj), tr, bl, chat, speedo, fun.els.style, prompt, toasts);
+  hud.append(fun.els.fxSpeed, fun.els.fxGold, vignette, h('div', { class: 'mz-tl' }, tracker, banners.card.el, fun.els.obj), tr, bl, chat, speedo, fun.els.glide, fun.els.style, prompt, toasts);
   ui.appendChild(hud);
+
+  // Mode photo (contrat v7) : ni panneau « ouvert » ni joueur désactivé — isOpen() reste faux, la caméra libre garde le regard.
+  const photo = createPhoto(ctx, {
+    ui, touch: !!coarse, toast: (t, k) => toast(t, k),
+    blocked: () => S.welcome || S.panel != null || S.chat || !!pendingReturn,
+    street: () => (lastPlaque ? lastPlaque.slice(lastPlaque.indexOf('|') + 1) : null),
+    unlock: () => { if (document.pointerLockElement) { S.selfUnlockT = performance.now(); try { document.exitPointerLock(); } catch { /* sans objet */ } } },
+  });
+  // Arrivée (lien, invitation, tracé) : la plaque de rue se met à jour tout de suite, sans attendre le relevé suivant.
+  bus.on('gameplay:arrived', () => { lastPlaque = null; tHalf = 1; });
 
   // Argent : compteur qui défile + variations flottantes
   const mny = { shown: Number(store.me?.money) || 0, target: Number(store.me?.money) || 0, last: '' };
@@ -342,13 +377,14 @@ export function createUI(ctx) {
   // =====================================================================
   // Panneaux
   // =====================================================================
-  const panels = createPanels(ctx, { maps, prefs, setPref, touch: !!coarse, banner: (p) => banners.push(p), idle: () => !S.welcome && S.panel == null && !pendingReturn, open: (p, d) => api.open(p, d), close: () => api.close(), netState: () => S.net, switchCity: (id) => shell.switchCity(id, store.room), inviteUrl: () => shell.inviteUrl(store.room), otherCities: shell.otherCities });
+  const panels = createPanels(ctx, { maps, prefs, setPref, openPhoto: () => photo.open(), touch: !!coarse, banner: (p) => banners.push(p), idle: () => !S.welcome && S.panel == null && !pendingReturn, open: (p, d) => api.open(p, d), close: () => api.close(), netState: () => S.net, switchCity: (id) => shell.switchCity(id, store.room), inviteUrl: () => shell.inviteUrl(store.room), otherCities: shell.otherCities });
   ui.append(maps.bigEl, ...panels.els);
 
   const api = {
     update,
     open(panel, data) {
       if (S.welcome || !panel) return;
+      if (photo.on) photo.close();
       if (S.chat) closeChat();
       if (S.panel === 'map') maps.closeBig();
       panels.hide();
@@ -378,6 +414,8 @@ export function createUI(ctx) {
     prefs,
     /** Change une préférence ('quiet' | 'fx' | 'hideObjective'), l'enregistre et émet ui:prefs. */
     setPref,
+    /** Mode photo : { on, open(), close() } (contrat v7). */
+    photo,
     /** Mesures de la file de bandeaux (sondes). */
     bannerStats: () => banners.stats(),
     /** Recharge la page dans une autre ville (ctx.cities) en gardant salle, qualité, etc. */
@@ -398,7 +436,16 @@ export function createUI(ctx) {
   const MODIFIERS = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'CapsLock']);
   window.addEventListener('keydown', (e) => {
     if (S.welcome || !S.booted) return;
-    const tg = e.target, typing = tg instanceof HTMLElement && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT');
+    const tg = e.target; let typing = tg instanceof HTMLElement && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.tagName === 'SELECT');
+    if (photo.on) {
+      // Mode photo : Échap ferme (la carte postale d'abord) ; M, T, Tab, Entrée ferment le mode puis font leur office.
+      if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); photo.back(); return; }
+      const onCtl = tg instanceof HTMLElement && (tg.tagName === 'BUTTON' || tg.tagName === 'A');
+      if (e.code === 'KeyM' || e.code === 'KeyT' || e.code === 'Tab' || (e.code === 'Enter' && !onCtl)) { photo.close(); typing = false; }
+      else if (typing && tg.type !== 'range' && tg.type !== 'checkbox') return;
+      else if (e.code === 'KeyP' && !e.repeat && !ctx.player?.photo) { photo.toggle(); return; } // mise au point sans le lot joueur
+      else return; // les autres touches vont au jeu (le lot joueur les ignore, sauf le regard et P)
+    }
     if (e.code === 'Escape') {
       e.preventDefault();
       if (S.chat) closeChat(); else if (S.panel) { S.toggleT = performance.now(); S.togglePanel = S.panel; api.close(); } else toggle('phone');
@@ -425,11 +472,13 @@ export function createUI(ctx) {
     if (e.code === 'Tab') { e.preventDefault(); toggle('phone'); }
     else if (e.code === 'KeyM') toggle('map');
     else if (e.code === 'KeyT' || e.code === 'Enter') { e.preventDefault(); openChat(); }
+    else if (e.code === 'KeyP' && !ctx.player?.photo && params?.get?.('photodev') === '1') photo.toggle();
   }, true);
   // Échap pendant le verrouillage du pointeur : le navigateur le consomme → on ouvre le téléphone.
   document.addEventListener('pointerlockchange', () => {
     if (document.pointerLockElement || performance.now() - S.selfUnlockT < 400) return;
-    if (S.logged && !S.welcome && !S.panel && !S.chat && document.hasFocus()) setTimeout(() => { if (!S.panel && !S.chat && !document.pointerLockElement && player().enabled !== false) api.open('phone'); }, 60);
+    if (photo.on) return; // le mode photo rend le pointeur pour sa barre : ce n'est pas un « Échap »
+    if (S.logged && !S.welcome && !S.panel && !S.chat && document.hasFocus()) setTimeout(() => { if (!S.panel && !S.chat && !photo.on && !document.pointerLockElement && player().enabled !== false) api.open('phone'); }, 60);
   });
   // Les touches frappées dans nos champs ne remontent pas jusqu'aux écouteurs du jeu.
   ui.addEventListener('keydown', (e) => e.stopPropagation());
@@ -439,7 +488,7 @@ export function createUI(ctx) {
   // =====================================================================
   // Boucle (léger : aucune lecture de layout, textes modifiés seulement s'ils changent)
   // =====================================================================
-  let tHud = 0, tSlow = 0, tHalf = 0, tPad = 0, lastHour = '', lastOnline = -1, lastPlaque = null, lastNight = null, lastGps = '';
+  let tHud = 0, tSlow = 0, tHalf = 0, tPad = 0, lastHour = '', lastOnline = -1, lastPlaque = null, lastGps = '';
   function update(dt) {
     // argent
     const target = Number(store.me?.money) || 0;
@@ -462,6 +511,7 @@ export function createUI(ctx) {
       const p = player(), v = p.mode === 'vehicle' ? p.vehicle : null;
       const abs = Math.abs(Number(v ? v.speed : p.speed) || 0);
       banners.card.tick(tHud, abs);
+      photo.tick();
       fun.tick(v, abs, v ? v.spec?.maxSpeed || VEHICLE_BY_ID[v.typeId]?.maxSpeed || 60 : 0);
       tHud = 0;
       if (!!v === speedo.hidden) { speedo.hidden = !v; ui.classList.toggle('is-driving', !!v); }
@@ -507,8 +557,8 @@ export function createUI(ctx) {
       tSlow = 0;
       const hh = fmtHour(store.timeOfDay);
       if (hh !== lastHour) { lastHour = hh; hourV.textContent = hh; }
-      const t = Number(store.timeOfDay) || 0, night = t < 6.5 || t >= 20.5;
-      if (night !== lastNight) { lastNight = night; hourIco.replaceChildren(icon(night ? 'moon' : 'sun', 14)); }
+      if (!WX.name || WX.name !== (ctx.env?.weather || WX.name)) WX.name = ctx.env?.weather || WX.name; // relu : la météo a pu changer sans événement vu
+      paintWeather();
       const P = store.players; let n = 1;
       if (P && typeof P.forEach === 'function') { n = 0; let hasMe = false; P.forEach((pl, id) => { n++; if ((pl?.id ?? id) === store.me?.id) hasMe = true; }); if (!hasMe) n++; }
       if (n !== lastOnline) { lastOnline = n; onlineV.textContent = String(n); }
@@ -517,6 +567,6 @@ export function createUI(ctx) {
     }
   }
 
-  applyPrefs(); tlSync(); capture();
+  applyPrefs(); tlSync(); capture(); paintWeather(); syncFeat();
   return api;
 }

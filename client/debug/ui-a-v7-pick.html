@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>ui-a v7 — index des rues</title>
+<style>body { font: 14px/1.5 system-ui, sans-serif; margin: 20px; background: #10141f; color: #eef0f6; } input { font: inherit; padding: 6px 10px; width: 260px; } pre { white-space: pre-wrap; } b { color: #f0c170; }</style>
+</head>
+<body>
+<h1>Index des rues (lot ui-a, contrat v7)</h1>
+<p>Ville : <b id="city"></b> — <input id="q" placeholder="Nom d’une rue…" autocomplete="off" /></p>
+<pre id="out">Chargement…</pre>
+<script type="module">
+  // Mise au point du sélecteur de départ : construit l'index sur les données d'une ville (?city=toulouse), mesure la
+  // construction et la recherche, liste les carrefours d'une rue. Résultat lisible par sonde : window.__pick.
+  import { buildStreetIndex } from '/src/ui/streets.js';
+  const city = new URLSearchParams(location.search).get('city') === 'toulouse' ? 'toulouse' : 'paris';
+  const file = city === 'toulouse' ? '/shared/world/toulouse/roads.json' : '/shared/world/paris.json';
+  const out = document.getElementById('out'), qIn = document.getElementById('q');
+  document.getElementById('city').textContent = city;
+  const wd = await (await fetch(file)).json();
+  buildStreetIndex(wd); // chauffe
+  let t = performance.now(); const ix = buildStreetIndex(wd); const buildMs = performance.now() - t;
+  const q0 = new URLSearchParams(location.search).get('q') || (city === 'toulouse' ? 'sartre' : 'rivoli');
+  t = performance.now(); let res; for (let i = 0; i < 50; i++) res = ix.search(q0); const searchMs = (performance.now() - t) / 50;
+  // chaque rue rendue : de 1 à 12 carrefours, chacun sur un nœud du graphe
+  const nodes = wd.graph.nodes; let worst = 0, bad = 0, checked = 0;
+  for (const s of ['rue', 'avenue', 'place', 'jean', 'saint', q0]) for (const st of ix.search(s)) {
+    const cs = ix.crossings(st.key); if (cs.length < 1 || cs.length > 12) bad++;
+    for (const c of cs) { let b = Infinity; for (const p of nodes) { const d = Math.hypot(p[0] - c.x, p[1] - c.z); if (d < b) b = d; } if (b > worst) worst = b; checked++; }
+  }
+  window.__pick = { city, count: ix.count, buildMs: +buildMs.toFixed(2), searchMs: +searchMs.toFixed(3), query: q0, results: res.map((r) => r.name), crossings: res[0] ? ix.crossings(res[0].key).map((c) => c.label) : [], checked, bad, worstNodeDist: +worst.toFixed(3) };
+  const show = (q) => {
+    const r = ix.search(q);
+    out.textContent = `${ix.count} rues · index ${buildMs.toFixed(1)} ms · recherche ${searchMs.toFixed(3)} ms\n\n` + r.map((s) => `${s.name}\n` + ix.crossings(s.key).map((c) => `   ${c.label}  (${c.x.toFixed(0)}, ${c.z.toFixed(0)})`).join('\n')).join('\n\n');
+  };
+  qIn.value = q0; qIn.addEventListener('input', () => show(qIn.value)); show(q0);
+</script>
+</body>
+</html>

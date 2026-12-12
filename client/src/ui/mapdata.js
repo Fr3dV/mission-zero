@@ -206,9 +206,11 @@ export function buildMapData(wd, B0) {
   rails.src = railSrc;
   rails.lodA = simplify(rails, 9, () => true);
   const ixRail = index(rails);
-  const wwSrc = (wd.waterways || []).filter((r) => r && Array.isArray(r.points) && r.points.length > 1);
+  // mêmes cours d'eau que le monde 3D (world/waterways.js) : sans ceux qu'il écarte (_dropped : ruisseau couvert ou qui
+  // longe une chaussée) et avec ses largeurs plafonnées (STREAM_MAX_W 12 m, WATER_MAX_W 40 m)
+  const wwSrc = (wd.waterways || []).filter((r) => r && Array.isArray(r.points) && r.points.length > 1 && !r._dropped);
   const ww = pack(wwSrc, (r) => r.points);
-  ww.wid = Float32Array.from(wwSrc, (r) => r.width || (r.kind === 'stream' ? 3 : 12));
+  ww.wid = Float32Array.from(wwSrc, (r) => Math.min(r.kind === 'stream' ? 12 : 40, r.width || (r.kind === 'stream' ? 3 : 12)));
   ww.kind = Uint8Array.from(wwSrc, (r) => (r.kind === 'stream' ? 2 : r.kind === 'river' ? 1 : 0));
   ww.src = wwSrc;
   ww.lodA = simplify(ww, 9, () => true);

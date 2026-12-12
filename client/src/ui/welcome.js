@@ -7,6 +7,7 @@ import { CITY, CITY_ID, CITIES, DEFAULT_CITY } from '@shared/cities.js';
 import { h, icon, lsGet, lsSet, copyText, clamp, typo } from './util.js';
 import { cityArt, cityLine, CITY_SOURCES } from './cityart.js';
 import { controlsGrid } from './panels.js';
+import { LINK } from '../core/links.js';
 
 const STEP_LABEL = { env: 'Ciel et lumière', world: 'Rues et immeubles', monuments: 'Monuments', vehicles: 'Véhicules', player: 'Personnage', traffic: 'Circulation', gameplay: 'Missions et immobilier', net: 'Connexion', ui: 'Interface', audio: 'Ambiance sonore' };
 const STEPS = Object.keys(STEP_LABEL);
@@ -14,7 +15,7 @@ const FILE_LABEL = { roads: 'réseau de rues', buildings: 'bâtiments', pois: 'l
 // Villes lourdes (données volumineuses) : sur appareil tactile, on n'y redirige jamais automatiquement
 // (un téléphone qui a planté en la chargeant y retomberait à chaque visite) ; Paris reste la ville d'arrivée.
 const HEAVY_CITIES = new Set(['toulouse']);
-const DROP_ON_SWITCH = ['city', 'tp', 'autostart', 'name']; // paramètres propres à une ville ou à un lancement
+const DROP_ON_SWITCH = ['city', 'tp', 'autostart', 'name', 'at', 'near', 'track']; // paramètres propres à une ville ou à un lancement
 const ssGet = (k) => { try { return sessionStorage.getItem(k); } catch { return null; } };
 const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* indisponible */ } };
 export const cleanRoom = (v) => String(v || '').toLowerCase().normalize('NFD').replace(/[^a-z0-9-]/g, '').slice(0, 20);
@@ -152,13 +153,21 @@ function createShell() {
   /** Lien d'invitation : la ville ET la salle. */
   const inviteUrl = (r) => `${location.origin}${location.pathname}?city=${encodeURIComponent(CITY_ID)}&room=${encodeURIComponent(cleanRoom(r) || room())}`;
   const WORDS = { paris: ['lutece', 'pigalle', 'bastille', 'odeon', 'rivoli', 'vendome', 'belleville', 'chatelet'], toulouse: ['capitole', 'garonne', 'violette', 'carmes', 'daurade', 'matabiau', 'pastel', 'minimes'] };
-  let onPlay = null;
+  let onPlay = null, prePlay = null;
+  // ---- Contrat v7 : emplacement du point de départ (rempli par startpick.js, créé dans createMaps) et bandeau de lien.
+  const startSlot = h('section', { class: 'mza-start', hidden: true });
+  const linkLines = [];
+  if (LINK.track) linkLines.push(['track', 'Un tracé vous attend : entrez dans la partie pour le courir.']);
+  if (LINK.near) linkLines.push(['near', 'Un ami vous attend : entrez dans la partie pour le rejoindre.']);
+  if (LINK.at) linkLines.push(['at', 'Départ : carrefour du lien']);
+  if (LINK.errors.length) linkLines.push(['err', 'Ce lien est incomplet : départ habituel.']);
+  const linkNote = h('div', { class: 'mza-linknote', hidden: autostart || !linkLines.length }, linkLines.map(([k, t]) => h('p', { dataset: { k }, text: t })));
   const form = h('form', { class: 'mz-login', hidden: true, onsubmit: (e) => { e.preventDefault(); play(); } },
     h('span', { class: 'mz-steplabel' }, h('b', { text: '2' }), 'Entrez dans la partie'),
     h('label', { class: 'mz-field', for: 'mz-name' }, h('span', { text: 'Pseudo' }), nameIn),
     h('label', { class: 'mz-field', for: 'mz-room' }, h('span', { text: 'Code de salle', title: 'Même code = même partie. Partagez-le avec vos amis.' }),
       h('div', { class: 'mz-inputrow' }, roomIn,
-        h('button', { class: 'mz-iconbtn', type: 'button', title: 'Créer une salle privée', onclick: () => { const w = WORDS[city.id] || WORDS.paris; roomIn.value = `${w[Math.floor(Math.random() * w.length)]}-${100 + Math.floor(Math.random() * 900)}`; copyLbl.textContent = 'Copier le lien d’invitation'; } }, icon('dice')))),
+        h('button', { class: 'mz-iconbtn', type: 'button', title: 'Créer une salle privée', onclick: () => { const w = WORDS[city.id] || WORDS.paris; roomIn.value = `${w[Math.floor(Math.random() * w.length)]}-${100 + Math.floor(Math.random() * 900)}`; copyLbl.textContent = 'Copier le lien d’invitation'; roomIn.dispatchEvent(new Event('input')); } }, icon('dice')))),
     playBtn,
     h('div', { class: 'mz-login-foot' },
       h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm mz-copy', type: 'button', onclick: async () => { const ok = await copyText(inviteUrl()); copyLbl.textContent = ok ? 'Lien copié' : inviteUrl(); } }, icon('copy', 14), copyLbl),
@@ -168,7 +177,11 @@ function createShell() {
     const name = nameIn.value.trim().slice(0, 16) || `Flâneur${100 + Math.floor(Math.random() * 900)}`;
     lsSet('mz.name', name); lsSet('mz.room', room()); lsSet('mz.city', CITY_ID);
     playBtn.disabled = true; playLbl.textContent = 'Connexion…';
-    onPlay?.(name, room());
+    const go = () => onPlay?.(name, room());
+    // départ choisi à l'accueil : voile « Cap sur… », puis la suite normale (jamais bloquant : une erreur passe à la suite)
+    let wait = null;
+    try { wait = prePlay ? prePlay() : null; } catch { wait = null; }
+    if (wait && typeof wait.then === 'function') wait.then(go, go); else go();
   }
 
   // écran tactile (tablette comprise) : la légende des boutons à l'écran, jamais les touches du clavier
@@ -186,7 +199,7 @@ function createShell() {
         h('span', { class: 'mz-eyebrow', text: autostart ? `${city.name} · monde ouvert · multijoueur` : `Monde ouvert · multijoueur · ${n} ville${n > 1 ? 's' : ''}` }),
         h('h1', { class: 'mz-title' }, h('em', { text: 'Mission' }), h('b', { text: 'Zéro' })),
         h('p', { class: 'mz-tagline', text: `Partez de rien. Roulez, livrez, investissez — et offrez-vous ${city.name}.` }),
-        cityGrid, boot, notice, form),
+        cityGrid, startSlot, boot, notice, linkNote, form),
       howto),
     credit);
   if (redirecting) welcome.replaceChildren(h('div', { class: 'mz-switch', dataset: { theme: saved } }, h('span', { class: 'mz-eyebrow', text: 'Mission Zéro' }), h('strong', { text: CITIES[saved].name }), h('span', { class: 'mz-switch-sub', text: `Retour à ${CITIES[saved].name}…` }), h('div', { class: 'mz-bar is-busy' }, h('i'))));
@@ -197,6 +210,12 @@ function createShell() {
     ui, welcome, autostart, coarse, isCompact, applyCompact, city, redirecting,
     nameIn, roomIn, playBtn, attach, switchCity, cityUrl, inviteUrl, room,
     set onPlay(fn) { onPlay = fn; },
+    /** Contrat v7 (startpick.js) : fonction appelée au clic sur « Jouer », avant onPlay ; peut rendre une promesse. */
+    set prePlay(fn) { prePlay = fn; },
+    startSlot, linkNote, form,
+    isReady: () => prog.ready,
+    /** Libellé du carrefour d'un lien `at`, connu une fois ctx disponible. */
+    setLinkStart(label) { const p = linkNote.querySelector('[data-k="at"]'); if (p && label) p.textContent = typo(`Départ : ${label}`); },
     /** Chargement terminé : le formulaire remplace la barre de progression. */
     ready() {
       prog.ready = true; paintProgress(`${city.name} · prêt`);
@@ -204,6 +223,7 @@ function createShell() {
       const cs = cardState.get(CITY_ID); if (cs) cs.textContent = 'Ville actuelle';
       if (autostart) return;
       boot.hidden = true; form.hidden = false; howto.hidden = false;
+      if (startSlot.childElementCount) startSlot.hidden = false; // le sélecteur de départ n'existe qu'une fois les données chargées
       welcome.classList.add('is-ready');
       if (!coarse) setTimeout(() => (nameIn.value ? playBtn : nameIn).focus(), 50);
     },

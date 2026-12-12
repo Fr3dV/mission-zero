@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" /><link rel="icon" href="data:,">
+  <title>Mission Zéro — banc d'essai audio v7</title>
+  <style>html,body{margin:0;height:100%;background:#0b0e14;color:#fff;font:13px/1.5 system-ui,sans-serif}main{padding:12px}button{margin:2px;padding:6px 10px}</style>
+  <script type="importmap">
+  { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "@shared/": "/shared/" } }
+  </script>
+</head>
+<body>
+  <main>
+    <p>Banc d'essai audio v7 : le module audio seul, sans la ville (aucun autre lot n'est chargé). Cliquez d'abord dans la page (le son démarre au premier geste), puis essayez les boutons.</p>
+    <div id="btns"></div>
+    <pre id="log"></pre>
+  </main>
+  <script type="module">
+  // Contexte minimal : bus, magasin, caméra fixe à l'origine regardant vers −z, joueur à pied. ?audiolog=1 consigne
+  // chaque déclenchement dans window.__audiolog. Sonde automatique : tools/out/v7/audio/v7.mjs.
+  import { bus } from '/src/core/bus.js';
+  import { store } from '/src/core/store.js';
+  import { createAudio } from '/src/audio/index.js';
+  const params = new URLSearchParams(location.search);
+  if (!params.get('autostart')) params.set('autostart', '1');
+  if (!params.get('audiolog')) params.set('audiolog', '1');
+  const camera = { position: { x: 0, y: 1.7, z: 0 }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] } };
+  const ctx = { bus, store, camera, params, quality: 'high', time: 0, fps: 60, worldData: { parks: [] }, vehicles: { list: [] },
+    player: { pos: { x: 0, y: 0, z: 0 }, speed: 0, mode: 'foot', vehicle: null, grounded: true, gliding: false },
+    env: { rain: 0, wetness: 0, isNight: () => false }, ui: { prefs: { quiet: false, voices: true } }, traffic: { birds: { groups: [] } } };
+  ctx.audio = createAudio(ctx);
+  window.__game = ctx;
+  let last = performance.now();
+  (function loop() { const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000); last = now; ctx.time += dt; ctx.audio.update(dt); requestAnimationFrame(loop); })();
+  const E = (name, e) => () => bus.emit(name, e);
+  const tests = {
+    'Aile ouverte': E('player:glide', {}), 'Aile fermée': E('player:glideEnd', { how: 'close' }), 'Mur': E('player:glideEnd', { how: 'wall' }), 'Plouf': E('player:glideEnd', { how: 'water' }),
+    'Plané 18 m/s (2 s)': () => { ctx.player.gliding = true; ctx.player.speed = 18; setTimeout(() => { ctx.player.gliding = false; }, 2000); },
+    'Ascenseur': E('belv:lift', { up: true }), 'Anneau': (() => { let i = 0; return () => bus.emit('air:ring', { i: i++ % 8, n: 8 }); })(),
+    'Cible 100': E('air:result', { score: 100 }), 'Drapeau': (() => { let n = 0; return () => bus.emit('track:draft', { ok: true, n: ++n }); })(),
+    'Départ de tracé': () => bus.emit('track:run', { code: 'X', n: 3, startAt: performance.now() + 3000 }),
+    'Babil fâché': () => bus.emit('witness:say', { mood: 'angry', x: 4, z: -6, seed: Math.random() * 1e6 | 0 }),
+    'Babil content': () => bus.emit('witness:say', { mood: 'happy', x: -4, z: -6, seed: Math.random() * 1e6 | 0 }),
+    'Babil surpris': () => bus.emit('witness:say', { mood: 'surprised', x: 0, z: -6, seed: Math.random() * 1e6 | 0 }),
+    'Babil inquiet': () => bus.emit('witness:say', { mood: 'worried', x: 0, z: -6, seed: Math.random() * 1e6 | 0 }),
+    'Applaudissements': () => ctx.audio.play('applause', { n: 5, x: 3, z: -8 }), 'Envol': E('birds:scatter', { x: 5, z: -10, n: 10 }), 'Roucoulement': () => ctx.audio.play('coo', { x: 3, z: -5 }),
+    'Photo': E('photo:shot', { w: 1, h: 1 }), 'Invitation': E('net:invited', { from: { id: 2, name: 'Ami' }, code: 'ABCDEF' }), 'Arrivée': E('gameplay:arrived', { src: 'pick', x: 0, z: 0 }),
+  };
+  const box = document.getElementById('btns');
+  for (const [label, fn] of Object.entries(tests)) { const b = document.createElement('button'); b.textContent = label; b.onclick = fn; box.appendChild(b); }
+  </script>
+</body>
+</html>

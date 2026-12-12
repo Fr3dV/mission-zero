@@ -9,7 +9,7 @@ import { VEHICLES } from '@shared/catalog.js';
 
 const starsFor = MIS.starsFor || ((n) => Math.max(0, Math.floor((n - 40) / 20)));
 const STAR_EVERY = MIS.LEGEND_STAR_EVERY || 20;
-const TRICK_LABEL = { drift: 'Dérive', near: 'Frôlement', air: 'Saut', prop: 'Strike', dodge: 'Esquive', speed: 'Pointe', jack: 'Emprunt', cavale: 'Cavale' };
+const TRICK_LABEL = { drift: 'Dérive', near: 'Frôlement', air: 'Saut', prop: 'Strike', dodge: 'Esquive', speed: 'Pointe', jack: 'Emprunt', cavale: 'Cavale', envol: 'Envolée' };
 
 /** Niveau déduit du nombre de missions réussies (repli quand le gameplay ne fournit pas `level`). */
 export function levelFromDone(done) {
@@ -100,7 +100,7 @@ export function createHudFun(ctx, env) {
     const key = `${o.kind}|${o.id}|${o.title}|${d}|${o.reward}|${!!o.tracking}|${!!o.star}`;
     if (key === O.key) return;
     O.key = key;
-    oEye.textContent = typo(dare ? 'Chiche !' : o.star ? 'Mission vedette · ×2 aujourd’hui' : 'Prochain objectif');
+    oEye.textContent = typo(dare ? 'Chiche !' : o.star ? 'Mission vedette · ×2 aujourd’hui' : o.kind === 'taxi' ? 'Première course' : o.kind === 'goto' ? 'Cap sur' : 'Prochain objectif');
     oTitle.textContent = typo(o.title);
     oDist.textContent = d;
     // mission vedette encore à faire (o.star) : le gain affiché est doublé, comme dans le Carnet, la fiche et le téléphone
@@ -132,7 +132,7 @@ export function createHudFun(ctx, env) {
   // =====================================================================
   const kepis = [0, 1, 2].map(() => h('i', { class: 'mz-kepi' }, icon('kepi', 15)));
   const heatD = h('b', { class: 'mz-heat-d', hidden: true });
-  const heatChip = h('span', { class: 'mz-chipstat mz-heat', hidden: true, title: 'Képis : semez-les par l’adresse' }, kepis, heatD);
+  const heatChip = h('span', { class: 'mz-chipstat mz-heat', hidden: true, title: 'Képis : semez-les en pilotant finement' }, kepis, heatD);
   const HT = { key: '', d: '' };
   /** Distance de l'unité de police la plus proche, arrondie à 5 m ; rien sans unité (Infinity) ou sans module trafic. */
   function paintHeatDist() {
@@ -225,7 +225,10 @@ export function createHudFun(ctx, env) {
     if (!e) return;
     styleShow();
     // « ×n » : nombre de figures du type cumulées dans la ligne. Pas pour une dérive : sa durée et ses points sont ceux de cette seule dérive.
-    const text = `${e.label || TRICK_LABEL[e.kind] || 'Figure'}${e.n > 1 && e.kind !== 'drift' && !/[×x]\s*\d/.test(e.label || '') ? ` ×${e.n}` : ''}`, pts = e.pts > 0 ? `+${fmtInt(e.pts)}` : '';
+    let text = `${e.label || TRICK_LABEL[e.kind] || 'Figure'}${e.n > 1 && e.kind !== 'drift' && !/[×x]\s*\d/.test(e.label || '') ? ` ×${e.n}` : ''}`;
+    // contrat v7 : dérive sur chaussée mouillée (e.wet) — « Dérive mouillée ×1,25 », la durée à la suite quand le libellé la porte
+    if (e.wet && e.kind === 'drift' && !/mouill/i.test(text)) { const d = /(\d[\d,.]*\s*s)\s*$/.exec(text); text = `Dérive mouillée ×1,25${d ? ` · ${d[1]}` : ''}`; }
+    const pts = e.pts > 0 ? `+${fmtInt(e.pts)}` : '';
     // Une ligne par TYPE de figure (pts est le cumul du type dans le combo) ; une dérive, elle, porte ses propres points : une ligne par dérive.
     const key = e.kind === 'drift' ? `drift#${e.n || 0}` : String(e.kind);
     const at = ST.lines.findIndex((l) => l.key === key);
@@ -316,13 +319,38 @@ export function createHudFun(ctx, env) {
     env.banner({ kind: 'gold', eyebrow: 'Votre première voiture est à portée', title: USED.name, sub: `D’occasion · ${zc(USED.price)} — ${env.touch ? 'Téléphone' : 'Tab'} ▸ Garage ▸ Occasions`, ms: 5200 });
   }
 
+  // =====================================================================
+  // Indicateur de vol (contrat v7, .mzb-glide) : altitude et vitesse tant que ctx.player.gliding ; rappel des commandes au premier vol
+  // =====================================================================
+  const glAlt = h('b', { text: '0' }), glSpd = h('b', { text: '0' });
+  const glTip = h('span', { class: 'mzb-glide-tip', hidden: true });
+  const glide = h('div', { class: 'mzb-glide', hidden: true },
+    h('div', { class: 'mzb-glide-row' }, icon('wing', 18), h('span', { class: 'mzb-glide-v' }, glAlt, h('small', { text: 'm' })), h('span', { class: 'mzb-glide-v' }, glSpd, h('small', { text: 'km/h' }))), glTip);
+  const GL = { on: false, alt: -1, spd: -1, tip: false };
+  function padOn() { try { const pads = navigator.getGamepads ? navigator.getGamepads() : null; if (pads) for (let i = 0; i < pads.length; i++) if (pads[i]?.connected) return true; } catch { /* sans objet */ } return false; }
+  function paintGlide(abs) {
+    const p = ctx.player, on = !!p && p.gliding === true;
+    if (on !== GL.on) {
+      GL.on = on; glide.hidden = !on;
+      if (on && lsGet('mz.glidetip') !== '1') {
+        lsSet('mz.glidetip', '1'); GL.tip = true;
+        glTip.textContent = typo(env.touch ? 'Manche : tourner · Accélérateur : piquer · Saut : fermer' : padOn() ? 'Manche : tourner · B : piquer · A : fermer' : 'Gauche / droite : tourner · Maj : piquer · Saut : fermer');
+        glTip.hidden = false;
+      } else if (!on && GL.tip) { GL.tip = false; glTip.hidden = true; }
+    }
+    if (!on) return;
+    const a = Math.max(0, Math.round(Number(p.alt) || 0)), k = Math.round((Number(abs) || 0) * 3.6);
+    if (a !== GL.alt) { GL.alt = a; glAlt.textContent = a; }
+    if (k !== GL.spd) { GL.spd = k; glSpd.textContent = k; }
+  }
+
   // premier état (le gameplay et net ont posé leurs valeurs initiales avant la création de l'interface)
   levelFromObjective(store.objective);
   paintObjective(); paintHeat(); paintDaily(false);
 
   let speedOn = false;
   return {
-    els: { lvl, heatChip, dailyChip, obj, style, fxSpeed, fxGold },
+    els: { lvl, heatChip, dailyChip, obj, style, fxSpeed, fxGold, glide },
     level: () => LV.cur,
     setLevel,
     /** L'emplacement haut-gauche est-il libre pour l'encart objectif ? (priorité : suivi > carte de fin > objectif) */
@@ -334,6 +362,7 @@ export function createHudFun(ctx, env) {
       const on = !!v && P.fx === 'full' && abs > 22 && abs > max * 0.82;
       if (on !== speedOn) { speedOn = on; fxSpeed.classList.toggle('is-on', on); }
       if (!heatChip.hidden || HT.d) paintHeatDist();
+      paintGlide(abs);
     },
     /** 1 Hz : relit le store (valeurs modifiées en place ou posées sans événement). */
     slow() {

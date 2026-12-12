@@ -7,6 +7,7 @@
 const EDGE_KEYS = {
   KeyF: 'vehicle', KeyE: 'interact', KeyC: 'camera', KeyM: 'map', KeyT: 'chat', Tab: 'menu', Space: 'jump',
   KeyH: 'horn', KeyG: 'dare', Digit1: 'emote1', Digit2: 'emote2', Digit3: 'emote3', Digit4: 'emote4',
+  KeyP: 'photo', KeyN: 'track', // contrat v7 : mode photo, tracé (événements player:photo, player:track)
 };
 /** Textes des bulles express (k = 1..4), dans l'ordre du message réseau EMOTE. */
 export const EMOTE_LABELS = ['Chiche ?', 'Bravo !', 'Oups…', 'Suis-moi'];
@@ -31,11 +32,14 @@ export function createInput(ctx) {
     throttle: 0, brake: 0,    // 0..1
     steer: 0,                 // −1..1 (> 0 = droite), lissé au clavier
     handbrake: false, sprint: false, jump: false, lookBack: false,
+    // contrat v7 : piqué de l'Aile = commande DÉDIÉE (Maj, B ou clic du manche gauche, bouton accélérateur tactile) —
+    // jamais l'inclinaison du manche, qui met `sprint` à vrai au tactile ; pinch = écart de deux doigts (px, mode photo seul)
+    dive: false, pinch: 0,
   };
   const keys = new Set();
   const listeners = new Map();
   const pressed = new Set(); // actions déclenchées pendant la frame courante
-  let lookX = 0, lookY = 0, wheel = 0, dragging = false, lastLookTime = -10;
+  let lookX = 0, lookY = 0, wheel = 0, dragging = false, lastLookTime = -10, pinch = 0, pinchD = 0;
   let steerKb = 0;
   let activity = 0; // compteur de gestes volontaires (touche, bouton, doigt, clic) : sert à interrompre un plan de caméra
   const forceTouch = ctx.params?.get?.('touch') === '1';
@@ -106,14 +110,21 @@ export function createInput(ctx) {
     // glisser sur l'écran (hors commandes) = orienter la caméra
     canvas.addEventListener('touchstart', (e) => { device = 'touch'; for (const t of e.changedTouches) lookTouches.set(t.identifier, { x: t.clientX, y: t.clientY }); }, { passive: true });
     canvas.addEventListener('touchmove', (e) => {
+      // mode photo, deux doigts sur l'image : pincement = distance de la caméra (le regard est alors suspendu)
+      const two = lookTouches.size >= 2 && !!ctx.player?.photo?.on;
       for (const t of e.changedTouches) {
         const p = lookTouches.get(t.identifier); if (!p) continue;
-        if (enabled()) { lookX += (t.clientX - p.x) * 1.6; lookY += (t.clientY - p.y) * 1.6; }
+        if (enabled() && !two) { lookX += (t.clientX - p.x) * 1.6; lookY += (t.clientY - p.y) * 1.6; }
         p.x = t.clientX; p.y = t.clientY;
       }
+      if (two) {
+        const it = lookTouches.values(), a = it.next().value, b = it.next().value, d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinchD > 0 && enabled()) pinch += pinchD - d; // doigts qui se rapprochent : la caméra recule
+        pinchD = d;
+      } else pinchD = 0;
       e.preventDefault();
     }, { passive: false });
-    const end = (e) => { for (const t of e.changedTouches) lookTouches.delete(t.identifier); };
+    const end = (e) => { for (const t of e.changedTouches) lookTouches.delete(t.identifier); pinchD = 0; };
     canvas.addEventListener('touchend', end); canvas.addEventListener('touchcancel', end);
   }
 
@@ -278,7 +289,7 @@ export function createInput(ctx) {
       mx: dz(gp.axes[0] || 0), my: -dz(gp.axes[1] || 0),
       lx: dz(gp.axes[2] || 0), ly: dz(gp.axes[3] || 0),
       throttle: b(7), brake: b(6), handbrake: b(0) > 0.5 || b(1) > 0.5,
-      sprint: b(10) > 0.5 || b(1) > 0.5, jump: b(0) > 0.5, lookBack: b(5) > 0.5 || b(11) > 0.5,
+      sprint: b(10) > 0.5 || b(1) > 0.5, dive: b(10) > 0.5 || b(1) > 0.5, jump: b(0) > 0.5, lookBack: b(5) > 0.5 || b(11) > 0.5,
     };
   }
 
@@ -308,13 +319,14 @@ export function createInput(ctx) {
         if (locked()) document.exitPointerLock?.();
         // menu ouvert : tout est relâché (la direction revient doucement au centre)
         steerKb += (0 - steerKb) * Math.min(1, dt * 6);
-        Object.assign(state, { moveX: 0, moveY: 0, lookDX: 0, lookDY: 0, zoom: 0, throttle: 0, brake: 0, steer: steerKb, handbrake: false, sprint: false, jump: false, lookBack: false });
-        lookX = lookY = wheel = 0;
+        Object.assign(state, { moveX: 0, moveY: 0, lookDX: 0, lookDY: 0, zoom: 0, throttle: 0, brake: 0, steer: steerKb, handbrake: false, sprint: false, jump: false, lookBack: false, dive: false, pinch: 0 });
+        lookX = lookY = wheel = pinch = 0;
         if (touchUI && !touchHidden) { touchHidden = true; touchUI.style.display = 'none'; touchUI.cancel?.(); }
         pollGamepad();
         return;
       }
-      if (touchUI && touchHidden) { touchHidden = false; touchUI.style.display = ''; }
+      // mode photo : les commandes tactiles mzp-* sont masquées (l'image doit être nue)
+      if (touchUI) { const hide = !!ctx.player?.photo?.on; if (hide !== touchHidden) { touchHidden = hide; touchUI.style.display = hide ? 'none' : ''; if (hide) touchUI.cancel?.(); } }
       const gp = pollGamepad();
       // --- clavier
       const fwd = (k('KeyW', 'ArrowUp') ? 1 : 0) - (k('KeyS', 'ArrowDown') ? 1 : 0);
@@ -327,20 +339,21 @@ export function createInput(ctx) {
       steerKb += Math.sign(d) * Math.min(Math.abs(d), rate * dt);
       let throttle = Math.max(0, fwd), brake = Math.max(0, -fwd), steer = steerKb;
       let handbrake = k('Space'), sprint = k('ShiftLeft', 'ShiftRight'), jump = k('Space'), lookBack = k('KeyV', 'KeyB');
+      let dive = sprint; // Maj au clavier
       let lx = lookX, ly = lookY;
       // --- manette
       if (gp) {
         if (Math.hypot(gp.mx, gp.my) > Math.hypot(mx, my)) { mx = gp.mx; my = gp.my; }
         if (Math.abs(gp.mx) > Math.abs(steer)) steer = gp.mx * Math.abs(gp.mx); // courbe douce
         throttle = Math.max(throttle, gp.throttle); brake = Math.max(brake, gp.brake);
-        handbrake = handbrake || gp.handbrake; sprint = sprint || gp.sprint; jump = jump || gp.jump; lookBack = lookBack || gp.lookBack;
+        handbrake = handbrake || gp.handbrake; sprint = sprint || gp.sprint; dive = dive || gp.dive; jump = jump || gp.jump; lookBack = lookBack || gp.lookBack;
         lx += gp.lx * 900 * dt; ly += gp.ly * 600 * dt;
       }
       // --- tactile
       if (isTouch) {
         if (Math.hypot(touch.mx, touch.my) > Math.hypot(mx, my)) { mx = touch.mx; my = touch.my; }
         if (Math.abs(touch.mx) > Math.abs(steer)) steer = touch.mx;
-        if (touch.gas) { throttle = 1; sprint = true; }
+        if (touch.gas) { throttle = 1; sprint = true; dive = true; }
         if (touch.brake) brake = 1;
         if (Math.hypot(touch.mx, touch.my) > 0.92) sprint = true;
         handbrake = handbrake || touch.jump; jump = jump || touch.jump;
@@ -350,7 +363,8 @@ export function createInput(ctx) {
       state.lookDX = lx; state.lookDY = ly; state.zoom = wheel;
       state.throttle = clamp(throttle, 0, 1); state.brake = clamp(brake, 0, 1); state.steer = clamp(steer, -1, 1);
       state.handbrake = handbrake; state.sprint = sprint; state.jump = jump; state.lookBack = lookBack;
-      lookX = lookY = wheel = 0;
+      state.dive = dive; state.pinch = pinch;
+      lookX = lookY = wheel = pinch = 0;
     },
     destroy() {
       removeEventListener('keydown', onKeyDown); removeEventListener('keyup', onKeyUp); removeEventListener('blur', clearKeys);

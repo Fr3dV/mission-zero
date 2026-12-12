@@ -140,14 +140,14 @@ export function createLevels(ctx, net) {
     for (let i = 0; i < m; i++) { const h = sH[i]; if (h <= lim && h > hi) hi = h; if (h < lo) lo = h; }
     return hi > -Infinity ? hi : lo;
   }
-  /** Profondeur (m, positive) de la tranchée ouverte sous le point, 0 s'il n'y en a pas. */
-  function trenchDepth(x, z) {
+  /** Profondeur (m, positive) de la tranchée ouverte sous le point, 0 s'il n'y en a pas (exclude : indice de route ignorée). */
+  function trenchDepth(x, z, exclude = -1) {
     if (!nQ || x < x0 || x > x1 || z < z0 || z > z1) return 0;
     const c = Math.floor((z - z0) / HC) * gw + Math.floor((x - x0) / HC);
     let d = 0;
     for (let k = cellStart[c], e = cellStart[c + 1]; k < e; k++) {
       const qi = cellItems[k], o = qi * 16;
-      if (Q[o + 10] !== K_TRENCH || !inCap(qi, x, z)) continue;
+      if (Q[o + 10] !== K_TRENCH || Q[o + 15] === exclude || !inCap(qi, x, z)) continue;
       const em = -(Q[o + 8] + Q[o + 9]) / 2; if (em > d) d = em;
     }
     return d;

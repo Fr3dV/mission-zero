@@ -2,6 +2,7 @@
 // PROPRIÉTAIRE : agent "serveur/réseau".
 // Variables d'environnement : PORT (8080), STORE (file | memory | firestore), DATA_DIR / DATA_FILE (store fichier),
 // FIRESTORE_PROJECT / FIRESTORE_DATABASE / FIRESTORE_PREFIX (store Firestore), MAX_CONNECTIONS (1000),
+// MZ_FEATS_OFF (capacités retirées de welcome.feat, séparées par des virgules : interrupteur du contrat v7),
 // HELLO_BURST (40 : hello admis en rafale depuis une même adresse, puis un toutes les 2 s ; 0 = sans limite — l'adresse
 // est le dernier élément de x-forwarded-for, posé par Cloud Run),
 // STATIC_CACHE_DIR (.data/static-cache), STATIC_CACHE_MAX_MB (256), STATIC_PREWARM (0 = pas de pré-compression).
@@ -33,6 +34,9 @@ if (process.env.STATIC_PREWARM !== '0') {
       .catch((e) => console.warn(`[statique] pré-compression : ${e.message}`));
   }, 300).unref();
 }
+
+// filet sous la garde du moteur des tracés : une promesse rejetée sans .catch ne doit jamais arrêter le serveur
+process.on('unhandledRejection', (e) => console.error(`[rejet non géré] ${e?.name || 'Erreur'}: ${e?.message ?? e}`));
 
 let stopping = false;
 async function stop(signal) {

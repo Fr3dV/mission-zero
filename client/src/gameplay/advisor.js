@@ -25,6 +25,13 @@ const CAR_REACH = 150;      // « voiture à portée » : sa voiture personnelle
 const INTRO_RANGE = 1500;   // la mission d'introduction n'est imposée que si elle n'est pas à l'autre bout de la ville (?tp=)
 const PIN_SEC = 8;          // après une fin de mission : « Suivante » / « Recommencer » restent l'objectif 8 s
 const FIRST_DELAY = 2;      // s après la première apparition : Monsieur Zéro prend la parole
+// ---- contrat v7 ----
+const LINK_DEFER = 120;     // arrivé par un lien (tracé, invitation) : la première session attend 120 s…
+const LINK_DEFER_MAX = 600; // …et tant que le tracé est en 'goto' ou 'ready', 10 min au plus
+const RDV_RANGE = 2000;     // accueil local : un point de rendez-vous à moins de 2 000 m
+const BELV_NEAR = 400;      // objectif « belvédère » dès l'arrivée si un pied est à moins de 400 m
+const GOTO_DONE = 25;       // un objectif « goto » est atteint à 25 m
+const GOTO_SEC = 180;       // …ou oublié après 3 min
 const fin = Number.isFinite;
 
 export function createAdvisor(g) {
@@ -150,6 +157,77 @@ export function createAdvisor(g) {
   /** Une activité occupe-t-elle déjà le joueur (mission, course de taxi, Chiche) ? */
   const occupied = () => !!missions.active || !!g.busy?.();
 
+  // ---- objectifs v7 : « goto » (départ d'un tracé, ami à rejoindre, belvédère) et accueil local
+  let ext = null;         // { title, x, z, key, until } posé par un autre sous-module (start.js : « Rejoindre <pseudo> »)
+  let gotoTrack = null;   // clé de l'objectif goto suivi au GPS
+  let belvTold = false;   // objectif « belvédère » : une fois par session
+  let sinceWelcome = -1;  // s écoulées depuis le premier accueil (-1 : pas encore accueilli)
+  const mkGoto = (key, title, x, z, kind = 'goto') => ({ kind, id: key, title, type: kind, reward: 0, x, z, ele: undefined, star: false, air: 0, dist: 0 });
+  function setGoto(o) {
+    ext = o && fin(o.x) && fin(o.z) ? { title: o.title || 'Destination', x: o.x, z: o.z, key: o.key || 'ext', until: (ctx.time || 0) + GOTO_SEC } : null;
+    poke();
+  }
+  const trackPhase = () => { try { return ctx.gameplay?.tracks?.phase ?? g.track?.api?.phase ?? null; } catch { return null; } };
+  const byLink = () => { const l = ctx.link; return !!(l && (l.track || l.near)); };
+  /** La première session est-elle encore différée (arrivée par un lien) ? */
+  function deferred() {
+    if (!byLink() || sinceWelcome < 0 || missions.missionsDone() !== 0) return false;
+    if (sinceWelcome < LINK_DEFER) return true;
+    const ph = trackPhase();
+    return (ph === 'goto' || ph === 'ready') && sinceWelcome < LINK_DEFER_MAX;
+  }
+  /** Objectif publié pendant ce délai : le départ du tracé (destination 'start' du GPS) ou l'ami rejoint. */
+  function linkGoto() {
+    const d = g.nav.dest;
+    if (d && d.source === 'start') {
+      let name = '';
+      try { name = ctx.gameplay?.tracks?.track?.name || store.track?.name || ''; } catch { name = ''; }
+      return mkGoto('link', name ? `Départ : ${name}` : d.label || 'Départ du tracé', d.x, d.z);
+    }
+    const n = g.start?.lastNear;
+    if (ctx.link?.near && n) {
+      let x = n.x, z = n.z;
+      return mkGoto('link', `Avec ${n.name}`, x, z);
+    }
+    return null;
+  }
+  /** Mission de niveau 1 la plus proche de (x, z), en mètres à vol d'oiseau. */
+  function nearestLevel1(x, z) {
+    let bd = Infinity;
+    for (const m of MISSIONS) { if (m.level !== 1) continue; const s = missions.resolved[m.id].start; bd = Math.min(bd, Math.hypot(s.x - x, s.z - z)); }
+    return bd;
+  }
+  /** Accueil local : compte sans mission réussie, arrivé loin de toute mission de niveau 1. */
+  function localWelcome(p) {
+    if (missions.missionsDone() !== 0 || nearestLevel1(p.x, p.z) <= INTRO_RANGE) return null;
+    let best = null, bd = RDV_RANGE;
+    for (const r of ctx.gameplay?.rdvPoints || []) { const d = Math.hypot(r.x - p.x, r.z - p.z); if (d < bd) { bd = d; best = r; } }
+    let taxi = false;
+    try { taxi = !!ctx.net?.has?.('taxi'); } catch { taxi = false; }
+    if (best && taxi) return mkGoto('taxi', 'Première course : prenez un client', best.x, best.z, 'taxi');
+    if (!best) { bd = Infinity; for (const r of ctx.gameplay?.rdvPoints || []) { const d = Math.hypot(r.x - p.x, r.z - p.z); if (d < bd) { bd = d; best = r; } } }
+    return best ? mkGoto('rdv', `Roulez jusqu'à ${best.label}`, best.x, best.z) : null;
+  }
+  /** Objectif « belvédère » : tant qu'aucun n'est découvert, une fois par session. */
+  function belvGoto(p) {
+    const bv = g.belv;
+    if (!bv || !bv.roofOn || bv.anySeen || (belvTold && cur?.id !== 'belv')) return null;
+    const f = bv.nearestFoot(p.x, p.z);
+    if (!f) return null;
+    if (missions.missionsDone() === 0 && f.d > BELV_NEAR) return null;
+    if (f.d < GOTO_DONE) { belvTold = true; return null; } // au pied : l'ascenseur prend le relais
+    return mkGoto('belv', `Belvédère : ${f.b.name}`, f.x, f.z);
+  }
+  /** L'objectif v7 qui passe avant la mission conseillée, ou null. */
+  function v7Objective(p) {
+    if (deferred()) { const o = linkGoto(); if (o) return o; }
+    if (ext) {
+      if ((ctx.time || 0) >= ext.until || Math.hypot(ext.x - p.x, ext.z - p.z) < GOTO_DONE) ext = null;
+      else return mkGoto(ext.key, ext.title, ext.x, ext.z);
+    }
+    return localWelcome(p) || belvGoto(p);
+  }
+
   function recalc() {
     const p = g.playerPos();
     calcX = p.x; calcZ = p.z; calcT = 0; dirty = false;
@@ -172,6 +250,18 @@ export function createAdvisor(g) {
     if (km && km.level <= missions.level() && missions.cooldownLeft(km.id) <= 0) {
       const st = missions.resolved[km.id].start;
       b = { m: km, st, air: Math.hypot(st.x - p.x, st.z - p.z), dist: roadDist(p.x, p.z, p.y, st.x, st.z, st.ele) };
+    }
+    if (!b) {
+      let o = null;
+      try { o = v7Objective(p); } catch (e) { console.warn('[gameplay] objectif v7', e); }
+      if (o) {
+        o.air = Math.hypot(o.x - p.x, o.z - p.z); o.dist = roadDist(p.x, p.z, p.y, o.x, o.z);
+        if (o.id === 'belv') belvTold = true;
+        if (gotoTrack && gotoTrack !== o.id) { gotoTrack = null; g.nav.clear('track'); }
+        cur = o;
+        return;
+      }
+      if (gotoTrack) { gotoTrack = null; if (!missions.tracked && !trackDare) g.nav.clear('track'); }
     }
     if (!b) b = pick(p.x, p.z, p.y);
     cur = b ? { kind: 'mission', id: b.m.id, title: b.m.title, type: b.m.type, reward: b.m.reward, x: b.st.x, z: b.st.z, ele: b.st.ele, star: b.m.id === missions.starId(), air: b.air, dist: b.dist } : null;
@@ -203,6 +293,7 @@ export function createAdvisor(g) {
   /** L'objectif courant est-il suivi au GPS ? */
   function isTracking() {
     if (!cur) return false;
+    if (cur.kind === 'goto' || cur.kind === 'taxi') return (gotoTrack === cur.id && g.nav.dest?.source === 'track') || (cur.id === 'link' && g.nav.dest?.source === 'start');
     return cur.kind === 'mission' ? missions.tracked === cur.id : trackDare === cur.id && g.nav.dest?.source === 'track' && !missions.tracked;
   }
   /** Signature de ce qui est publié : un changement déclenche une publication immédiate (sinon 1 Hz). */
@@ -227,10 +318,18 @@ export function createAdvisor(g) {
       publish();
       return true;
     }
+    if (o.kind === 'goto' || o.kind === 'taxi') {
+      if (o.id === 'link' && g.nav.dest?.source === 'start') return true; // déjà guidé par le tracé
+      missions.untrack(); trackDare = null;
+      gotoTrack = o.id;
+      g.nav.set(o.x, o.z, o.title, 'track');
+      publish();
+      return true;
+    }
     return false;
   }
   /** Arrête le suivi GPS d'un Chiche (abandon du suivi). */
-  function untrack() { if (!trackDare) return false; trackDare = null; g.nav.clear('track'); poke(); return true; }
+  function untrack() { if (!trackDare && !gotoTrack) return false; trackDare = null; gotoTrack = null; g.nav.clear('track'); poke(); return true; }
 
   // ---------------------------------------------------------------- événements
   bus.on('mission:end', (e) => {
@@ -255,8 +354,13 @@ export function createAdvisor(g) {
   // d'introduction, un faisceau violet sur sa voiture. Rien si une mission est déjà en cours ou suivie
   // (sonde lancée par ?autostart, reprise).
   let firstT = -1, firstDone = false;
-  bus.on('net:welcome', () => { if (!firstDone) firstT = FIRST_DELAY; });
+  bus.on('net:welcome', () => { if (!firstDone && firstT < 0) firstT = FIRST_DELAY; if (sinceWelcome < 0) sinceWelcome = 0; });
+  bus.on('net:feat', poke);
+  bus.on('belv:seen', poke);
   function firstSession() {
+    // arrivé par un lien (tracé, invitation) : Monsieur Zéro attend ; l'accueil reste dû tant qu'aucune mission n'est réussie
+    if (deferred()) { firstT = 1; return; }
+    if (byLink() && missions.missionsDone() === 0 && (missions.active || occupied())) { firstT = 5; return; } // occupé (course de tracé) : l'accueil reste dû
     firstDone = true;
     if (missions.missionsDone() !== 0 || missions.active || missions.tracked || occupied()) return;
     const p = g.playerPos();
@@ -277,6 +381,7 @@ export function createAdvisor(g) {
 
   // ---------------------------------------------------------------- boucle
   function update(dt) {
+    if (sinceWelcome >= 0) sinceWelcome += dt;
     if (firstT >= 0) { firstT -= dt; if (firstT < 0) firstSession(); }
     calcT += dt; pubT += dt;
     if (pin && (ctx.time || 0) >= pin.until) { pin = null; dirty = true; }
@@ -299,7 +404,11 @@ export function createAdvisor(g) {
   }
 
   return {
-    update, poke, follow, untrack, suggestNext,
+    update, poke, follow, untrack, suggestNext, setGoto,
+    /** Première session encore différée (arrivée par un lien) ? Et sondes : avance l'horloge de l'accueil. */
+    get deferred() { return deferred(); },
+    get firstDone() { return firstDone; },
+    _skip(sec) { if (sinceWelcome >= 0) sinceWelcome += sec; },
     /** Objectif publié (copie de store.objective). */
     get objective() { return store.objective; },
     /** id de la mission conseillée (son départ porte un faisceau plus haut), ou null. */

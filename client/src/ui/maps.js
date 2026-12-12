@@ -2,7 +2,10 @@
 // Le fond vient de tuiles multi-niveaux (tiles.js) générées à la demande à partir des index de mapdata.js ;
 // rien n'est pré-rendu pour la ville entière. Libellés (noms de voies, pastilles A620…) : calque recalculé
 // par petits pas quand la vue se stabilise. Marqueurs regroupés quand ils se chevauchent.
-import { h, icon, clamp, fmtDist, fmtClock, zc, de } from './util.js';
+import { h, icon, clamp, fmtDist, fmtClock, zc, de, copyText } from './util.js';
+import { shell } from './welcome.js';
+import { createStartPick } from './startpick.js';
+import { createTrackUI } from './trackui.js';
 import { buildMapData, TIER, AK } from './mapdata.js';
 import { createTiles, PALETTES } from './tiles.js';
 import { CITY_SOURCES } from './cityart.js';
@@ -172,6 +175,18 @@ export function createMaps(ctx, api) {
       const sub = ms === 'locked' ? `Mission verrouillée · niveau ${m.level || 1} requis` : ms === 'wait' ? `Mission en attente · disponible dans ${fmtClock(cd)}` : m.reward != null ? `Mission${stt?.star ? ' vedette ×2' : ''} · ${zc(m.reward)}` : 'Mission';
       out.push({ t: 'mission', x: s.x, z: s.z, label: m.title || 'Mission', id: m.id, ms, sub });
     }
+    // contrat v7 : belvédères (coche une fois découverts) et départ du Parcours du jour — sur les deux cartes
+    let bel = null;
+    try { bel = ctx.gameplay?.belvederes || null; } catch { bel = null; }
+    if (Array.isArray(bel)) for (const b of bel) {
+      const q = b?.foot || b?.top || b;
+      if (!b || !isFinite(q?.x) || !isFinite(q?.z)) continue;
+      out.push({ t: 'belv', x: q.x, z: q.z, label: b.name || 'Belvédère', id: b.id, seen: !!b.seen, sub: b.seen ? 'Belvédère découvert' : 'Belvédère à découvrir' });
+    }
+    const ds = store.tracks?.daily?.start;
+    if (Array.isArray(ds) && isFinite(ds[0]) && isFinite(ds[1]) && hasCap('daily')) out.push({ t: 'daily', x: ds[0], z: ds[1], label: 'Parcours du jour', id: 'jour', sub: 'Départ du Parcours du jour' });
+    // joueurs partis : leur première position connue est oubliée
+    if (firstPos.size) { const pl = store.players; for (const id of firstPos.keys()) if (!pl?.has?.(id)) { firstPos.delete(id); farIds.delete(id); } }
     // la sélection de la grande carte suit le marqueur reconstruit (même type, même id)
     if (big.open && big.sel && big.sel.t !== 'place' && big.sel.id != null) {
       const sel = out.find((k) => k.t === big.sel.t && k.id === big.sel.id);
@@ -186,11 +201,24 @@ export function createMaps(ctx, api) {
     if (g > 0) return g;
     return MIS.levelForMissionsDone ? MIS.levelForMissionsDone(Number(store.me?.stats?.missionsDone) || 0) : 1;
   }
+  // Vie privée (contrat v7) : un autre joueur n'apparaît sur les cartes qu'après avoir parcouru 150 m depuis sa première
+  // position connue — le carrefour de départ d'un enfant n'est pas épinglé pour toute la salle.
+  const FAR_M = 150, firstPos = new Map(), farIds = new Set();
+  const hasCap = (cap) => { try { return !!ctx.net?.has?.(cap); } catch { return false; } };
   function playerMarkers() {
     const out = [];
     const players = store.players;
     if (!players || typeof players.forEach !== 'function') return out;
-    players.forEach((p, id) => { if (p && (p.id ?? id) !== store.me?.id && isFinite(p.x) && isFinite(p.z)) out.push({ t: 'player', x: p.x, z: p.z, label: p.name || 'Joueur', id: p.id ?? id, sub: 'Joueur' }); });
+    players.forEach((p, key) => {
+      if (!p || (p.id ?? key) === store.me?.id || !isFinite(p.x) || !isFinite(p.z)) return;
+      if (!farIds.has(key)) {
+        const f = firstPos.get(key);
+        if (!f) { firstPos.set(key, [p.x, p.z]); return; }
+        if (Math.hypot(p.x - f[0], p.z - f[1]) < FAR_M) return;
+        farIds.add(key);
+      }
+      out.push({ t: 'player', x: p.x, z: p.z, label: p.name || 'Joueur', id: p.id ?? key, sub: 'Joueur' });
+    });
     return out;
   }
 
@@ -258,6 +286,22 @@ export function createMaps(ctx, api) {
       g.beginPath(); g.arc(x, y - r * 0.5, r * 0.8, Math.PI * 0.85, Math.PI * 2.15); g.lineTo(x, y + r); g.closePath();
       g.fillStyle = pal.route; g.fill(); g.strokeStyle = '#fff'; g.stroke();
       g.beginPath(); g.arc(x, y - r * 0.5, r * 0.28, 0, 6.3); g.fillStyle = '#fff'; g.fill();
+    } else if (m.t === 'belv') {
+      // belvédère : petite tour sur pastille ; coche verte une fois découvert
+      g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = m.seen ? pal.bg : pal.accent; g.fill(); g.strokeStyle = m.seen ? GREEN : pal.bg; g.stroke();
+      g.fillStyle = m.seen ? GREEN : pal.bg;
+      g.beginPath(); g.moveTo(x, y - r * 0.66); g.lineTo(x + r * 0.42, y + r * 0.56); g.lineTo(x - r * 0.42, y + r * 0.56); g.closePath(); g.fill();
+      g.fillRect(x - r * 0.5, y - r * 0.12, r, r * 0.18);
+      if (m.seen) { g.beginPath(); g.moveTo(x + r * 0.2, y - r * 0.62); g.lineTo(x + r * 0.5, y - r * 0.3); g.lineTo(x + r * 1.02, y - r * 0.98); g.strokeStyle = GREEN; g.lineWidth = 2; g.stroke(); }
+    } else if (m.t === 'target') {
+      g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = 'rgba(255,255,255,.9)'; g.fill(); g.strokeStyle = '#e2574c'; g.lineWidth = 2; g.stroke();
+      g.beginPath(); g.arc(x, y, r * 0.38, 0, 6.3); g.fillStyle = '#e2574c'; g.fill();
+    } else if (m.t === 'daily' || m.t === 'flag') {
+      // fanion : mât et drapeau (doré pour le Parcours du jour, damier simplifié pour l'arrivée)
+      const c = m.t === 'daily' ? pal.accent : m.end ? '#fff' : pal.route;
+      g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = pal.bg; g.fill(); g.strokeStyle = c; g.stroke();
+      g.beginPath(); g.moveTo(x - r * 0.36, y + r * 0.62); g.lineTo(x - r * 0.36, y - r * 0.62); g.strokeStyle = c; g.lineWidth = 1.6; g.stroke();
+      g.beginPath(); g.moveTo(x - r * 0.36, y - r * 0.62); g.lineTo(x + r * 0.58, y - r * 0.3); g.lineTo(x - r * 0.36, y + r * 0.04); g.closePath(); g.fillStyle = c; g.fill();
     } else if (m.t === 'cluster') {
       g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = pal.bg; g.fill(); g.strokeStyle = pal.accent; g.lineWidth = 1.5; g.stroke();
     } else if (m.t === 'place') {
@@ -361,12 +405,26 @@ export function createMaps(ctx, api) {
   })();
   // mentions détaillées fournies avec les données (licences), affichées dans les réglages
   const sourceDetails = [...new Set([wd.meta?.attribution, wd.pois?.meta?.attribution].filter((s) => typeof s === 'string' && s))];
+  // ---------- Contrat v7 : tracés dans la carte (trackui.js) et sélecteur de départ de l'accueil (startpick.js)
+  let openData = null; // donnée de la commande ui:open {panel:'map'} : index.js ne la passe pas à openBig()
+  bus.on('ui:open', (p) => { if (p?.panel === 'map') openData = p.data || null; });
+  const trackui = createTrackUI(ctx, {
+    touch: !!api.touch,
+    close: () => api.close?.(),
+    redraw: () => { big.dirty = true; },
+    focus: (x, z, zoom) => { if (!big.open || !isFinite(x) || !isFinite(z)) return; big.cx = x; big.cz = z; if (zoom) big.zoom = clamp(zoom, big.minZoom, ZMAX); clampView(); view(); },
+  });
+  let startpick = null;
+  try { startpick = createStartPick(ctx, shell); } catch (e) { console.warn('[ui] sélecteur de départ indisponible', e); }
+  for (const ev of ['belv:seen', 'air:result', 'track:list', 'net:feat']) bus.on(ev, () => { refreshMarkers(); big.dirty = true; });
+
   big.el = h('div', { class: 'mz-map', hidden: true },
     big.cv,
     h('div', { class: 'mz-map-head' },
       h('div', { class: 'mz-map-title' }, h('span', { class: 'mz-eyebrow', text: `Plan de ${cityName}` }), h('strong', { text: 'Carte' })),
       h('div', { class: 'mz-map-search' }, icon('locate', 16), searchIn, searchRes),
       h('div', { class: 'mz-map-hint', text: api.touch ? 'Touchez pour tracer un itinéraire · pincez pour zoomer' : 'Cliquez pour tracer un itinéraire · molette pour zoomer' }),
+      trackui.btn,
       h('button', { class: 'mz-iconbtn', type: 'button', title: api.touch ? 'Fermer' : 'Fermer (M)', 'aria-label': 'Fermer', onclick: () => api.close?.() }, icon('close'))),
     h('div', { class: 'mz-map-tools' },
       h('button', { class: 'mz-iconbtn', type: 'button', title: 'Zoom avant', onclick: () => zoomBy(1.6) }, icon('plus')),
@@ -378,10 +436,11 @@ export function createMaps(ctx, api) {
         ['me', 'Vous'], ['player', 'Joueurs'], ['landmark', 'Monuments'], ['mission', 'Mission disponible'],
         ['locked', 'Mission verrouillée'], ['wait', 'Mission en attente'],
         ['free', 'Bien à vendre'], ['mine', 'Votre bien'], ['car', 'Votre voiture'], ['dealer', 'Concessions'], ['gps', 'Destination'],
+        ['belv', 'Belvédère'], ['flag', 'Drapeau de tracé'],
       ].map(([k, t]) => h('div', { class: 'mz-leg' }, h('canvas', { width: 36, height: 36, dataset: { k } }), t))),
       h('div', { class: 'mz-leg-grid mz-leg-base' }, legendBase.map(([kind, col, t, w]) => h('div', { class: 'mz-leg' }, h('i', { class: 'mz-leg-line' + (kind === 'dash' ? ' is-dash' : ''), style: `--c:${col};--w:${w}px` }), t)))),
     h('div', { class: 'mz-map-credit', text: sources }),
-    big.info);
+    big.info, trackui.el);
   big.el.querySelectorAll('.mz-leg canvas').forEach((c) => {
     const g = c.getContext('2d'), k = c.dataset.k;
     if (k === 'me') arrow(g, 18, 18, 12, 0);
@@ -655,6 +714,36 @@ export function createMaps(ctx, api) {
       glyph(g, { t: 'cluster' }, c.x, c.y, 11);
       g.font = `700 11px ${SANS}`; g.fillStyle = pal.accent; g.fillText(String(c.n), c.x, c.y + 0.5);
     }
+    // tracé de la fiche ouverte (ou en cours de guidage) : ligne et drapeaux ; brouillon : drapeaux déjà plantés
+    const tk = trackui.shown(), dr = store.trackDraft?.cps;
+    for (const [cps, done] of [[tk?.cps, true], [Array.isArray(dr) && dr.length ? dr : null, false]]) {
+      if (!Array.isArray(cps) || !cps.length) continue;
+      g.beginPath();
+      for (let i = 0; i < cps.length; i++) { const [sx, sy] = w2s(cps[i][0], cps[i][1]); if (i) g.lineTo(sx, sy); else g.moveTo(sx, sy); }
+      g.lineJoin = 'round'; g.setLineDash(done ? [] : [6, 6]);
+      g.strokeStyle = pal.halo; g.lineWidth = 6; g.stroke(); g.strokeStyle = pal.route; g.lineWidth = 2.5; g.stroke(); g.setLineDash([]);
+      for (let i = 0; i < cps.length; i++) {
+        const [sx, sy] = w2s(cps[i][0], cps[i][1]), end = done && i === cps.length - 1;
+        glyph(g, { t: 'flag', end }, sx, sy, i === 0 || end ? 8.5 : 6);
+        if (z > 0.25 || i === 0 || end) { g.font = `700 10.5px ${SANS}`; label(i === 0 ? 'Départ' : end ? 'Arrivée' : String(i + 1), sx, sy - 15, '#fff', `700 10.5px ${SANS}`, i === 0 || end); }
+      }
+    }
+    // cibles d'atterrissage du belvédère découvert le plus proche, quand le zoom le permet
+    if (z >= 0.5) {
+      let tg = null, bel = null;
+      try { tg = ctx.gameplay?.air?.targets || null; bel = ctx.gameplay?.belvederes || null; } catch { tg = bel = null; }
+      if (Array.isArray(tg) && tg.length && Array.isArray(bel)) {
+        let near = null, nd = Infinity;
+        for (const b of bel) { const q = b?.top || b?.foot; if (!b?.seen || !q) continue; const d = (q.x - m.x) ** 2 + (q.z - m.z) ** 2; if (d < nd) { nd = d; near = b; } }
+        if (near) for (const t of tg) {
+          if (!t || t.belv !== near.id || !isFinite(t.x) || !isFinite(t.z)) continue;
+          const [sx, sy] = w2s(t.x, t.z);
+          if (sx < -40 || sy < -40 || sx > big.w + 40 || sy > big.h + 40) continue;
+          glyph(g, { t: 'target' }, sx, sy, 7);
+          label(t.best ? `${t.label || 'Cible'} · ${Math.round(t.best)} pts` : t.label || 'Cible', sx, sy + 17, pal.txt, `500 11px ${SANS}`, false);
+        }
+      }
+    }
     const pm = playerMarkers();
     for (const mk of pm) { const [sx, sy] = w2s(mk.x, mk.z); glyph(g, mk, sx, sy, 7.5); label(mk.label, sx, sy - 16, pal.player, `600 12px ${SANS}`, true); }
     for (const mk of liveMarkers()) { const [sx, sy] = w2s(mk.x, mk.z); glyph(g, mk, sx, sy, 8); label(mk.label, sx, sy - 17, mk.t === 'car' ? GREEN : CLIENT, `600 12px ${SANS}`, true); }
@@ -686,10 +775,27 @@ export function createMaps(ctx, api) {
     // « Démarrer » n'est proposé que pour une mission disponible : verrouillée ou en attente, la fiche dit pourquoi
     if (mk?.t === 'mission' && mk.ms === 'ok' && ctx.gameplay?.startMission) actions.push(h('button', { class: 'mz-btn mz-btn--sm mz-btn--gold', type: 'button', text: 'Démarrer', onclick: () => { ctx.gameplay.startMission(mk.id); api.close?.(); } }));
     else if (mk?.t === 'mission' && mk.ms !== 'ok') actions.push(h('span', { class: 'mz-badge ' + (mk.ms === 'locked' ? 'mz-badge--rouge' : 'mz-badge--mute') }, icon(mk.ms === 'locked' ? 'lock' : 'clock', 12), mk.ms === 'locked' ? 'Verrouillée' : 'En attente'));
+    // contrat v7 : seuls ces deux gestes publient ou retiennent un endroit, toujours arrondi au carrefour (ctx.links)
+    const px = mk?.x ?? gps?.x, pz = mk?.z ?? gps?.z, L = ctx.links;
+    if (isFinite(px) && isFinite(pz) && mk?.t !== 'player') {
+      const off = L?.build && L?.snapPlace ? {} : { disabled: true, title: 'Bientôt disponible.' };
+      const place = () => { try { return L.snapPlace(px, pz).label; } catch { return 'carrefour'; } };
+      actions.push(h('button', { class: 'mz-btn mz-btn--sm mza-share', type: 'button', text: 'Partager cet endroit', ...off, onclick: async () => {
+        if (off.disabled) return;
+        let url = ''; try { url = L.build({ at: { x: px, z: pz } }); } catch { url = ''; }
+        const ok = url && await copyText(url);
+        bus.emit('toast', { text: ok ? `Lien copié : ${place()}` : 'Copie impossible sur cet appareil.', kind: ok ? 'success' : 'error' });
+      } }));
+      actions.push(h('button', { class: 'mz-btn mz-btn--sm mza-starthere', type: 'button', text: 'Commencer ici la prochaine fois', ...off, onclick: () => {
+        if (off.disabled) return;
+        try { L.startPref.set({ x: px, z: pz }); } catch { return; }
+        bus.emit('toast', { text: `Point de départ retenu : ${place()}`, kind: 'success' });
+      } }));
+    }
     actions.push(h('button', { class: 'mz-btn mz-btn--sm mz-btn--ghost', type: 'button', text: 'Effacer l’itinéraire', onclick: () => { big.sel = null; bus.emit('gps:clear', {}); showInfo(null); } }));
     big.info.append(
       h('div', { class: 'mz-map-info-txt' }, h('span', { class: 'mz-eyebrow', text: mk?.sub || 'Itinéraire' }), h('strong', { text: title }), h('span', { class: 'mz-dim', text: `à ${fmtDist(d)}` })),
-      h('div', { class: 'mz-row' }, actions));
+      h('div', { class: 'mz-row mza-info-row' }, actions));
     big.info.classList.add('is-on');
   }
   function clickAt(sx, sy) {
@@ -805,9 +911,12 @@ export function createMaps(ctx, api) {
     big.open = true; big.el.hidden = false; sizeBig();
     const m = me(); big.cx = m.x; big.cz = m.z; big.zoom = clamp(0.5, big.minZoom, ZMAX); clampView();
     big.sel = null; searchIn.value = ''; searchRes.hidden = true; searchRes.replaceChildren();
-    lab.ready = false; showInfo(null); view(); drawBig();
+    lab.ready = false; showInfo(null); view();
+    const od = openData; openData = null;
+    trackui.onOpenBig(od);
+    drawBig();
   }
-  function closeBig() { big.open = false; big.el.hidden = true; lab.token++; if (lab.job) { tiles.cancelJob(lab.job); lab.job = null; } }
+  function closeBig() { trackui.onCloseBig(); big.open = false; big.el.hidden = true; lab.token++; if (lab.job) { tiles.cancelJob(lab.job); lab.job = null; } }
 
   // ---------- Boucle ----------
   let tMini = 0, tSlow = 0, tBig = 0;
@@ -850,6 +959,9 @@ export function createMaps(ctx, api) {
 
   return {
     miniEl: mini.el, bigEl: big.el, update, openBig, closeBig, resizeMini: sizeMini,
+    /** Contrat v7 : tracés dans la carte. open('list' | 'trackSave', data?) — la carte doit être ouverte (ui:open {panel:'map', data:{view:'tracks'}}). */
+    tracks: { open: (v, d) => { if (big.open) trackui.open(v, d); else bus.emit('ui:open', { panel: 'map', data: { view: v === 'trackSave' ? 'trackSave' : 'tracks', ...(d || {}) } }); } },
+    startpick,
     roadNameAt, roadAt, setGps, getGps: () => gps, me, sources, sourceDetails,
     /**
      * Distance de la pastille GPS : la même que celle de l'encart. Mission, suivi d'un départ, destination manuelle : le reste à

@@ -20,6 +20,7 @@ import * as eco from '@shared/economy.js';
 import * as J from '@shared/journal.js';
 import * as jobs from '@shared/jobs.js';
 import { DEFAULT_CITY, sanitizeCity } from '@shared/cities.js';
+import * as WC from '@shared/worldclock.js';
 
 const KEY = 'mz.offline.v1';
 const RENT_INTERVAL_SEC = 60;
@@ -29,6 +30,9 @@ const DIST_FLUSH_M = 20; // la distance mesurée est reportée dans le profil pa
 const HEAT_KEEP_MS = 10 * 60 * 1000;
 const ESCAPE_MIN_SEC = 8, ESCAPE_MAX_SEC = 600, ESCAPE_SLACK_SEC = 2;
 const DARE_OFFLINE = 'Les défis nécessitent une connexion.';
+// contrat v7 : ce qui demande le serveur répond par une erreur explicite (afficheur unique : le toast de net sur S.ERROR)
+const TRACK_OFFLINE = 'Les tracés nécessitent une connexion.';
+const INVITE_OFFLINE = 'Les invitations nécessitent une connexion.';
 const fmt = eco.fmtMoney; // « Ƶ 1 234 », comme toutes les phrases du serveur
 
 function read(key) { try { const v = JSON.parse(localStorage.getItem(key)); return v && typeof v === 'object' ? v : null; } catch { return null; } }
@@ -111,6 +115,9 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
 
   const jobRefused = (id, res) => out(S.JOB_RESULT, { ok: false, id, fare: 0, tip: 0, chain: 0, capped: false, code: res.code, reason: res.text });
   const noDare = (op) => () => out(S.ERROR, { op, code: 'offline', text: DARE_OFFLINE });
+  const noLink = (op, text) => () => out(S.ERROR, { op, code: 'offline', text });
+  /** Plané (contrat v7, règle d'équité) : dernier état à pied avec l'animation 'glide'. */
+  const gliding = () => { const st = state(); return !!st && st.mode !== 'vehicle' && st.anim === 'glide'; };
 
   const handlers = {
     [C.CHAT](m) { const text = eco.sanitizeChat(m.text); if (text) out(S.CHAT, { from: profile.name, id: 'local', text }); },
@@ -121,10 +128,10 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       flushDistance(t);
       noteSport(state());
       // moved = chemin mesuré depuis mission_start (lu AVANT que missionComplete ne close la mission)
-      const r = eco.missionComplete(profile, session, id, t, city, { pos: pos(), moved: session.mission?.moved });
+      const r = eco.missionComplete(profile, session, id, t, city, { pos: pos(), moved: session.mission?.moved, air: !!session.mission?.air });
       if (!r.ok) return out(S.MISSION_RESULT, { id, ok: false, reward: 0, code: r.code, reason: r.text });
       // seul en salle : ni podium, ni détenteur à détrôner (rank 0, prev et roomBest nuls) ; le record personnel suit
-      out(S.MISSION_RESULT, { id, ok: true, reward: r.reward, sec: r.sec, cls: r.cls, best: r.best, pb: r.pb, rank: 0, prev: null, roomBest: null, first: r.first, star: r.star, done: r.done });
+      out(S.MISSION_RESULT, { id, ok: true, reward: r.reward, sec: r.sec, cls: r.cls, best: r.best, pb: r.pb, rank: 0, prev: null, roomBest: null, first: r.first, star: r.star, done: r.done, ...(r.air ? { air: true } : null) });
       settle(C.MISSION_COMPLETE, r);
       sendJournal();
       if (r.levelUp || r.starUp) sendLook();
@@ -146,7 +153,8 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
 
     // ---------------- taxi libre : même module que le serveur, position fournie par getPos()
     [C.JOB_START](m) {
-      const res = jobs.jobStart(profile, session, { kind: m.kind, pos: pos(), city, now: now(), rand, vehicleType: driving(state()) });
+      const t = now(); // prime de pluie (contrat v7) : même ciel que le serveur, tiré de l'horloge locale
+      const res = jobs.jobStart(profile, session, { kind: m.kind, pos: pos(), city, now: t, rand, vehicleType: driving(state()), rain: WC.weatherAt(city, t) === 'rain' });
       if (!res.ok) return jobRefused(null, res);
       out(S.JOB, res.job);
     },
@@ -156,7 +164,7 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       if (!res.ok) return jobRefused(id ?? null, res);
       save();
       statsDirty = false;
-      out(S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total });
+      out(S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null) });
       sendProfile(res.delta, res.reason);
       if (res.delta) lb();
       sendJournal();
@@ -208,6 +216,23 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       statsDirty = false;
       sendProfile();
     },
+    // ---------------- contrat v7 : belvédères (même règle que le serveur : position par getPos, hauteur par getState)
+    [C.SEEN](m) {
+      if (m.k !== 'belv') return;
+      const st = state(), id = String(m.id ?? '').slice(0, 48);
+      const res = eco.seeBelvedere(profile, id, { city, pos: pos(), y: st ? +st.y : NaN, foot: !!st && st.mode !== 'vehicle' });
+      const msg = { k: 'belv', id, ok: res.ok, reward: res.reward, n: res.n, total: res.total };
+      if (!res.ok) { msg.code = res.code; out(S.SEEN, msg); return; }
+      save();
+      statsDirty = false;
+      out(S.SEEN, msg);
+      sendProfile(res.delta, res.reason);
+      lb();
+    },
+    // ---------------- invitations et tracés : il faut le serveur
+    [C.INVITE]: noLink(C.INVITE, INVITE_OFFLINE),
+    [C.NEAR]: noLink(C.NEAR, INVITE_OFFLINE),
+    ...Object.fromEntries([C.TRACK_NEW, C.TRACK_CP, C.TRACK_SAVE, C.TRACK_DROP, C.TRACK_GET, C.TRACK_RUN, C.TRACK_LIST, C.TRACK_DEL].map((op) => [op, noLink(op, TRACK_OFFLINE)])),
     // ---------------- klaxon, bulles, chutes : personne à qui les relayer
     [C.EMOTE]() {},
     [C.BUMP]() {},
@@ -222,7 +247,11 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       const d = Math.hypot(p.x - lastX, p.z - lastZ), dt = Math.max(0, t - moveAt) / 1000;
       // au-delà de la vitesse plausible : réapparition, garage, GPS rapide — ne compte ni dans la distance ni dans la pointe
       if (d > MAX_SPEED * dt + 2) { spdAt = t; spdD = 0; }
-      else {
+      else if (d > 0 && gliding()) {
+        // classe « plané » : ce chemin ne compte nulle part, et l'épreuve en cours perd record et primes de temps
+        if (session.mission) session.mission.air = true;
+        if (session.job) session.job.air = true;
+      } else {
         distAcc += d; styleMoved += d; spdD += d;
         // chemin de la mission en cours, comme le serveur le cumule dans les états : un temps sans trajet n'entre pas aux records
         const mission = session.mission;

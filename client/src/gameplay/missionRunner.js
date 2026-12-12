@@ -398,7 +398,7 @@ export function createMissionRunner(g) {
     bus.emit('mission:end', {
       id, title: def.title, type: def.type, outcome, reason: r.reason || '', code: r.code || null, reward: ok ? (fin(r.reward) ? r.reward : def.reward) : 0,
       sec, cls, best: fin(r.best) ? r.best : null, pb: !!r.pb, rank: r.rank || 0, prev: r.prev || null, roomBest: r.roomBest || null, first: r.first || 0, star: r.star || 0,
-      remain, next, retry, level: levelInfo(done),
+      remain, next, retry, level: levelInfo(done), air: !!r.air,
     });
     // un abandon est un choix du joueur : pas de jingle d'échec (la carte « Mission abandonnée » suffit)
     if (ok) ctx.audio?.play?.('missionSuccess'); else if (outcome !== 'aborted') ctx.audio?.play?.('missionFail');

@@ -131,6 +131,62 @@ function obbOverlap(a, b) {
   return true;
 }
 
+// Rognage des bâtiments réels sur la voirie (sort) : marge au-delà de la demi-largeur de la chaussée.
+//  - rues carrossables : 0,7 m ;
+//  - rues piétonnes (largeur OSM ≈ façade à façade) : 0,3 m si larges, 0,1 m si étroites (demi-largeur ≤ 3,5 m) : la
+//    façade est ramenée au ras de la rue (on longe le mur sans l'accrocher) ; le rognage ne recule que le côté fautif
+//    (trimToRoadway), l'îlot du centre ancien n'est donc pas réduit tout autour ;
+//  - passages couverts (covered) : ils passent SOUS les immeubles, jamais de rognage.
+export const ROAD_PAD = 0.7, PED_PAD_WIDE = 0.3, PED_PAD_NARROW = 0.1, PED_NARROW_HW = 3.5;
+/** Le point est-il sur une chaussée (carrossable ou piétonne) au sol, marges de rognage comprises ? */
+export function onRoadway(net, x, z) {
+  const r = net.roadAtPad(x, z, ROAD_PAD, false, 0);
+  if (!r) return false;                                   // cas courant : aucune voie à moins de 0,7 m
+  if (!r._ped) return true;
+  if (net.roadAtPad(x, z, ROAD_PAD, true, 0)) return true; // une chaussée carrossable passe aussi là
+  if (r.covered) return false;
+  const p = net.roadAtPad(x, z, PED_PAD_WIDE, false, 0);
+  if (!p) return false;
+  if (p.covered) return false;
+  return p._hw > PED_NARROW_HW || !!net.roadAtPad(x, z, PED_PAD_NARROW, false, 0);
+}
+
+/**
+ * Rognage d'un rectangle de bâtiment réel (centre x, z ; w le long de l'axe local X (c, −s), d le long de (s, c)) qui
+ * mord sur la voirie (onRoadway) : on recule le seul côté qui déborde, par pas, au lieu de réduire tout le bâtiment
+ * autour de son centre (ce qui ouvrait des cours vides du côté opposé et écartait les grands îlots).
+ * Retourne { x, z, w, d, cut } (cut = nombre de reculs) ou null si le reste est trop étroit (< TRIM_MIN).
+ */
+export const TRIM_MIN = 3;
+export function trimToRoadway(net, x, z, w, d, c, s, bad = (px, pz) => onRoadway(net, px, pz)) {
+  let cut = 0;
+  for (let it = 0; it < 24; it++) {
+    const hw = w / 2, hd = d / 2, nx = Math.max(2, Math.ceil(w / 3)), nz = Math.max(2, Math.ceil(d / 3));
+    const at = (lx, lz) => bad(x + lx * c + lz * s, z - lx * s + lz * c);
+    // mauvais échantillons par côté (coins comptés des deux côtés) : 0 = −X, 1 = +X, 2 = −Z, 3 = +Z
+    const k4 = [0, 0, 0, 0];
+    for (let k = 0; k <= nx; k++) {
+      const lx = -hw + (w * k) / nx, e = k === 0 ? 0 : k === nx ? 1 : -1;
+      if (at(lx, -hd)) { k4[2]++; if (e >= 0) k4[e]++; }
+      if (at(lx, hd)) { k4[3]++; if (e >= 0) k4[e]++; }
+    }
+    for (let k = 1; k < nz; k++) { const lz = -hd + (d * k) / nz; if (at(-hw, lz)) k4[0]++; if (at(hw, lz)) k4[1]++; }
+    let m = 0; for (let j = 1; j < 4; j++) if (k4[j] > k4[m] || (k4[j] === k4[m] && (j < 2 ? w : d) > (m < 2 ? w : d))) m = j;
+    if (!k4[m]) {
+      if (!at(0, 0)) return { x, z, w, d, cut };
+      // seul le centre est sur la voie (passage étroit qui traverse) : on n'en garde pas une coque évidée
+      return null;
+    }
+    // recul du côté m : pas proportionnel à la dimension, au moins 0,6 m
+    const along = m < 2, dim = along ? w : d, step = Math.max(0.6, dim * 0.08), sg = m % 2 ? 1 : -1;
+    if (dim - step < TRIM_MIN) return null;
+    if (along) { w -= step; x -= sg * (step / 2) * c; z += sg * (step / 2) * s; }
+    else { d -= step; x -= sg * (step / 2) * s; z -= sg * (step / 2) * c; }
+    cut++;
+  }
+  return null;
+}
+
 /** Génère des immeubles le long des rues quand buildings.json est absent. Retourne un tableau plat [cx,cz,w,d,rotDeg,h]. */
 function proceduralBuildings(ctx, net, masks) {
   const { LANDMARKS, BOUNDS } = ctx;
@@ -173,24 +229,152 @@ function proceduralBuildings(ctx, net, masks) {
   return out;
 }
 
-/** Tissu urbain de remplissage au-delà de l'emprise des données (pour l'horizon). Tableau plat [cx,cz,w,d,rotDeg,h]. */
-function fillerBuildings(ctx, masks) {
+/**
+ * Tissu urbain de remplissage au-delà de l'emprise des données (horizon). Tableau plat [cx,cz,w,d,rotDeg,h].
+ *  - il commence à FILL_MARGIN de l'emprise (les données de bâtiments s'arrêtent à BOUNDS) : pas de bande vide ;
+ *  - 1) des immeubles alignés sur les rues qui sortent de l'emprise (coupées à BOUNDS + 100), comme proceduralBuildings ;
+ *  - 2) un ourlet de FILL_RING m : rangées parallèles au bord, séparées par des allées, interrompues dans le
+ *       prolongement de chaque rue qui arrive au bord (la rue ne bute pas sur un mur) ;
+ *  - 3) profil filler: true (Paris) seulement : au-delà de l'ourlet, une grille d'îlots jusqu'au bord du masque.
+ *  Jamais sur une chaussée ni son trottoir, l'eau, un parc ou un espace vert, ni sur un bâtiment réel débordant.
+ * src / nData : bâtiments réels (pour ne pas chevaucher ceux qui débordent de l'emprise).
+ * opts.grid : grille d'îlots lointaine (défaut profile.filler).
+ */
+export const FILL_MARGIN = 4, FILL_ROAD_CLEAR = 3.5, FILL_OUTER = 110, FILL_RING = 90;
+export function fillerBuildings(ctx, masks, net, src = [], nData = 0, profile = {}, opts = {}) {
   const { BOUNDS } = ctx;
   const out = [], rnd = mulberry32(99173);
-  const ang = (-24 * Math.PI) / 180, c = Math.cos(ang), s = Math.sin(ang);
+  const grid3 = opts.grid ?? !!profile.filler;
+  const ang = ((profile.fillerAngle ?? -24) * Math.PI) / 180, ca = Math.cos(ang), sa = Math.sin(ang);
   const cx = (BOUNDS.minX + BOUNDS.maxX) / 2, cz = (BOUNDS.minZ + BOUNDS.maxZ) / 2;
-  const BW = 78, BD = 46, GAP = 13, R = 5200;
-  const inData = (x, z) => x > BOUNDS.minX - 150 && x < BOUNDS.maxX + 150 && z > BOUNDS.minZ - 150 && z < BOUNDS.maxZ + 150;
-  const inMask = (x, z) => x > masks.x0 + 30 && x < masks.x0 + masks.sizeX - 30 && z > masks.z0 + 30 && z < masks.z0 + masks.sizeZ - 30;
-  for (let u = -R; u < R; u += BW + GAP) for (let v = -R; v < R; v += BD + GAP) {
-    const bx = cx + u * c + v * s, bz = cz - u * s + v * c;
-    if (!inMask(bx, bz) || inData(bx, bz)) continue;
-    if (rnd() < 0.08) continue; // quelques vides (squares, cours)
-    const n = 3, h0 = 15 + rnd() * 7;
-    for (let i = 0; i < n; i++) {
-      const lu = u + (i + 0.5 - n / 2) * (BW / n), w = BW / n, x = cx + lu * c + v * s, z = cz - lu * s + v * c;
-      if (inData(x, z) || masks.nearWater(x, z, 30)) continue;
-      out.push(x, z, w, BD, (ang * 180) / Math.PI, h0 + rnd() * 5);
+  const X0 = BOUNDS.minX - FILL_MARGIN, X1 = BOUNDS.maxX + FILL_MARGIN, Z0 = BOUNDS.minZ - FILL_MARGIN, Z1 = BOUNDS.maxZ + FILL_MARGIN;
+  const outData = (x, z) => x < X0 || x > X1 || z < Z0 || z > Z1;
+  const RG = FILL_MARGIN + FILL_RING;
+  const outRing = (x, z) => x < BOUNDS.minX - RG || x > BOUNDS.maxX + RG || z < BOUNDS.minZ - RG || z > BOUNDS.maxZ + RG;
+  // dans le masque du sol, en retrait de mm (l'anneau extérieur, à peine visible sous la brume, est laissé vide : budget constant)
+  const inMask = (x, z, mm = 30) => x > masks.x0 + mm && x < masks.x0 + masks.sizeX - mm && z > masks.z0 + mm && z < masks.z0 + masks.sizeZ - mm;
+  // espaces verts : parcs, pelouses, bois, terrains de sport. Masque 'classes' (Toulouse) : sa classe « hors données »
+  // (jardins) compte comme verte pour isPark mais c'est justement là que va le tissu bas : on n'écarte que les vrais verts.
+  const GREEN = [1, 4, 7]; // C_GRASS, C_FOREST, C_PITCH (masks.js)
+  const green = masks.mode === 'classes' && masks.classAt ? (x, z) => GREEN.includes(masks.classAt(x, z)) : masks.isPark ? (x, z) => masks.isPark(x, z) : () => false;
+  // faubourgs lointains (profil avec centre / faubourg, ex. Toulouse) : tissu bas ; sinon immeubles de ville
+  const fb = profile.faubourg, low = (x, z) => !!fb && Math.hypot(x - fb.x, z - fb.z) > fb.r * 1.5;
+  const height = (x, z, big) => (low(x, z) ? 6 + rnd() * 5 : (big ? 21 : 15) + rnd() * 7);
+  // hash spatial (cases de 40 m) des boîtes posées et des bâtiments réels proches du bord
+  const GC = 40, grid = new Map();
+  const cells = (b, fn) => {
+    const r = Math.hypot(b.hw, b.hd);
+    for (let ix = Math.floor((b.x - r) / GC), x1 = Math.floor((b.x + r) / GC); ix <= x1; ix++) for (let iz = Math.floor((b.z - r) / GC), z1 = Math.floor((b.z + r) / GC); iz <= z1; iz++) fn((ix + 4096) * 8192 + iz + 4096);
+  };
+  const addBox = (b) => cells(b, (k) => { let a = grid.get(k); if (!a) grid.set(k, (a = [])); a.push(b); });
+  const overlaps = (b) => { let hit = false; cells(b, (k) => { if (hit) return; const a = grid.get(k); if (a) for (const o of a) if (obbOverlap(b, o)) { hit = true; return; } }); return hit; };
+  for (let i = 0; i < nData; i++) {
+    const o = i * 6, x = src[o], z = src[o + 1];
+    if (x > BOUNDS.minX + 80 && x < BOUNDS.maxX - 80 && z > BOUNDS.minZ + 80 && z < BOUNDS.maxZ - 80) continue;
+    const rot = (src[o + 4] * Math.PI) / 180;
+    addBox({ x, z, hw: src[o + 2] / 2, hd: src[o + 3] / 2, c: Math.cos(rot), s: Math.sin(rot) });
+  }
+  const P9 = [[0, 0], [-1, -1], [1, -1], [1, 1], [-1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]];
+  /** Bloc (centre, w le long de l'axe local X tourné de rot) libre : hors emprise, dans le masque, hors voirie, eau, verts, sans chevauchement. */
+  const tryAdd = (x, z, w, d, rot, h, waterPad) => {
+    const c = Math.cos(rot), s = Math.sin(rot), hw = w / 2, hd = d / 2;
+    for (const [u, v] of P9) {
+      const px = x + u * hw * c + v * hd * s, pz = z - u * hw * s + v * hd * c;
+      if (!outData(px, pz) || !inMask(px, pz)) return false;
+    }
+    // voirie et espaces verts : échantillons tous les ~6 m sur le pourtour et au centre
+    const nx = Math.max(2, Math.ceil(w / 6)), nz = Math.max(2, Math.ceil(d / 6));
+    const clear = (lx, lz) => { const px = x + lx * c + lz * s, pz = z - lx * s + lz * c; return net.edgeDistance(px, pz, true) >= FILL_ROAD_CLEAR && !green(px, pz); };
+    if (!clear(0, 0)) return false;
+    for (let k = 0; k <= nx; k++) { const lx = -hw + (w * k) / nx; if (!clear(lx, -hd) || !clear(lx, hd)) return false; }
+    for (let k = 1; k < nz; k++) { const lz = -hd + (d * k) / nz; if (!clear(-hw, lz) || !clear(hw, lz)) return false; }
+    if (masks.nearWater(x, z, waterPad)) return false;
+    const box = { x, z, hw: hw - 0.3, hd: hd - 0.3, c, s };
+    if (overlaps(box)) return false;
+    addBox(box);
+    out.push(x, z, w, d, (rot * 180) / Math.PI, h);
+    return true;
+  };
+  // 1) le long des rues qui sortent de l'emprise (orientées sur la rue), grandes artères d'abord
+  const o = { _k: 0 };
+  const roads = (net?.roads || []).filter((r) => (!r._ped || r.width > 3) && r.points?.some((q) => outData(q[0], q[1]))).sort((a, b) => b.width - a.width);
+  for (const r of roads) {
+    const big = r.kind === 'avenue' || r.kind === 'boulevard';
+    const side = r._hw + Math.max(r._sw || 0, 2.5) + 1.2;
+    for (const sg of [1, -1]) {
+      o._k = 0;
+      let s = 1 + rnd() * 3;
+      while (s < r._len - 4) {
+        net.pointAt(r, s, 0, o);
+        if (!outData(o.x, o.z)) { s += 6; continue; }
+        const w = 12 + rnd() * 12, d = 14 + rnd() * 8;
+        net.pointAt(r, s + w / 2, sg * (side + d / 2), o);
+        const rot = Math.atan2(-o.dz, o.dx);
+        if (tryAdd(o.x, o.z, w, d, rot, height(o.x, o.z, big), 4)) s += w + 0.3; else s += 3;
+      }
+    }
+  }
+  // 2) ourlet : rangées parallèles à chaque côté de l'emprise. Repère d'un côté : t le long du bord, n vers l'extérieur
+  //    (0 = BOUNDS). Couloirs laissés libres dans le prolongement des rues qui arrivent au bord (ou s'y arrêtent).
+  const SIDES = [
+    { t: (x, z) => x, n: (x, z) => BOUNDS.minZ - z, dt: (dx, dz) => dx, dn: (dx, dz) => -dz, at: (t, n) => [t, BOUNDS.minZ - n], rot: 0, t0: BOUNDS.minX, t1: BOUNDS.maxX },
+    { t: (x, z) => x, n: (x, z) => z - BOUNDS.maxZ, dt: (dx, dz) => dx, dn: (dx, dz) => dz, at: (t, n) => [t, BOUNDS.maxZ + n], rot: 0, t0: BOUNDS.minX, t1: BOUNDS.maxX },
+    { t: (x, z) => z, n: (x, z) => BOUNDS.minX - x, dt: (dx, dz) => dz, dn: (dx, dz) => -dx, at: (t, n) => [BOUNDS.minX - n, t], rot: -Math.PI / 2, t0: BOUNDS.minZ, t1: BOUNDS.maxZ },
+    { t: (x, z) => z, n: (x, z) => x - BOUNDS.maxX, dt: (dx, dz) => dz, dn: (dx, dz) => dx, at: (t, n) => [BOUNDS.maxX + n, t], rot: -Math.PI / 2, t0: BOUNDS.minZ, t1: BOUNDS.maxZ },
+  ];
+  for (const S of SIDES) S.cor = [];
+  for (const r of net?.roads || []) {
+    const P = r.points; if (!P || P.length < 2) continue;
+    for (const [e, f] of [[P[0], P[1]], [P[P.length - 1], P[P.length - 2]]]) {
+      const L = Math.hypot(e[0] - f[0], e[1] - f[1]); if (L < 0.5) continue;
+      const dx = (e[0] - f[0]) / L, dz = (e[1] - f[1]) / L;
+      for (const S of SIDES) {
+        const n0 = S.n(e[0], e[1]), dn = S.dn(dx, dz);
+        if (n0 < -3 || dn < 0.25) continue; // bout de rue loin du bord, ou rue qui longe le bord
+        // couloir : t(n) = t0 + k (n − n0) ± hw ; demi-largeur = chaussée + trottoir + 0,5 m, élargie selon le biais
+        S.cor.push({ n0, t0: S.t(e[0], e[1]), k: S.dt(dx, dz) / dn, hw: ((r._hw || r.width / 2 || 3) + Math.max(r._sw || 0, 1) + 0.5) / dn });
+      }
+    }
+  }
+  /** Le rectangle [ta, tb] × [na, nb] (repère du côté S) coupe-t-il un couloir de rue ? */
+  const inCorridor = (S, ta, tb, na, nb) => {
+    for (const q of S.cor) {
+      if (nb < q.n0) continue;
+      const u = Math.max(na, q.n0), c0 = q.t0 + q.k * (u - q.n0), c1 = q.t0 + q.k * (nb - q.n0);
+      if (Math.max(c0, c1) + q.hw > ta && Math.min(c0, c1) - q.hw < tb) return true;
+    }
+    return false;
+  };
+  if (FILL_RING > 0) {
+    const ROW = 20, LANE = 9; // profondeur d'une rangée, allée entre rangées
+    for (const S of SIDES) {
+      for (let na = FILL_MARGIN + 0.5; na + 8 <= RG; na += ROW + LANE) {
+        let t = S.t0 - RG + rnd() * 6;
+        while (t < S.t1 + RG) {
+          const [px, pz] = S.at(t, na + ROW / 2), lo = low(px, pz);
+          // tissu bas (faubourg) : pavillons espacés ; sinon immeubles mitoyens
+          const w = lo ? 10 + rnd() * 7 : 14 + rnd() * 12, d = lo ? 9 + rnd() * 5 : 14 + rnd() * 6, gap = lo ? 3 + rnd() * 6 : 0.3;
+          const nb = na + d, ta = t, tb = t + w;
+          if (inCorridor(S, ta - 0.5, tb + 0.5, na, nb)) { t += 4; continue; }
+          const [x, z] = S.at(t + w / 2, na + d / 2);
+          if (tryAdd(x, z, w, d, S.rot, height(x, z, false), 4)) t += w + gap; else t += 4;
+        }
+      }
+    }
+  }
+  // 3) grille d'îlots (3 immeubles par îlot) au-delà de l'ourlet, jusqu'au bord du masque
+  if (grid3) {
+    const BW = 78, BD = 46, GAP = 13;
+    const R = Math.hypot(masks.sizeX, masks.sizeZ) / 2 + BW;
+    for (let u = -R; u < R; u += BW + GAP) for (let v = -R; v < R; v += BD + GAP) {
+      const bx = cx + u * ca + v * sa, bz = cz - u * sa + v * ca;
+      if (!inMask(bx, bz, FILL_OUTER) || !outRing(bx, bz)) continue;
+      if (rnd() < 0.08) continue; // quelques vides (squares, cours)
+      const n = 3, h0 = height(bx, bz, false);
+      for (let i = 0; i < n; i++) {
+        const lu = u + (i + 0.5 - n / 2) * (BW / n), w = BW / n, x = cx + lu * ca + v * sa, z = cz - lu * sa + v * ca;
+        tryAdd(x, z, w, BD, ang, h0 + rnd() * 5 * (low(x, z) ? 0.3 : 1), 30);
+      }
     }
   }
   return out;
@@ -217,7 +401,10 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
   const procedural = !src || !src.length;
   if (procedural) src = net.roads.length < 6000 ? proceduralBuildings(ctx, net, masks) : [];
   const nData = Math.floor(src.length / 6);
-  const fill = profile.filler && worldData.meta?.source !== 'sample' ? fillerBuildings(ctx, masks) : [];
+  // remplissage hors emprise ; ?filler=0 pour le couper, ?filler=1 pour forcer la grille lointaine (contrôle visuel)
+  //  ourlet et rues sortantes partout ; grille lointaine si profile.filler (ou ?filler=1)
+  const fParam = ctx.params?.get?.('filler'), fillOn = fParam !== '0';
+  const fill = fillOn && worldData.meta?.source !== 'sample' ? fillerBuildings(ctx, masks, net, src, nData, profile, { grid: fParam === '1' || !!profile.filler }) : [];
   const n = nData + Math.floor(fill.length / 6);
   const RAW = new Float32Array(n * 6);
   RAW.set(src.length % 6 ? src.slice(0, nData * 6) : src, 0); RAW.set(fill, nData * 6);
@@ -272,29 +459,44 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
   /** Trie un bâtiment (une seule fois) : écarté s'il est sur un monument, dans l'eau, sous un pont ; rogné s'il mord sur une chaussée. */
   function sort(i) {
     if (ST[i]) return ST[i] === 1;
-    const o = i * 6, x = RAW[o], z = RAW[o + 1]; let w = RAW[o + 2], d = RAW[o + 3];
+    const o = i * 6, x = RAW[o], z = RAW[o + 1], w = RAW[o + 2], d = RAW[o + 3];
     const drop = () => { ST[i] = 2; return false; };
     if (!(w > 2.5 && d > 2.5) || !(RAW[o + 5] > 0)) return drop();
     for (const l of LANDMARKS) { const lim = l.radius + Math.min(w, d) * 0.5; const dx = x - l.x, dz = z - l.z; if (dx * dx + dz * dz < lim * lim) return drop(); }
     if (i < nData && !procedural) {
-      // les données réelles sont des rectangles englobants : on rogne ceux qui mordent sur une chaussée
-      const c = COS[i], s = SIN[i]; let ok = false, sc = 1;
-      for (let it = 0; it < 4 && !ok; it++) {
-        ok = true;
-        const hw = w / 2, hd = d / 2, nx = Math.max(2, Math.ceil(w / 4)), nz = Math.max(2, Math.ceil(d / 4));
-        const bad = (lx, lz) => net.roadAtPad(x + lx * c + lz * s, z - lx * s + lz * c, 0.7, true, 0);
-        if (bad(0, 0)) ok = false;
-        for (let k = 0; k <= nx && ok; k++) { const lx = -hw + (w * k) / nx; if (bad(lx, -hd) || bad(lx, hd)) ok = false; }
-        for (let k = 1; k < nz && ok; k++) { const lz = -hd + (d * k) / nz; if (bad(-hw, lz) || bad(hw, lz)) ok = false; }
-        if (!ok) { w *= 0.8; d *= 0.8; sc *= 0.8; if (w < 4 || d < 4) break; }
-      }
-      if (!ok || masks.isWater(x, z)) return drop();
+      // les données réelles sont des rectangles englobants : on recule le côté qui mord sur une chaussée (trimToRoadway) ;
+      // le rectangle rogné remplace l'original dans RAW (SC reste à 1 ; la grille d'occupation, faite sur l'original, l'englobe)
+      if (masks.isWater(x, z)) return drop();
+      const tr = trimToRoadway(net, x, z, w, d, COS[i], SIN[i]);
+      if (!tr) return drop();
       // édicules cartographiés aux culées des ponts : déjà construits avec le pont
-      if (river && Math.max(w, d) < 10 && river.nearDeck(x, z, 7)) return drop();
-      SC[i] = sc;
+      if (river && Math.max(tr.w, tr.d) < 10 && river.nearDeck(tr.x, tr.z, 7)) return drop();
+      if (tr.cut) { RAW[o] = tr.x; RAW[o + 1] = tr.z; RAW[o + 2] = tr.w; RAW[o + 3] = tr.d; }
     }
     ST[i] = 1;
     return true;
+  }
+
+  /** Appelle fn(i) pour chaque bâtiment rangé dans la case d'occupation du point (cercle englobant : à l'appelant d'affiner). */
+  function forEachAt(x, z, fn) {
+    const cx = Math.floor(x / OC) - ox0, cz = Math.floor(z / OC) - oz0;
+    if (cx < 0 || cz < 0 || cx >= ow || cz >= oh) return;
+    const c = cz * ow + cx;
+    for (let k = oStart[c], e = oStart[c + 1]; k < e; k++) fn(oItems[k]);
+  }
+  // hauteur absolue du toit praticable (contrat v7) : relief au centre + hauteur du gabarit (+ demi-toit des styles ≥ 5) ; NaN = pas encore calculé
+  const ROOF = new Float32Array(n).fill(NaN);
+  const rMeta = { kind: '', wall: '', roof: '', levels: 0 }, rb = { x: 0, z: 0, w: 0, d: 0, h: 0, kind: '', wall: '', roof: '', levels: 0 };
+  /** Toit du bâtiment i (à appeler après sort(i) : le rognage SC entre dans le choix du style). */
+  function roofY(i) {
+    let r = ROOF[i];
+    if (r === r) return r;
+    const o = i * 6, x = RAW[o], z = RAW[o + 1], w = RAW[o + 2] * SC[i], d = RAW[o + 3] * SC[i], h = Math.min(Math.max(RAW[o + 5], 3.2), 90);
+    metaOf(i, rMeta);
+    rb.x = x; rb.z = z; rb.w = w; rb.d = d; rb.h = h; rb.kind = rMeta.kind; rb.wall = rMeta.wall; rb.roof = rMeta.roof; rb.levels = rMeta.levels;
+    const st = profile.buildingStyle(ctx, rb, hash2(Math.round(x * 7) + 11, Math.round(z * 7) - 5));
+    r = baseHeightAt(x, z) + h + (st.style > 4.5 ? roofRise(st.roof | 0, w, d) * 0.5 : 0);
+    return (ROOF[i] = r);
   }
 
   const unit = unitGeometry(THREE);
@@ -330,7 +532,8 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
       }
       // styles ≥ 5 : la hauteur des données est celle de l'égout, le toit s'ajoute (même formule que mzRoofT dans facade.js)
       A.push(x, base, z, rot); Bv.push(w, d, st.style > 4.5 ? h + roofRise(st.roof | 0, w, d) : h, seed); C.push(blind, st.style, base - lo + 1.0, st.roof | 0);
-      col.push(x, z, hw, hd, rot, base + h);
+      // styles ≥ 5 : le toit praticable est à h + roofRise / 2 ; la boîte monte d'autant (− 0,2 m) pour qu'on ne traverse pas la pente de côté
+      col.push(x, z, hw, hd, rot, base + h + (st.style > 4.5 ? Math.max(0, roofRise(st.roof | 0, w, d) * 0.5 - 0.2) : 0));
       maxR = Math.max(maxR, Math.hypot(hw, hd)); minY = Math.min(minY, lo - 1); maxY = Math.max(maxY, base + h + 2);
     }
     const cnt = A.length / 4; if (!cnt) return null;
@@ -392,6 +595,7 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
   }
   return {
     total: n, procedural, inBuilding, detail, loaded, buildTile, size: BT,
+    forEachAt, sort, roofY, rect: { RAW, COS, SIN, SC, ST },
     has: (ix, iz) => !!tiles.range(ix, iz),
     dispose(t) { if (!t) return; scene.remove(t.mesh); t.mesh.geometry.dispose(); loaded.delete(t.key); nearDirty = true; },
     count() { let c = 0; for (const t of loaded.values()) c += t.n; return c; },

@@ -27,6 +27,8 @@ export default {
     [/^Place /, { trees: 0 }],
   ],
   noLaneMarkings: /^Place /,
+  // voies internes d'une place pavée (polygone plazas des données) : un seul pavage, ni trottoir, ni bordure, ni marquage
+  plazaRoads: /^(Place|Parvis|Esplanade) /,
   minSidewalk: 1, // en dessous d'un mètre, le « trottoir » mesuré n'est qu'une bordure
   zones() { return []; },
 

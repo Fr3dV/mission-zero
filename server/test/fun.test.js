@@ -141,7 +141,7 @@ test('welcome v6 : capacités, journal, records, gazette, apparence des joueurs 
     const b = await join(app, { name: 'Bob' });
     const w = b.welcome;
     assert.deepEqual(w.feat, FEATS);
-    assert.deepEqual(w.feat, ['fun1', 'taxi', 'dare', 'heat', 'paint']);
+    assert.deepEqual(w.feat, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky']);
     assert.deepEqual(w.players, [{ name: 'Étoile', id: star.id, lvl: 6, st: 1, look: { h: 'legende' } }]);
     assert.deepEqual([w.fresh, w.best, w.away, w.dare], [true, {}, null, null]);
     const j = w.journal;
@@ -673,7 +673,7 @@ test('taxi : départ refusé sans position, à pied, pendant une mission, ou pou
 });
 
 test('taxi : arrivée à 300 m refusée too_far (course conservée), puis fare + tip conformes pour les quatre caractères', async () => {
-  const d = dice(), app = await boot({ at: T0, rand: d.rand });
+  const d = dice(), app = await boot({ at: T0, rand: d.rand, featsOff: ['sky'] });
   try {
     const a = await join(app, { name: 'Chauffeur' });
     const late = { normal: 0.5, presse: 1.3, touriste: 0.5, fragile: 1.0 }, hits = { normal: 0, presse: 1, touriste: 0, fragile: 1 };
@@ -711,7 +711,7 @@ test('taxi : série (client suivant dans les 2 minutes), bonus au volant de SON 
   const store = new MemoryStore(), d = dice();
   const ROOM_LEFT = 1000; // ce qu'il reste sous le plafond de l'heure : la 1re course (moins de 1 500 m) y tient, pas la 2e
   const s = seedPlayer(store, { name: 'Chauffeur', money: 0, edit: (p) => { p.cars.push('taxi'); p.journal.fareWin = { at: T0, paid: 15000 - ROOM_LEFT }; } });
-  const app = await boot({ store, at: T0, rand: d.rand });
+  const app = await boot({ store, at: T0, rand: d.rand, featsOff: ['sky'] });
   try {
     const a = await join(app, { name: 'Chauffeur', token: s.token });
     // 1re course, en Citadine : pas de bonus

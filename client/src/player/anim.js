@@ -348,6 +348,38 @@ Object.assign(POSES, {
     set(P, FTL, -(th - k) + 0.1); set(P, FTR, -(th - k) - 0.05);
     P[DX] = 0; P[DY] = hipY - HIP_Y; P[DZ] = 0.03;
   },
+
+  /** Plané (contrat v7) : bras levés tenant les élévateurs, jambes légèrement repliées vers l'arrière, tête dans l'axe.
+   *  L'inclinaison latérale (st.bank) est appliquée au corps entier par character.js. */
+  glide(P, t, g) {
+    P.fill(0);
+    const sw = Math.sin(t * 1.3 + g.phase) * 0.03, br = Math.sin(t * 2.2 + g.phase) * 0.015;
+    set(P, H, -0.1 + sw * 0.5); set(P, SP, -0.05 + br); set(P, CH, -0.03); set(P, NK, 0.06); set(P, HD, 0.08);
+    set(P, AL, 2.72, 0, -0.3 + sw); set(P, AR, 2.72, 0, 0.3 + sw);
+    set(P, FL, 0.42, 0, 0.12); set(P, FR, 0.42, 0, -0.12); set(P, HL, 0.5); set(P, HR, 0.5);
+    set(P, TL, -0.22 + sw, 0.04, -0.05); set(P, TR, -0.12 - sw, -0.04, 0.05);
+    set(P, SL, -0.62); set(P, SR, -0.48);
+    set(P, FTL, -0.35); set(P, FTR, -0.35);
+    P[DX] = 0; P[DY] = 0; P[DZ] = 0;
+  },
+
+  /** Applaudissement (2 Hz), haut du corps seulement ; jambes de 'idle'. Pose locale, jamais transmise. */
+  clap(P, t, g) {
+    POSES.idle(P, t, g);
+    const s = Math.sin(t * TAU * 2), open = 0.5 + 0.5 * s; // 0 = mains jointes
+    set(P, AL, 0.95, 0.35, 0.16 - 0.2 * open); set(P, AR, 0.95, -0.35, -0.16 + 0.2 * open);
+    set(P, FL, 1.25, 0, 0.42 - 0.3 * open); set(P, FR, 1.25, 0, -0.42 + 0.3 * open);
+    set(P, HL, -0.1, 0, 0); set(P, HR, -0.1, 0, 0);
+    P[CH * 3] += 0.02 * s; P[HD * 3] += 0.03;
+  },
+
+  /** Montre du doigt : bras droit tendu devant, haut du corps seulement ; jambes de 'idle'. Pose locale, jamais transmise. */
+  point(P, t, g) {
+    POSES.idle(P, t, g);
+    const w = Math.sin(t * 2.4 + g.phase) * 0.03;
+    set(P, AR, 1.5 + w, 0, -0.06); set(P, FR, 0.06, 0, 0); set(P, HR, 0, 0, 0);
+    P[CH * 3 + 1] += 0.1; P[SP * 3 + 1] += 0.06; P[HD * 3] += 0.03;
+  },
 });
 
 export const ANIMS = Object.keys(POSES);

@@ -582,3 +582,56 @@ test('toulouse — couleur locale : on dit chocolatine, et la ville est moins ch
   assert.ok(far(stepsAndProps, (x, z) => z < -5000), 'nord (L\'Union, Sesquières)');
   assert.ok(far(stepsAndProps, (x, z) => z > 5000), 'sud (Ramonville, Pech-David)');
 });
+
+// ---- Contrat v7 : hygiène des noms (H-a) et belvédères (V2) --------------------------------------
+test('v7 — hygiène : aucun nom réel ou tiré d\'une œuvre dans les missions et le catalogue', () => {
+  const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
+  const missions = CITY_IDS.map((c) => [`cities/${c}/missions.js`, read(`./cities/${c}/missions.js`)]);
+  for (const [f, src] of missions) {
+    // chaînes écrites en deux morceaux : la recherche de recette (H-1) porte aussi sur ce fichier
+    for (const bad of ['Casta' + 'fiore', 'Lager' + 'feld', 'Dass' + 'ault', 'Laté' + 'coère']) assert.ok(!src.includes(bad), `${f} : « ${bad} »`);
+  }
+  for (const [f, src] of [...missions, ['catalog.js', read('./catalog.js')]]) {
+    for (const bad of ['Furi' + 'osa', 'Élec' + 'tra', 'Elec' + 'tra']) assert.ok(!src.includes(bad), `${f} : « ${bad} »`);
+  }
+  // ids inchangés, noms d'affichage remplacés
+  assert.ok(VEHICLE_BY_ID.lambo_aventador && VEHICLE_BY_ID.porsche_taycan);
+  assert.equal(VEHICLE_BY_ID.lambo_aventador.brand, 'Muggini');
+  assert.equal(VEHICLE_BY_ID.porsche_taycan.brand, 'Falkner');
+  const byId = (c, id) => M.MISSIONS_BY_CITY[c].find((m) => m.id === id);
+  const opera = byId('paris', 'taxi_opera_louvre'), mode = byId('paris', 'taxi_vip_mode'), aero = byId('toulouse', 'tls_taxi_aeroport');
+  assert.ok(opera && mode && aero, 'les trois missions gardent leur id');
+  assert.equal(opera.giver.name, opera.passenger.name, 'la cantatrice porte le même nom des deux côtés');
+  for (const m of [opera, mode, aero]) assert.ok(m.giver.name && m.giver.name.length <= 24, `${m.id} : commanditaire`);
+});
+
+test('v7 — belvédères : registre fermé de dix entrées', () => {
+  const REG = {
+    paris: [['bv_eiffel2', 'eiffel', 'Tour Eiffel — 2e étage', 116.3], ['bv_eiffel3', 'eiffel', 'Tour Eiffel — sommet', 280.1], ['bv_arc', 'arc', 'Arc de Triomphe — terrasse', 49.9], ['bv_notredame', 'notredame', 'Notre-Dame — tour sud', 69.0], ['bv_sacrecoeur', 'sacrecoeur', 'Sacré-Cœur — galerie du dôme', 54.1]],
+    toulouse: [['tls_bv_capitole', 'tls_capitole', 'Capitole — toit de la façade', 18], ['tls_bv_saintsernin', 'tls_saintsernin', 'Saint-Sernin — clocher', 45], ['tls_bv_ariane', 'tls_citeespace', "Cité de l'espace — portique d'Ariane", 46], ['tls_bv_teleo', 'tls_teleo', 'Téléo — grand pylône', 70.4], ['tls_bv_tour', 'tls_tourcontrole', 'Tour de contrôle de Blagnac — galerie', 38]],
+  };
+  const OFF_CENTRE = { tls_bv_ariane: [43.58556, 1.49301], tls_bv_teleo: [43.55517, 1.43357] };
+  const ids = new Set();
+  for (const city of CITY_IDS) {
+    const list = PLACES[city].BELVEDERES;
+    const { BOUNDS, lonLatToXZ } = geoFor(city);
+    const lms = Object.fromEntries(LANDMARKS_BY_CITY[city].map((l) => [l.id, l]));
+    assert.ok(Array.isArray(list) && list.length === 5, `${city} : 5 belvédères`);
+    assert.deepEqual(list.map((b) => [b.id, b.lm, b.name, b.h]), REG[city], `${city} : ids, monuments, libellés et hauteurs du registre`);
+    for (const b of list) {
+      assert.deepEqual(Object.keys(b).sort(), ['h', 'id', 'lm', 'name', 'x', 'z'], `${b.id} : aucun autre champ`);
+      assert.ok(!ids.has(b.id), `${b.id} : id en double`); ids.add(b.id);
+      assert.ok(b.id.startsWith(city === 'paris' ? 'bv_' : 'tls_bv_'), `${b.id} : préfixe`);
+      assert.ok(lms[b.lm], `${b.id} : monument ${b.lm} inconnu`);
+      assert.ok(Number.isFinite(b.h) && b.h >= 15 && b.h <= 300, `${b.id} : h`);
+      assert.ok(Number.isFinite(b.x) && Number.isFinite(b.z) && inBounds(BOUNDS, b), `${b.id} : hors carte`);
+      assert.ok(b.name.length <= 44 && b.name.includes(' — '), `${b.id} : libellé « ${b.name} »`);
+      const d = Math.hypot(b.x - lms[b.lm].x, b.z - lms[b.lm].z);
+      if (OFF_CENTRE[b.id]) {
+        const [x, z] = lonLatToXZ(OFF_CENTRE[b.id][1], OFF_CENTRE[b.id][0]);
+        assert.ok(Math.hypot(b.x - x, b.z - z) < 0.2, `${b.id} : position donnée par le contrat`);
+      } else assert.ok(d < 80, `${b.id} : à ${d.toFixed(0)} m du centre de ${b.lm}`);
+    }
+  }
+  assert.equal(ids.size, 10);
+});

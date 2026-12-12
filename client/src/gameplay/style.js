@@ -49,7 +49,10 @@ const REPORT_DRIVE = 1;         // …et au volant depuis 1 s : le serveur refus
 const COMBO_DT = 0.1;           // style:combo à 10 Hz au plus
 const RECORD_MIN = 1000;        // en deçà, un encaissement n'est jamais annoncé comme un record
 
-const KINDS = ['drift', 'near', 'air', 'prop', 'dodge', 'speed', 'jack', 'cavale'];
+const ENVOL_PTS = 40, ENVOL_SPEED = 8, ENVOL_GAP = 8; // envolée de pigeons : 40 points, à plus de 8 m/s, une toutes les 8 s au plus
+const WET_K = 1.25, WET_MIN = 0.5; // dérive sur chaussée mouillée (ctx.env.wetness > 0,5) : ligne x 1,25
+
+const KINDS = ['drift', 'near', 'air', 'prop', 'dodge', 'speed', 'jack', 'cavale', 'envol'];
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sec1 = (s) => (Math.round(s * 10) / 10).toFixed(1).replace('.', ',');
 
@@ -63,7 +66,9 @@ export function createStyle(g) {
   for (const k of KINDS) { count[k] = 0; sum[k] = 0; }
   let active = false, base = 0, kinds = 0, tricks = 0, left = 0, comboT = 0;
   // dérive en cours : raw = points avant répétition, rep = facteur de répétition figé à sa validation
-  const drift = { on: false, counted: false, t: 0, gap: 0, raw: 0, rep: 1, n: 0, tick: 0, shown: -1 };
+  const drift = { on: false, counted: false, t: 0, gap: 0, raw: 0, rep: 1, n: 0, tick: 0, shown: -1, wet: false };
+  const wetNow = () => { try { return (ctx.env?.wetness || 0) > WET_MIN; } catch { return false; } };
+  let envolAt = -Infinity;
   // pointe de vitesse
   let fastT = 0, fastArmed = true;
   // fenêtre du prochain rapport au serveur (unités du message C.STYLE) et bilan de la session
@@ -80,7 +85,7 @@ export function createStyle(g) {
   const chased = () => !!store.heat?.wanted;
 
   // ---------------------------------------------------------------- combo
-  const driftPts = () => (drift.counted ? Math.round(drift.raw * drift.rep) : 0);
+  const driftPts = () => (drift.counted ? Math.round(drift.raw * drift.rep * (drift.wet ? WET_K : 1)) : 0);
   const total = () => base + driftPts();
   const mult = () => clamp(kinds, 1, MULT_MAX);
   function open() {
@@ -105,6 +110,8 @@ export function createStyle(g) {
   function emitTrick(kind, label, pts, gain, side) {
     sync();
     const e = { kind, label, pts, n: count[kind], mult: st.mult, total: st.total, gain };
+    // dérive : sec = durée de la dérive en cours (n est son rang dans le combo, pas une durée)
+    if (kind === 'drift') { e.sec = Math.round(drift.t * 10) / 10; if (drift.wet) e.wet = true; }
     if (side === 1 || side === -1) e.side = side;
     bus.emit('style:trick', e);
   }
@@ -171,7 +178,8 @@ export function createStyle(g) {
       if (drift.on) { drift.gap += dt; if (drift.gap > DRIFT_GRACE || !v) endDrift(); }
       return;
     }
-    if (!drift.on) { drift.on = true; drift.counted = false; drift.t = 0; drift.raw = 0; drift.tick = 0; drift.shown = -1; }
+    if (!drift.on) { drift.on = true; drift.counted = false; drift.t = 0; drift.raw = 0; drift.tick = 0; drift.shown = -1; drift.wet = false; }
+    if (!drift.wet && wetNow()) drift.wet = true; // mouillée à un moment de la dérive : toute la ligne est primée
     drift.gap = 0;
     drift.t += dt;
     drift.raw += DRIFT_RATE * clamp(speed / DRIFT_REF, DRIFT_K_MIN, DRIFT_K_MAX) * (chased() ? CHASE_BONUS : 1) * dt;
@@ -227,6 +235,15 @@ export function createStyle(g) {
     trick('prop', terrace ? TERRACE_PTS : PROP_PTS, terrace ? 'Strike de terrasse' : 'Strike');
   });
   bus.on('vehicle:carjack', (e) => { if (e?.by === 'local') trick('jack', JACK_PTS, 'Emprunt'); });
+  // envolée : les pigeons décollent devant la voiture du joueur (la rue vous répond)
+  bus.on('birds:scatter', (e) => {
+    if (!mine(e)) return;
+    const v = myCar(), vel = v.vel, speed = vel ? Math.hypot(vel.x, vel.z) : Math.abs(v.speed || 0);
+    const now = ctx.time || 0;
+    if (speed <= ENVOL_SPEED || now - envolAt < ENVOL_GAP) return;
+    envolAt = now;
+    trick('envol', ENVOL_PTS, 'Envolée');
+  });
 
   // ---------------------------------------------------------------- pertes
   bus.on('vehicle:crash', (e) => {

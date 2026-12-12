@@ -233,3 +233,16 @@ export const COLLECTIBLES = [
   { id: 'macaron_jardin_luxembourg', label: 'Jardin du Luxembourg', ...G(48.8485, 2.3371) },
   { id: 'macaron_palais_royal', label: 'Palais-Royal', ...G(48.8638, 2.3370) },
 ];
+
+// ---- Belvédères (contrat v7, chantier V2) -------------------------------------------------------
+// Registre FERMÉ : { id, lm, name, h, x, z }. h = hauteur nominale de la plateforme au-dessus du SOL au point
+// (x, z) ; x, z = centre du monument. Les positions exactes des plateformes sont publiées à l'exécution par
+// le client (ctx.monuments.belvederes) ; le serveur ne lit que cette table (rayon de 80 m, y >= h − 8).
+const BV = (id, lm, name, h, at = near(lm)) => ({ id, lm, name, h, x: at.x, z: at.z });
+export const BELVEDERES = [
+  BV('bv_eiffel2', 'eiffel', 'Tour Eiffel — 2e étage', 116.3),
+  BV('bv_eiffel3', 'eiffel', 'Tour Eiffel — sommet', 280.1),
+  BV('bv_arc', 'arc', 'Arc de Triomphe — terrasse', 49.9),
+  BV('bv_notredame', 'notredame', 'Notre-Dame — tour sud', 69.0),
+  BV('bv_sacrecoeur', 'sacrecoeur', 'Sacré-Cœur — galerie du dôme', 54.1),
+];

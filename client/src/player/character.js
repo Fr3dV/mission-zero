@@ -9,6 +9,7 @@ import { buildBody, BONE, NB, BONE_PARENT, SHOULDER_Y, ELBOW_Y, WRIST_Y } from '
 import { getAtlas } from './atlas.js';
 import { POSES, ANIMS, PN, DX, DY, DZ, phaseRate, SIT_ROOT_Y, liePose } from './anim.js';
 import { Ragdoll } from './ragdoll.js';
+import { createSail } from './wing.js';
 
 export { SIT_ROOT_Y };
 export const CHARACTER_ANIMS = ANIMS;
@@ -148,6 +149,15 @@ export function createCharacter(ctx, opts = {}) {
   const g = look.gait, st = { recline: 0.3, steer: 0, stS: 0, stX: 0, stZ: -1, lie: null, lieT: 0, face: 'back', gu: 0, grT: 0 };
   let anim = 'idle', after = null, speed = 0, vSmooth = 0, phi = g.phase, t = g.phase * 3, acc = 0, frame = id, first = true;
   let wheel = null, steer = 0;
+  // plané (contrat v7) : voile créée à la demande (premier 'glide'), inclinaison latérale st.bank lissée
+  let sail = null, bank = 0, bankS = 0;
+  function ensureSail() {
+    if (sail) return;
+    const low = ctx?.quality === 'low';
+    sail = createSail(THREE, { color: look.colors.top, lines: !low, shadow: !low && castShadow });
+    sail.mesh.visible = false;
+    group.add(sail.mesh);
+  }
   let lastYaw = null, yawRate = 0, lean = 0, pitchLean = 0, lastV = 0;
   let blinkT = 1 + (g.phase % 3), blink = 0, lodT = (id % 10) * 0.03;
   // chute / position au sol : down = 0 debout .. 1 couché (orientation qDown autour du bassin)
@@ -222,7 +232,7 @@ export function createCharacter(ctx, opts = {}) {
       poseRig(_qU, rest[0][0] + P[DX], rest[0][1] + P[DY], rest[0][2] + P[DZ]);
     } else {
       rig.position.set(0, 0, 0);
-      rig.rotation.set(pitchLean * (1 - ws), 0, lean * (1 - ws));
+      rig.rotation.set(pitchLean * (1 - ws), 0, lean * (1 - ws) + bankS * weights.glide);
     }
     bones[LID].scale.y = 0.2 + 0.8 * Math.max(blink, weights.lying * 0.45);
   }
@@ -236,6 +246,8 @@ export function createCharacter(ctx, opts = {}) {
     scale,
     /** état de la chute : active (du choc jusqu'à la fin du relevé), settled (corps au repos au sol), air (pas encore touché le sol), face */
     ragdoll,
+    /** voile du plané ({ mesh, tris }) une fois créée, null avant le premier 'glide' */
+    get sail() { return sail; },
     /** 0 = debout .. 1 = allongé */
     get down() { return falling() ? 1 : down; },
     get anim() { return anim; },
@@ -272,6 +284,7 @@ export function createCharacter(ctx, opts = {}) {
       else if (s.anim) speed = s.anim === 'run' || s.anim === 'flee' ? 5.5 : s.anim === 'walk' ? 1.4 : s.anim === 'limp' ? 0.8 : 0;
       if (s.steer != null) steer += (Math.max(-1, Math.min(1, s.steer)) - steer) * 0.25;
       if (s.recline != null) st.recline = s.recline;
+      if (s.bank != null) bank = Math.max(-0.6, Math.min(0.6, +s.bank || 0));
       if (s.wheel !== undefined) wheel = s.wheel ? { x: s.wheel.x / scale, y: s.wheel.y / scale, z: s.wheel.z / scale, r: (s.wheel.r || 0.175) / scale } : null;
       const a = s.anim;
       if (!a || !POSES[a] || a === anim || falling()) { if (a && anim === 'getup' && a !== 'lying' && a !== 'getup') after = a; return; }
@@ -281,9 +294,10 @@ export function createCharacter(ctx, opts = {}) {
       if (down > 0.5) { ensureLie(); st.gu = 0; anim = 'getup'; after = a; return; } // on ne se téléporte pas debout
       if (a === 'stumble') { st.stS = 0; st.stX = 0; st.stZ = -1; }
       if (a === 'grab') st.grT = 0;
+      if (a === 'glide') ensureSail(); else bank = 0;
       anim = a;
     },
-    setShadow(on) { castShadow = !!on; if (meshes.full) meshes.full.castShadow = castShadow; },
+    setShadow(on) { castShadow = !!on; if (meshes.full) meshes.full.castShadow = castShadow; if (sail) sail.mesh.castShadow = castShadow && ctx?.quality !== 'low'; },
     /** Force la pose immédiatement (sans fondu) ; annule une chute en cours. */
     snap() {
       ragdoll.active = ragdoll.settled = ragdoll.air = false;
@@ -291,6 +305,12 @@ export function createCharacter(ctx, opts = {}) {
       for (const a of ANIMS) weights[a] = a === anim ? 1 : 0; vSmooth = speed; lean = pitchLean = 0; lastYaw = null; apply();
     },
     update(dt) {
+      // --- voile : visible tant que l'animation est 'glide', inclinée avec le corps
+      if (sail) {
+        const on = anim === 'glide' && !falling();
+        if (sail.mesh.visible !== on) sail.mesh.visible = on;
+        if (on || bankS !== 0) { bankS += (bank - bankS) * (1 - Math.exp(-8 * dt)); if (!on && Math.abs(bankS) < 0.002) bankS = 0; sail.mesh.rotation.z = bankS + lean; }
+      }
       // --- niveau de détail automatique
       if (lodMode === 'auto' && camera) {
         lodT -= dt;
@@ -359,6 +379,7 @@ export function createCharacter(ctx, opts = {}) {
     dispose() {
       group.removeFromParent();
       for (const kind of ['full', 'lod']) if (meshes[kind]) disposeGeometry(meshes[kind].geometry);
+      if (sail) { sail.dispose(); sail = null; }
       skeleton.dispose();
     },
   };

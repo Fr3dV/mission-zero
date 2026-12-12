@@ -24,6 +24,7 @@ export const FARE_BASE = 150, FARE_PER_M = 0.35; // prix de base : 150 Ƶ + 0,35
 export const LEVEL_STEP = 0.25; // +25 % par niveau au-dessus du premier (prix et plafond horaire)
 export const TAXI_BONUS = 1.25; // au volant de SON Taxi Parisien
 export const TOURIST_FARE = 1.2; // un touriste paie mieux
+export const RAIN_FARE = 1.25; // contrat v7 : prime de pluie (prix majoré ; le pourboire, calculé sur le prix, suit)
 export const PAR_SPEED = 13, PAR_BASE_SEC = 15; // délai nominal : distance × détour routier de la ville, à 13 m/s, + 15 s
 /** Détour routier moyen par ville (route / vol d'oiseau), pour le DÉLAI seulement : le prix reste à vol d'oiseau. */
 export const PAR_ROAD = { paris: 1.4, toulouse: 1.9 };
@@ -154,7 +155,7 @@ let seq = 0;
  * @returns {{ ok: true, job: { id, kind, mood, to: {x, z, label, r}, fare, parSec, chain, taxi } }}  job = charge de S.JOB
  */
 export function jobStart(p, session, opts = {}) {
-  const { kind, pos, city, now, rand = Math.random, vehicleType, busy } = opts;
+  const { kind, pos, city, now, rand = Math.random, vehicleType, busy, rain } = opts;
   if (kind !== 'taxi') return fail('bad_kind', 'Activité inconnue.');
   if (session.mission || busy) return fail('busy', "Terminez d'abord votre activité en cours.");
   if (!finitePos(pos)) return fail('no_pos', 'Position inconnue : roulez un instant puis réessayez.');
@@ -168,9 +169,12 @@ export function jobStart(p, session, opts = {}) {
   const chain = last && now - last.at >= 0 && now - last.at <= CHAIN_WINDOW_MS ? last.chain + 1 : 1;
   const id = `j${Math.floor(now).toString(36)}${(++seq % 1296).toString(36)}`;
   const to = { x: Math.round(spot.x * 10) / 10, z: Math.round(spot.z * 10) / 10, label: spot.label, r: spot.r };
-  const job = { id, kind, mood, to, dist, fare: fareFor(dist, level, taxi, mood), parSec: parFor(dist, mood, city), minSec: dist / MIN_SPEED, startedAt: now, taxi, chain };
+  const base = fareFor(dist, level, taxi, mood);
+  const job = { id, kind, mood, to, dist, fare: rain ? Math.round(base * RAIN_FARE) : base, parSec: parFor(dist, mood, city), minSec: dist / MIN_SPEED, startedAt: now, taxi, chain };
   session.job = job; // remplace une éventuelle course en cours (abandon implicite)
-  return { ok: true, job: { id, kind, mood, to, fare: job.fare, parSec: job.parSec, chain, taxi } };
+  const view = { id, kind, mood, to, fare: job.fare, parSec: job.parSec, chain, taxi };
+  if (rain) { job.bonus = 'pluie'; view.bonus = 'pluie'; }
+  return { ok: true, job: view };
 }
 
 /**
@@ -190,7 +194,7 @@ export function jobComplete(p, session, opts = {}) {
   if (elapsed + DURATION_TOLERANCE_SEC < job.minSec) { session.job = null; return fail('too_fast', 'Course terminée trop vite : rien à encaisser.'); }
   session.job = null;
   const h = Math.max(0, Math.min(MAX_HITS, Math.floor(+hits) || 0));
-  const tip = tipFor(job.fare, job.mood, elapsed, job.parSec, h);
+  const tip = job.air ? 0 : tipFor(job.fare, job.mood, elapsed, job.parSec, h); // contrat v7 : plané pendant la course = pas de pourboire
   const nominal = Math.round((job.fare + tip) * chainMult(job.chain));
   // plafond d'une heure glissante : fenêtre { at, paid } du journal
   const j = J.ensureJournal(p);
@@ -207,7 +211,9 @@ export function jobComplete(p, session, opts = {}) {
   if (job.chain > (st.fareBestChain || 0)) st.fareBestChain = job.chain;
   st.fareEarned = (st.fareEarned || 0) + delta;
   J.count(p, 'fares', 1, now);
-  return { ok: true, id: job.id, mood: job.mood, fare: job.fare, tip, chain: job.chain, capped, total: delta, delta, reason: 'course de taxi' };
+  const res = { ok: true, id: job.id, mood: job.mood, fare: job.fare, tip, chain: job.chain, capped, total: delta, delta, reason: 'course de taxi' };
+  if (job.air) res.air = true;
+  return res;
 }
 
 /** Abandon de la course en cours (sans frais). Retourne { ok: true, had } (had = il y avait une course). */

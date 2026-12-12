@@ -7,7 +7,7 @@
 import { WebSocketServer } from 'ws';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  PROTOCOL_VERSION, WS_PATH, C, S, CLOSE, ANIMS, FEATS, SERVER_TICK_HZ, HEARTBEAT_MS, MAX_MESSAGE_BYTES,
+  PROTOCOL_VERSION, WS_PATH, C, S, CLOSE, ANIMS, GLIDE, FEATS, FEAT_OF, SERVER_TICK_HZ, HEARTBEAT_MS, MAX_MESSAGE_BYTES,
   MAX_PLAYERS_PER_ROOM, MAX_SPEED, encode, decode, normColor,
 } from '../shared/protocol.js';
 import * as eco from '../shared/economy.js';
@@ -18,6 +18,8 @@ import * as MISSIONS from '../shared/missions.js';
 import { CITIES, DEFAULT_CITY, sanitizeCity, geoFor } from '../shared/cities.js';
 import { VEHICLES, VEHICLE_BY_ID, STARTER_VEHICLE } from '../shared/catalog.js';
 import { filterText, hasProfanity } from './chat-filter.js';
+import * as TRACKS from './tracks.js';
+import * as WC from '../shared/worldclock.js';
 
 const BOUNDS_MARGIN = 300; // tolérance autour de l'emprise jouable de la ville (m)
 // Vitesse plausible : au moins 130 m/s (468 km/h), et toujours 30 % au-dessus de la voiture la plus rapide du catalogue
@@ -54,6 +56,19 @@ const COMBO_ANNOUNCE_MIN = 5000, COMBO_ANNOUNCE_MS = 60000;
 // hello par adresse : rafale d'une salle pleine (toute une classe derrière la même adresse), puis un toutes les 2 s
 const HELLO_BURST = 40, HELLO_PER_SEC = 0.5;
 const DARE_HOLD_TEXT = "Terminez d'abord votre Chiche.";
+// ---- contrat v7
+const OFF_TEXT = 'Indisponible sur ce serveur.';
+const INVITE_TTL_MS = 30 * 60 * 1000, INVITE_REUSE_MS = 5 * 60 * 1000, INVITE_TARGET_MS = 120000;
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+/**
+ * Capacités annoncées (welcome.feat) : FEATS moins la liste de l'interrupteur (tableau ou chaîne « a, b » ; espaces
+ * tolérés, noms inconnus ignorés). Couper `track` retire aussi `daily`.
+ */
+export function featsWithout(off) {
+  const cut = new Set((Array.isArray(off) ? off : String(off ?? '').split(',')).map((s) => String(s).trim()).filter(Boolean));
+  if (cut.has('track')) cut.add('daily');
+  return FEATS.filter((f) => !cut.has(f));
+}
 // Salles publiques (sans code d'invitation) : la salle de la ville (« paris », « toulouse ») déborde dans « paris-2 »,
 // « paris-3 »… au lieu de refuser le 33e joueur. Au-delà de la dernière instance, refus 'server_full'.
 const ROOM_INSTANCES_MAX = 99;
@@ -124,6 +139,7 @@ export function feedText(e) {
     case 'cavale': return `${e.n} sème les képis en ${fmtSec(e.d)} : record de cavale`;
     case 'streak': return `${e.n} enchaîne ${e.d} jours de défis`;
     case 'style': return `Combo du jour : ${e.n}, ${fmtInt(e.d)} points`;
+    case 'track': return `${e.n} prend le record du tracé « ${e.tn} » (${fmtSec(e.d)}, ${e.c === 's' ? 'Sport' : 'Ville'})`;
     default: return '';
   }
 }
@@ -185,12 +201,15 @@ export function normalizeRoomRecord(rec, t) {
 }
 
 /**
- * @param {{ store, now?, log?, rentIntervalMs?, maxConnections?, rand?, helloBurst?: number }} opts
+ * @param {{ store, now?, log?, rentIntervalMs?, maxConnections?, rand?, helloBurst?: number, featsOff?: string[] | string }} opts
+ *   featsOff : capacités retirées de welcome.feat (interrupteur du contrat v7 ; défaut : variable MZ_FEATS_OFF).
  *   helloBurst : hello admis en rafale depuis une même adresse (puis un toutes les 2 s) ; 0 ou Infinity = sans limite
  *   (variable HELLO_BURST ; à désactiver derrière un répartiteur qui présenterait tous les joueurs sous une seule adresse).
  */
 export function createGame({ store, now = Date.now, log = () => {}, rentIntervalMs = 60000, maxConnections = +(process.env.MAX_CONNECTIONS || 1000), rand = Math.random,
-  helloBurst = +(process.env.HELLO_BURST || HELLO_BURST) } = {}) {
+  helloBurst = +(process.env.HELLO_BURST || HELLO_BURST), featsOff = process.env.MZ_FEATS_OFF || '' } = {}) {
+  const feats = featsWithout(featsOff); // capacités annoncées par CE serveur
+  const invites = new Map(); // code -> { id: invitant, until, room: clé de la salle où elle a été créée } (volatil)
   // clé (roomKey) -> { key, code, city, bounds, record: { code: clé, city, room, owners, members, records, feed, cavale, styleDay },
   //                    conns: Map(playerId -> conn), lbDirty, dare (volatil), bumps: Map(paire -> ms),
   //                    keep (la salle vaut d'être écrite : déjà enregistrée, ou un compte y a fait quelque chose) }
@@ -207,9 +226,10 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
   const helloLimited = Number.isFinite(helloBurst) && helloBurst > 0;
   let wss = null, stopped = false, dareSeq = 0;
   const timers = [];
-  const newSession = () => ({ mission: null, job: null, jobLast: null, heat: null, hold: 0 });
+  const newSession = () => ({ mission: null, job: null, jobLast: null, heat: null, hold: 0, track: null });
   const newLimits = () => ({ dareBucket: eco.createBucket(2, 1 / 30), heatAnnAt: -Infinity, comboAnnAt: -Infinity,
-    chatBucket: eco.createBucket(5, 0.5), chatLast: '', chatLastAt: -Infinity, chatHits: [], chatMuteUntil: 0 });
+    chatBucket: eco.createBucket(5, 0.5), chatLast: '', chatLastAt: -Infinity, chatHits: [], chatMuteUntil: 0,
+    inviteBucket: eco.createBucket(3, 1 / 20), invitedAt: new Map() }); // contrat v7 : invitations (cible -> instant)
   let fullNotices = 0; // sockets acceptées au-delà de maxConnections, le temps de dire « serveur complet »
 
   // ------------------------------------------------------------------ comptes
@@ -537,7 +557,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     if (m.v !== PROTOCOL_VERSION) return reject(conn, 'version', 'Version du jeu obsolète : rechargez la page.');
     const city = sanitizeCity(m.city); // absent (client d'avant le multi-villes) ou inconnu : Paris
     const want = eco.sanitizeRoom(m.room);
-    const inst = roomInstance(city, want); // 0 = salle privée (code d'invitation) ; sinon salle publique, à répartir
+    let inst = roomInstance(city, want); // 0 = salle privée (code d'invitation) ; sinon salle publique, à répartir
     let name = eco.sanitizeName(m.name);
     const badName = hasProfanity(name);
     if (badName) name = 'Joueur'; // provisoire : remplacé ci-dessous par un nom stable une fois le compte connu
@@ -546,7 +566,19 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     // connexion : le client renvoie son pseudo enregistré à chaque hello, le joueur ne doit pas changer de nom)
     if (badName) name = account.profile.name !== 'Joueur' && !hasProfanity(account.profile.name) ? account.profile.name : stableGuestName(account.profile.id);
     let room = null;
-    if (!inst) room = await fetchRoom(city, want);
+    // contrat v7 : hello.near (code d'invitation) prime sur hello.room quand le code est vivant. Résolu AVANT le choix
+    // de salle, sans attente jusqu'à l'inscription ; jamais de salle créée à partir d'un code.
+    const nearRead = m.near != null && feats.includes('near');
+    let nearConn = null, nearFail = null;
+    if (nearRead) {
+      const host = inviteHost(m.near, now());
+      if (!host || host.account === account) nearFail = 'gone';
+      else if (host.room.city !== city) nearFail = 'city';
+      else if (host.room.conns.size >= MAX_PLAYERS_PER_ROOM && account.conn?.room !== host.room) nearFail = 'full';
+      else { nearConn = host; room = host.room; inst = roomInstance(city, room.code); }
+    }
+    if (room) { /* salle de l'invitant */ }
+    else if (!inst) room = await fetchRoom(city, want);
     else {
       // répartiteur : la salle retenue est revérifiée ici, sans attente jusqu'à l'inscription du joueur
       // rafale de hello (pic d'arrivées pendant une lecture du store) : chaque passe ne fait entrer que la place libre
@@ -620,7 +652,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       players: [...room.conns.values()].filter((c) => c !== conn).map((c) => ({ name: c.account.profile.name, ...lookOf(c.account.profile) })),
       owners, lb: leaderboard(room),
       mission: account.session.mission?.id || null,
-      feat: FEATS, fresh, best, records: recordsView(room), journal,
+      feat: feats, fresh, best, records: recordsView(room), journal,
       // relevé annoncé seulement quand CE hello y a ajouté quelque chose (une simple reconnexion ne le rouvre pas ;
       // le relevé non encaissé reste visible dans journal.away)
       away: away && away.added > 0 ? { sec: away.sec, rent: away.rent, props: away.props } : null,
@@ -630,9 +662,16 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       styleDay: day ? { id: day.id, name: day.name, pts: day.pts } : null,
     };
     if (token) payload.token = token;
+    if (nearRead) {
+      // position donnée seulement au porteur d'un code que l'invitant a lui-même créé ; y = hauteur de son dernier état
+      const ok = nearConn && !nearConn.closed && nearConn.room === room;
+      payload.near = ok && nearConn.pos ? nearView(nearConn) : null;
+      if (!payload.near) payload.nearFail = ok ? 'no_pos' : nearFail || 'gone';
+    }
     send(conn, S.WELCOME, payload);
     broadcast(room, S.JOIN, { name, ...lookOf(p) }, conn);
     payDue(conn); // défis de la veille soldés à la bascule : crédités APRÈS l'accueil, pour que le client annonce le gain
+    guard('welcome', conn, () => tracks.onWelcome(conn, t));
     log(`[salle ${key}] + ${name} (${room.conns.size} joueur(s))`);
   }
 
@@ -649,6 +688,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     eco.accrue(p, room.record.owners, (t - conn.accrueAt) / 1000, { now: t, roomKey: room.key });
     const facts = room.record.feed, lastFact = facts[facts.length - 1];
     dareDrop(room, p.id, t); // retrait d'un Chiche ouvert, forfait d'un Chiche lancé
+    inviteDrop(account); // l'invitation meurt quand l'invitant quitte la salle où il l'a créée
+    guard('detach', conn, () => tracks.onDetach(conn, t));
     account.session.job = null;
     saveAccount(account, conn.statsDirty); // un compte tout neuf qui n'a rien fait n'est pas écrit
     // dernière présence. Si ce départ a lui-même écrit un fait (forfait : « X gagne un Chiche », horodaté t), elle est
@@ -675,7 +716,13 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     const x = clamp(s[0], B.minX - BOUNDS_MARGIN, B.maxX + BOUNDS_MARGIN);
     const z = clamp(s[2], B.minZ - BOUNDS_MARGIN, B.maxZ + BOUNDS_MARGIN);
     const t = now();
+    const mode = s[5] === 1 ? 1 : 0;
+    let anim = Number.isInteger(s[6]) && s[6] >= 0 && s[6] < ANIMS.length ? s[6] : 0;
+    if (mode === 1 && anim === GLIDE) anim = 0; // on ne plane pas au volant
+    // contrat v7, classe « plané » : le chemin plané consomme le crédit de déplacement mais ne compte nulle part
+    const air = mode === 0 && anim === GLIDE;
     let teleported = false;
+    let dKept = 0; // chemin accepté à cet état (moteur des tracés)
     if (conn.pos) {
       // Crédit de déplacement : SPEED_CAP mètres par seconde écoulée, plafonné. On borne ainsi la vitesse MOYENNE et
       // non l'écart entre deux messages : les états arrivent souvent groupés (gel réseau, onglet ralenti) puis à
@@ -692,12 +739,15 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
         conn.spdAt = t; conn.spdD = 0; // une téléportation ne compte ni dans la distance ni dans la vitesse de pointe
       } else {
         conn.moveBudget -= d;
+        dKept = d;
         // chemin parcouru, mesuré par le serveur : distance du profil, kilomètres du jour, fenêtre de style
-        conn.distAcc += d; conn.styleMoved += d; conn.spdD += d;
-        // … et chemin de la mission en cours (borne des records) et de la poursuite (record de cavale)
-        const ses = conn.account.session;
-        if (ses.mission && ses.mission.moved != null) ses.mission.moved += d;
-        if (ses.heat) ses.heat.moved += d;
+        if (!air) {
+          conn.distAcc += d; conn.styleMoved += d; conn.spdD += d;
+          // … et chemin de la mission en cours (borne des records) et de la poursuite (record de cavale)
+          const ses = conn.account.session;
+          if (ses.mission && ses.mission.moved != null) ses.mission.moved += d;
+          if (ses.heat) ses.heat.moved += d;
+        }
       }
       conn.pos.x = x; conn.pos.z = z;
     } else {
@@ -705,9 +755,15 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       conn.moveAt = t; conn.moveBudget = MOVE_BUDGET_MAX;
       conn.spdAt = t; conn.spdD = 0;
     }
-    const mode = s[5] === 1 ? 1 : 0;
+    if (air) {
+      // épreuves chronométrées au sol : ni record ni prime de temps tant que le joueur a plané pendant l'épreuve
+      const ses = conn.account.session;
+      if (ses.mission) ses.mission.air = true;
+      if (ses.job) ses.job.air = true;
+      if (ses.heat) ses.heat.air = true;
+    }
     const st = [conn.account.profile.id, x, clamp(s[1], -60, 500), z, Math.round(Math.atan2(Math.sin(s[3]), Math.cos(s[3])) * 100) / 100,
-      clamp(s[4], -SPEED_CAP, SPEED_CAP), mode, Number.isInteger(s[6]) && s[6] >= 0 && s[6] < ANIMS.length ? s[6] : 0];
+      clamp(s[4], -SPEED_CAP, SPEED_CAP), mode, anim];
     if (mode === 1) st.push(typeof s[7] === 'string' && Object.hasOwn(VEHICLE_BY_ID, s[7]) ? s[7] : STARTER_VEHICLE, normColor(s[8]));
     conn.state = st;
 
@@ -726,7 +782,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       conn.spdAt = t; conn.spdD = 0;
     }
     if (conn.distAcc >= DIST_FLUSH_M) flushDistance(conn, t);
-    if (conn.room.dare) dareTrack(conn, t, teleported);
+    if (conn.room.dare) dareTrack(conn, t, teleported || air); // plané pendant la course d'un Chiche : forfait, comme une téléportation
+    guard('state', conn, () => tracks.onState(conn, t, { teleported, air, d: teleported ? 0 : dKept }));
   }
 
   function tickSnapshots() {
@@ -902,6 +959,49 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
   const jobRefused = (conn, id, res) => send(conn, S.JOB_RESULT, { ok: false, id, fare: 0, tip: 0, chain: 0, capped: false, code: res.code, reason: res.text });
   const nearText = (city, pos) => { const l = jobs.nearestLandmark(city, pos); return l ? `, près ${ofPlace(l.name)}` : ''; };
 
+  // ---- moteur des tracés (contrat v7) : server/tracks.js, appelé UNIQUEMENT à travers guard (jamais d'appel direct)
+  const tracks = TRACKS.createTracks({
+    store, now, rand, log, send, sendError, system, feed,
+    credit: (conn, amount, reason) => { const d = eco.credit(conn.account.profile, amount); saveAccount(conn.account); sendProfile(conn, d, reason); return d; },
+    touch: (conn) => saveAccount(conn.account),
+    has: (cap) => feats.includes(cap), // liste filtrée par l'interrupteur (MZ_FEATS_OFF / featsOff)
+    busy: (conn) => (conn.account.session.mission || conn.account.session.job || inDare(conn.room, conn.account.profile.id) ? "Terminez d'abord votre activité en cours." : null),
+    // hasProfanity est appliqué MOT PAR MOT : sur le nom entier recollé il donnerait des faux positifs
+    filterName: (text) => { const r = filterText(text); return { text: r.text, ok: !r.hits && !text.split(/\s+/).some(hasProfanity) }; },
+    connOf: (id) => accounts.get(id)?.conn || null,
+  });
+  // GARDE unique : le moteur est asynchrone, et une promesse rejetée arrête Node 20. Aucun strike dans `fail`.
+  const trackOn = () => feats.includes('track'); // `track` coupé : plus aucun point d'entrée du moteur n'est appelé (flush excepté)
+
+  // ---- invitations (contrat v7, V1) : volatiles, une par compte, attachées à la salle où elles ont été créées
+  function inviteDrop(account) { if (account.invite) { invites.delete(account.invite); account.invite = null; } }
+  function newInviteCode() {
+    for (let tries = 0; tries < 50; tries++) {
+      let code = '';
+      for (const b of randomBytes(6)) code += CODE_ALPHABET[b % CODE_ALPHABET.length];
+      if (!invites.has(code)) return code;
+    }
+    return null;
+  }
+  /** Connexion de l'auteur d'un code VIVANT (auteur connecté, toujours dans la salle de l'invitation), sinon null. */
+  function inviteHost(raw, t) {
+    const code = typeof raw === 'string' && raw.length <= 16 ? raw.toUpperCase() : '';
+    const inv = invites.get(code);
+    if (!inv) return null;
+    const a = accounts.get(inv.id), c = a?.conn;
+    if (inv.until <= t || !c || c.closed || c.room?.key !== inv.room) {
+      if (inv.until <= t) { invites.delete(code); if (a?.invite === code) a.invite = null; }
+      return null;
+    }
+    return c;
+  }
+  const nearView = (c) => ({ id: c.account.profile.id, name: c.account.profile.name, x: r1(c.pos.x), z: r1(c.pos.z), y: r1(c.state ? c.state[2] : 0) });
+  function guard(what, conn, fn) {
+    if (!trackOn()) return;
+    const fail = (e) => { log(`[tracks ${what}] ` + oneLine(e)); if (conn && Object.hasOwn(tracks.handlers, what)) sendError(conn, what, { code: 'server', text: 'Erreur du serveur.' }); };
+    try { const r = fn(); if (r && typeof r.catch === 'function') r.catch(fail); } catch (e) { fail(e); }
+  }
+
   const handlers = {
     [C.PING](conn, m) { send(conn, S.PONG, { c: typeof m.c === 'number' ? m.c : 0, ts: now() }); },
     [C.STATE]: onState,
@@ -942,15 +1042,15 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       const p = conn.account.profile, room = conn.room, id = eco.text(m.id).slice(0, 64), t = now();
       flushDistance(conn, t);
       // moved = chemin mesuré par le serveur depuis mission_start (lu AVANT que missionComplete ne close la mission)
-      const res = eco.missionComplete(p, conn.account.session, id, t, room.city, { pos: conn.pos, moved: conn.account.session.mission?.moved });
+      const res = eco.missionComplete(p, conn.account.session, id, t, room.city, { pos: conn.pos, moved: conn.account.session.mission?.moved, air: !!conn.account.session.mission?.air });
       if (!res.ok) return send(conn, S.MISSION_RESULT, { id, ok: false, reward: 0, code: res.code, reason: res.text });
       // podium de salle : exige une arrivée plausible (finishOk) ; jamais pour les missions photo
-      const rec = res.timed && res.finishOk ? roomRecord(room, id, res.cls, p, res.sec, t) : null;
+      const rec = res.timed && res.finishOk && !res.air ? roomRecord(room, id, res.cls, p, res.sec, t) : null; // plané : pas de record de salle
       const roomBest = res.timed ? holder(room.record.records[id]?.[res.cls]?.[0]) : null;
       saveAccount(conn.account);
       send(conn, S.MISSION_RESULT, {
         id, ok: true, reward: res.reward, sec: res.sec, cls: res.cls, best: res.best, pb: res.pb, rank: rec?.rank || 0, prev: rec?.prev || null, roomBest,
-        first: res.first, star: res.star, done: res.done,
+        first: res.first, star: res.star, done: res.done, ...(res.air ? { air: true } : null),
       });
       sendProfile(conn, res.delta, res.reason);
       sendJournal(conn);
@@ -1039,6 +1139,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       const res = jobs.jobStart(p, conn.account.session, {
         kind: m.kind, pos: conn.pos, city: room.city, now: t, rand, vehicleType: st && st[6] === 1 ? st[8] : null,
         busy: dare && room.dare.phase === 'open', // inscrit à un Chiche : 'busy' ; pendant la course, prendre un client vaut forfait
+        rain: feats.includes('sky') && WC.weatherAt(room.city, t) === 'rain', // contrat v7 : prime de pluie (même ciel pour tous)
       });
       if (!res.ok) return jobRefused(conn, null, res);
       if (dare) dareDrop(room, p.id, t);
@@ -1049,7 +1150,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       const res = jobs.jobComplete(p, conn.account.session, { pos: conn.pos, now: t, hits: m.hits, id });
       if (!res.ok) return jobRefused(conn, id ?? null, res);
       saveAccount(conn.account);
-      send(conn, S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total });
+      send(conn, S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null) });
       sendProfile(conn, res.delta, res.reason);
       sendJournal(conn);
     },
@@ -1184,7 +1285,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       sendProfile(conn);
       // record de SALLE : semés à distance, après un vrai trajet mesuré par le serveur, sur une durée qu'il a vue passer
       const record = cavaleOf(room, t);
-      if (m.how === 'dist' && h.moved >= ESCAPE_RECORD_MIN_M && sec <= dur + ESCAPE_RECORD_SLACK_SEC && (!record || sec < record.sec)) {
+      if (!h.air && m.how === 'dist' && h.moved >= ESCAPE_RECORD_MIN_M && sec <= dur + ESCAPE_RECORD_SLACK_SEC && (!record || sec < record.sec)) {
         room.record.cavale = { id: p.id, name: p.name, sec, at: t };
         system(room, `${p.name} sème les képis en ${fmtSec(sec)} : record de cavale de la salle !`);
         feed(room, { k: 'cavale', id: p.id, n: p.name, d: sec });
@@ -1216,6 +1317,57 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       system(room, `${driver.name} a renversé ${p.name} — ${p.name} se relève en râlant.`);
     },
   };
+  // ---------------- contrat v7 : belvédères et invitations (aucun n'est dans ECONOMY_OPS)
+  handlers[C.SEEN] = (conn, m) => {
+    const t = now();
+    if (!conn.seenBucket.take(t) || m.k !== 'belv') return; // dépassement ou genre inconnu : ignoré sans erreur ni strike
+    const room = conn.room, id = eco.text(m.id).slice(0, 48), st = conn.state;
+    const res = eco.seeBelvedere(conn.account.profile, id, { city: room.city, pos: conn.pos, y: st ? st[2] : NaN, foot: !!st && st[6] === 0 });
+    const out = { k: 'belv', id, ok: res.ok, reward: res.reward, n: res.n, total: res.total };
+    if (!res.ok) { out.code = res.code; send(conn, S.SEEN, out); return; }
+    saveAccount(conn.account);
+    send(conn, S.SEEN, out);
+    // RIEN n'est annoncé à la salle : la découverte part sans geste du joueur (ni pseudo ni lieu publiés)
+    sendProfile(conn, res.delta, res.reason);
+  };
+  handlers[C.INVITE] = (conn, m) => {
+    const t = now(), account = conn.account, p = account.profile, room = conn.room, L = account.limits;
+    const no = (code, text) => sendError(conn, C.INVITE, { code, text });
+    if (!L.inviteBucket.take(t)) return no('rate', "Trop d'invitations : patientez un instant.");
+    if (!conn.pos) return no('no_pos', 'Position inconnue : bougez un instant puis réessayez.');
+    let target = null;
+    if (m.to != null) {
+      target = typeof m.to === 'string' ? room.conns.get(m.to) : null;
+      if (!target || target === conn) return no('no_player', "Ce joueur n'est plus dans la salle.");
+      const last = L.invitedAt.get(m.to);
+      if (last != null && t - last < INVITE_TARGET_MS) return no('rate', 'Vous avez déjà invité ce joueur : patientez un peu.');
+      if (L.invitedAt.size > 64) for (const [id, at] of L.invitedAt) if (t - at >= INVITE_TARGET_MS) L.invitedAt.delete(id);
+      L.invitedAt.set(m.to, t);
+    }
+    // un code vivant par compte : réutilisé s'il lui reste plus de 5 min dans CETTE salle, sinon un neuf
+    let code = account.invite, inv = code ? invites.get(code) : null;
+    if (!inv || inv.room !== room.key || inv.until - t <= INVITE_REUSE_MS) {
+      inviteDrop(account);
+      code = newInviteCode();
+      if (!code) return no('server', 'Erreur du serveur.');
+      inv = { id: p.id, until: t + INVITE_TTL_MS, room: room.key };
+      invites.set(code, inv); account.invite = code;
+    }
+    const ttl = Math.round((inv.until - t) / 1000);
+    send(conn, S.INVITE, target ? { code, ttl, to: m.to } : { code, ttl });
+    if (target) send(target, S.INVITED, { from: { id: p.id, name: p.name }, code });
+  };
+  handlers[C.NEAR] = (conn, m) => {
+    const t = now();
+    if (!conn.nearBucket.take(t)) return;
+    const host = inviteHost(m.code, t);
+    if (!host) return send(conn, S.NEAR, { ok: false, code: 'gone' });
+    if (host.room !== conn.room) return send(conn, S.NEAR, { ok: false, code: 'other_room' });
+    if (!host.pos) return send(conn, S.NEAR, { ok: false, code: 'no_pos' });
+    send(conn, S.NEAR, { ok: true, ...nearView(host) }); // le serveur ne déplace personne : le client se téléporte
+  };
+  // tracés (contrat v7) : les handlers du moteur entrent dans la table, chacun derrière la garde
+  for (const [t, h] of Object.entries(tracks.handlers)) handlers[t] = (conn, m) => guard(t, conn, () => h(conn, m));
   const ECONOMY_OPS = new Set([C.MISSION_START, C.MISSION_COMPLETE, C.BUY_CAR, C.SET_ACTIVE_CAR, C.BUY_PROPERTY, C.SELL_PROPERTY, C.TRANSFER,
     C.PAINT_CAR, C.SET_LOOK, C.CLAIM, C.JOB_START, C.JOB_DONE, C.JOB_ABORT, C.DARE, C.DARE_JOIN, C.DARE_GO, C.DARE_LEAVE]);
 
@@ -1238,6 +1390,10 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     }
     const h = Object.hasOwn(handlers, m.t) ? handlers[m.t] : null;
     if (!h) { if (++conn.strikes > 20) conn.ws.close(CLOSE.FLOOD, 'invalid'); return; }
+    // interrupteur (contrat v7) : capacité coupée = refus explicite, sans strike. Consulté APRÈS la recherche du handler
+    // (un type inconnu reste un strike) et par Object.hasOwn (FEAT_OF['constructor'] rendrait une fonction).
+    const cap = Object.hasOwn(FEAT_OF, m.t) ? FEAT_OF[m.t] : null;
+    if (cap && !feats.includes(cap)) return sendError(conn, m.t, { code: 'off', text: OFF_TEXT });
     if (ECONOMY_OPS.has(m.t) && !conn.opBucket.take(now())) return sendError(conn, m.t, { code: 'rate', text: "Trop d'opérations à la suite : patientez un instant." });
     try { h(conn, m); } catch (e) {
       // une ligne par erreur (jamais la pile : un client écrit à la main noierait les journaux) et un strike, comme
@@ -1265,6 +1421,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       bumpBucket: eco.createBucket(2, 0.05),
       styleBucket: eco.createBucket(3, 0.05),
       heatBucket: eco.createBucket(3, 0.05),
+      nearBucket: eco.createBucket(3, 0.1), seenBucket: eco.createBucket(2, 0.2), // contrat v7
       distAcc: 0, // mètres mesurés pas encore reportés dans le profil
       styleAt: 0, styleMoved: 0, // fenêtre de style : début (dernier rapport accepté ou hello) et chemin parcouru
       spdAt: 0, spdD: 0, // fenêtre d'une seconde de la vitesse de pointe
@@ -1325,6 +1482,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     }
     const t = now();
     for (const [id, a] of accounts) if (!a.conn && a.evictAt && a.evictAt < t) accounts.delete(id);
+    // invitations expirées (30 min)
+    for (const [code, inv] of invites) if (inv.until <= t) { invites.delete(code); const a = accounts.get(inv.id); if (a?.invite === code) a.invite = null; }
     // seaux de hello : oubliés une fois remplis de nouveau (adresse silencieuse depuis burst / débit secondes)
     if (helloLimited) for (const [ip, e] of helloBuckets) if (t - e.at > (helloBurst / HELLO_PER_SEC) * 1000) helloBuckets.delete(ip);
   }
@@ -1363,6 +1522,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     every(tickDares, DARE_TICK_MS);
     every(tickLeaderboards, 3000);
     every(tickHeartbeat, HEARTBEAT_MS);
+    every(() => guard('tick', null, () => tracks.tick(now())), 500);
   }
 
   /** Arrêt propre : loyers soldés, tout est sauvegardé, clients invités à se reconnecter (code 1012). */
@@ -1379,13 +1539,16 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       try { ws.close(CLOSE.RESTART, 'restart'); } catch { /* déjà fermée */ }
     }
     for (const a of accounts.values()) if (!a.fresh) store.putPlayer(a.profile);
+    await tracks.flush().catch(() => {}); // flush n'est pas soumis à l'interrupteur
     await store.close();
     wss?.close();
   }
 
   return {
     attach, shutdown, tickRents, tickSnapshots, tickLeaderboards, tickHeartbeat, tickJournal, tickDares,
-    stats: () => ({ connections: conns.size, rooms: rooms.size, accounts: accounts.size,
+    tickTracks: () => guard('tick', null, () => tracks.tick(now())), tracks, // tests à horloge pilotée (comme tickRents)
+    feats, // capacités annoncées (interrupteur appliqué)
+    stats: () => ({ connections: conns.size, rooms: rooms.size, accounts: accounts.size, invites: invites.size,
       players: Object.fromEntries([...rooms.values()].map((r) => [r.key, r.conns.size])) }),
   };
 }

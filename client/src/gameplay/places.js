@@ -23,3 +23,5 @@ export const COLLECTIBLE = C.COLLECTIBLE;
  * Livrés par les données de la ville (contrat v6) ; liste vide tant qu'elles ne les fournissent pas.
  */
 export const RDV_POINTS = C.RDV_POINTS || [];
+/** Belvédères (contrat v7) : [{ id, lm, name, h, x, z }] ; liste vide tant que les données de la ville ne les fournissent pas. */
+export const BELVEDERES = C.BELVEDERES || [];

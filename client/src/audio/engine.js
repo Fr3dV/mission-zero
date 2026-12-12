@@ -240,3 +240,29 @@ export function createSiren(ac, out) {
     },
   };
 }
+
+// Souffle du plané (Aile, contrat v7) : bruit blanc en passe-bande (le sifflement) et bruit brun en passe-bas (le
+// corps), dont le niveau et la fréquence de coupure suivent la vitesse. Comme la sirène : à l'arrêt, set(0) ne fait
+// aucun appel à l'API audio. Fondus de 0,3 s (constante de temps 0,1 s) à l'ouverture et à la fermeture.
+export function createGlideWind(ac, out, noise) {
+  const g = ac.createGain(); g.gain.value = 0; g.connect(out);
+  const src = (buf, rate) => { const s = ac.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.start(0, Math.random() * buf.duration); return s; };
+  const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 600; bp.Q.value = 0.6;
+  const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 300;
+  const body = ac.createGain(); body.gain.value = 0.7;
+  src(noise.white, 0.9).connect(bp).connect(g); src(noise.brown, 1.3).connect(lp).connect(body).connect(g);
+  let level = 0, kPrev = -1;
+  return {
+    gain: g, filter: bp,
+    get level() { return level; },
+    /** on : le joueur plane ; speed en m/s (9 à 22 : du souffle léger au vent plein) ; t = ac.currentTime. */
+    set(on, speed, t) {
+      if (!on) { if (level === 0) return; level = 0; kPrev = -1; g.gain.setTargetAtTime(0, t, 0.1); return; }
+      const k = Math.min(1, Math.max(0, ((+speed || 0) - 9) / 13));
+      if (level !== 0 && Math.abs(k - kPrev) < 0.02) return;      // rien à redire : pas d'appel par image à vitesse stable
+      kPrev = k; level = 0.05 + 0.15 * k;
+      g.gain.setTargetAtTime(level, t, 0.1);
+      bp.frequency.setTargetAtTime(520 + 1100 * k, t, 0.12); lp.frequency.setTargetAtTime(240 + 380 * k, t, 0.12);
+    },
+  };
+}

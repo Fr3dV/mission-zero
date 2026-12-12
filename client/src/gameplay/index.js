@@ -31,6 +31,10 @@ import { createStyle } from './style.js';
 import { createHeat } from './heat.js';
 import { createTaxi } from './taxi.js';
 import { createDare } from './dare.js';
+import { createTrack } from './track.js';
+import { createStart } from './start.js';
+import { createBelvederes } from './belvederes.js';
+import { createAir } from './air.js';
 import { COLLECTIBLES, COLLECTIBLE, SPAWN, PLACE, RDV_POINTS } from './places.js';
 import { de, typo } from './text.js';
 
@@ -196,6 +200,14 @@ export function createGameplay(ctx) {
 
   /** Point d'apparition d'un nouveau joueur dans la ville courante, recalé sur la chaussée (lu par le module joueur). */
   function computeSpawn() {
+    // départ choisi (contrat v7) : lien `at` ou départ retenu, recalé sur la chaussée carrossable ; jamais ramené place centrale
+    const cs = ctx.start;
+    if (cs && fin(cs.x) && fin(cs.z)) {
+      let x = cs.x, z = cs.z, y, yaw = 0;
+      try { const w = ctx.world?.nearestRoadPoint?.(x, z); if (w && fin(w.x) && fin(w.z)) { x = w.x; z = w.z; if (fin(w.y)) y = w.y; if (fin(w.yaw)) yaw = w.yaw; } } catch { /* module ville indisponible */ }
+      if (!fin(y)) { const q = roadPoint(x, z); x = q.x; z = q.z; y = q.y; }
+      return { x, z, y, yaw, label: cs.label || '', src: cs.src || 'link' };
+    }
     if (!SPAWN || !fin(SPAWN.x) || !fin(SPAWN.z)) return null;
     let x = SPAWN.x, z = SPAWN.z, y, yaw = SPAWN.yaw;
     try {
@@ -254,7 +266,7 @@ export function createGameplay(ctx) {
 
   // ---------------------------------------------------------------- GPS / navigation
   // sources de guidage : destination posée à la main < départ suivi < activité en cours (mission, course de taxi, Chiche)
-  const PRIO = { manual: 0, track: 1, job: 2, dare: 2, mission: 2 };
+  const PRIO = { manual: 0, track: 1, start: 1, job: 2, dare: 2, mission: 2, run: 2 };
   const RIBBON = { mission: 0xffd60a, dare: 0xffd60a, job: 0x3ddc84 }; // ruban jaune (mission, Chiche), vert (course), bleu sinon
   let emitting = false;
   const nav = {
@@ -295,7 +307,7 @@ export function createGameplay(ctx) {
    * Destination choisie par le joueur (bouton GPS du téléphone, clic sur la carte) : elle remplace un départ suivi
    * (mission conseillée, Chiche) ; pendant une activité, le guidage de l'activité reste et le joueur lit pourquoi.
    */
-  const BUSY_NAME = { mission: 'votre mission', job: 'votre course', dare: 'le Chiche' };
+  const BUSY_NAME = { mission: 'votre mission', job: 'votre course', dare: 'le Chiche', run: 'votre course' };
   function setManual(x, z, label) {
     const src = nav.dest?.source;
     if (src && PRIO[src] >= 2) {
@@ -307,6 +319,7 @@ export function createGameplay(ctx) {
       return false;
     }
     if (src === 'track') { try { missions.untrack(); advisor?.untrack?.(); } catch (e) { console.warn('[gameplay] suivi', e); } }
+    if (src === 'start') nav.clear('start'); // PRIO.start vaut 1 : sans cela nav.set refuserait la destination en silence
     nav.set(x, z, label, 'manual');
     return true;
   }
@@ -350,7 +363,48 @@ export function createGameplay(ctx) {
   }
 
   // ---------------------------------------------------------------- sous-modules
-  const g = { ctx, bus, store, markers, roads, router, routerFoot, route, nav, save, playerPos, toast, touch, flash, curbPoint, accessPoint, freeSpot, drivable, isStreet, isWalkable, roadPoint, lanePoint, groundY, roadY, eleOf, sameLevel, routeMetric, missions: null, estate: null, advisor: null, style: null, heat: null, taxi: null, dare: null };
+  // Mode photo (contrat v7) : entre photo:open et photo:close (ou tant que ctx.player.photo.on), ni invite, ni voile, ni
+  // décompte, ni interaction, ni bandeau. Un bandeau dû pendant ce temps est perdu, pas différé.
+  let photoFlag = false, photoCss = false;
+  const photo = () => photoFlag || !!ctx.player?.photo?.on;
+  function setPhoto(on) {
+    photoFlag = !!on;
+    if (!ctx.uiRoot) return;
+    if (on && !photoCss) {
+      photoCss = true;
+      const css = document.createElement('style');
+      css.textContent = '.gp-photo .gp-hint,.gp-photo .gp-veil,.gp-photo .gp-count{display:none!important}';
+      ctx.uiRoot.appendChild(css);
+    }
+    ctx.uiRoot.classList.toggle('gp-photo', !!on);
+  }
+  bus.on('photo:open', () => setPhoto(true));
+  bus.on('photo:close', () => setPhoto(false));
+  // bus des sous-modules : identique au bus commun, sauf qu'aucun bandeau n'y passe en mode photo
+  const gbus = Object.create(bus);
+  gbus.emit = (name, payload) => (name === 'ui:banner' && photo() ? undefined : bus.emit(name, payload));
+  gbus.on = (name, fn) => bus.on(name, fn);
+  if (bus.off) gbus.off = (name, fn) => bus.off(name, fn);
+
+  // Voile plein écran (.gp-veil) : fondu des ascenseurs, « Cap sur : <pseudo> ». pointer-events none, sous les panneaux.
+  let veilEl = null, veilTxt = null;
+  function veil(text) {
+    if (!ctx.uiRoot) return;
+    if (!veilEl) {
+      const css = document.createElement('style');
+      css.textContent = '.gp-veil{position:absolute;inset:0;background:#0b0e14;opacity:0;pointer-events:none;transition:opacity .3s ease;z-index:3;display:flex;align-items:center;justify-content:center}'
+        + '.gp-veil span{color:#fff;font:700 22px/1.3 system-ui,sans-serif;text-align:center;padding:0 24px;text-shadow:0 2px 12px rgba(0,0,0,.6)}';
+      ctx.uiRoot.appendChild(css);
+      veilEl = document.createElement('div'); veilEl.className = 'gp-veil';
+      veilTxt = document.createElement('span'); veilEl.appendChild(veilTxt);
+      ctx.uiRoot.appendChild(veilEl);
+    }
+    veilTxt.textContent = typo(text || '');
+    veilEl.style.opacity = text === null ? '0' : '1';
+  }
+  const unveil = () => { if (veilEl) veilEl.style.opacity = '0'; };
+
+  const g = { ctx, bus: gbus, photo, veil, unveil, spawn, start: null, belv: null, air: null, store, markers, roads, router, routerFoot, route, nav, save, playerPos, toast, touch, flash, curbPoint, accessPoint, freeSpot, drivable, isStreet, isWalkable, roadPoint, lanePoint, groundY, roadY, eleOf, sameLevel, routeMetric, missions: null, estate: null, advisor: null, style: null, heat: null, taxi: null, dare: null, track: null };
 
   // interdits croisés : un sous-module pousse (quoi, id) => texte du refus | null (« Semez d'abord les képis »…)
   g.guards = [];
@@ -393,6 +447,22 @@ export function createGameplay(ctx) {
   // taxi et Chiche après heat : leurs interdits ('job', 'dare') s'ajoutent à celui de la poursuite, déjà inscrit
   use('taxi', createTaxi);
   use('dare', createDare);
+  use('track', createTrack);
+  /** Le joueur est-il libre (ni mission, ni course, ni Chiche, ni brouillon ou course de tracé, ni poursuite) ? */
+  g.free = () => !missions.active && !store.mission && !g.busy() && !store.heat?.wanted;
+  /** Voiture personnelle à côté du joueur (à pied) : la replace si elle est à plus de 60 m. Sans toast. */
+  g.carNear = () => {
+    try {
+      if (ctx.player?.mode === 'vehicle') return;
+      const p = playerPos(), v = estate.personalCar;
+      const here = v && v.pos && ctx.vehicles?.list?.includes(v) ? v : null;
+      if (!here) estate.ensurePersonalCar();
+      else if (Math.hypot(here.pos.x - p.x, here.pos.z - p.z) > 60) estate.spawnPersonalCar(here.typeId);
+    } catch (e) { console.warn('[gameplay] voiture personnelle', e); }
+  };
+  use('start', createStart);
+  use('belv', createBelvederes);
+  use('air', createAir);
 
   // ---------------------------------------------------------------- activité en cours et abandon unique
   /** Activité déclarée par un sous-module, sinon lue dans l'état réseau (store.job, store.dare) : { kind, id, title, canAbort } | null. */
@@ -489,6 +559,8 @@ export function createGameplay(ctx) {
     for (const collect of g.interact) { try { collect(p.x, p.z, out, p.y); } catch (e) { console.warn('[gameplay] interaction', e); } }
     // ce qui est utilisable passe avant ce qui est verrouillé ou en attente, puis le plus proche
     out.sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || a.d - b.d);
+    // invitation en salle : JAMAIS prioritaire, proposée seulement si rien d'autre n'est disponible
+    if (!out.length) { try { return g.start?.fallback?.() || null; } catch { return null; } }
     return out[0] || null;
   }
   function showHint(it) {
@@ -565,7 +637,7 @@ export function createGameplay(ctx) {
   }
   const uiOpen = () => { try { return !!ctx.ui?.isOpen?.(); } catch { return false; } };
   bus.on('player:interact', () => {
-    if (uiOpen()) return;
+    if (uiOpen() || photo()) return;
     const it = nearestInteractable();
     try {
       // un interactable utilisable garde la priorité ; sinon E « dans le vide » suit le prochain objectif ;
@@ -593,6 +665,15 @@ export function createGameplay(ctx) {
 
   // ---------------------------------------------------------------- API publique
   const api = {
+    get tracks() { return g.track?.api ?? null; },
+    /** Départ choisi : { x, z, label, src: 'link' | 'saved' | 'pick' } | null (départ par défaut de la ville). */
+    get start() { return g.start?.point ?? null; },
+    /** Belvédères de la ville : [{ id, name, lm, foot, top, seen }]. */
+    get belvederes() { return g.belv?.list() ?? []; },
+    /** L'Aile : { targets, stats: { flights, bestDist, bestSec, done, total, sum }, live }. */
+    get air() { return g.air?.state ?? { targets: [], stats: { flights: 0, bestDist: 0, bestSec: 0, done: 0, total: 0, sum: 0 }, live: null }; },
+    /** Bouton « Y aller » d'une invitation : joueur libre → intent:near { code } et true ; sinon toast et false. */
+    followInvite: (code) => !!g.start?.followInvite?.(code),
     missions: MISSIONS,
     properties: PROPERTIES,
     levels: LEVELS,
@@ -660,7 +741,7 @@ export function createGameplay(ctx) {
       updateNav(dt);
       updateExtras(dt);
       hintT += dt;
-      if (hintT > 0.15) { hintT = 0; current = uiOpen() ? null : nearestInteractable(); showHint(current); }
+      if (hintT > 0.15) { hintT = 0; current = uiOpen() || photo() ? null : nearestInteractable(); showHint(current); }
       markers.update(dt);
     },
   };

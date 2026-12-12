@@ -253,7 +253,7 @@ const RAW = [
     id: 'tls_taxi_aeroport', level: 4, type: 'taxi', reward: 15000, cooldownSec: 720, requireVehicle: true,
     title: 'Vol dans quarante minutes',
     description: "Une ingénieure a un avion à prendre à Blagnac et elle est encore place Wilson. Par la rocade, c'est jouable. Par le centre, c'est perdu.",
-    giver: { name: 'Mme Dassault-Latécoère', role: 'Ingénieure pressée' },
+    giver: { name: 'Mme Latuyère', role: 'Ingénieure pressée' },
     passenger: { name: "L'ingénieure", color: '#1d3557' },
     start: PLACE.wilson, pace: 16,
     steps: [
@@ -418,7 +418,7 @@ const RAW = [
   {
     id: 'tls_convoi_aventador', level: 6, type: 'convoy', reward: 48000, cooldownSec: 1500, requireVehicle: true,
     title: 'Le taureau sur les coteaux',
-    description: "Un patron de start-up veut sa Furiosa devant sa villa de Pech-David. Traversez toute la ville depuis Sesquières… et rendez-la comme neuve.",
+    description: "Un patron de start-up veut sa Furibonda devant sa villa de Pech-David. Traversez toute la ville depuis Sesquières… et rendez-la comme neuve.",
     giver: { name: 'Ferruccio', role: 'Vendeur Muggini' },
     vehicle: { typeId: 'lambo_aventador', provided: true }, maxDamage: 12,
     start: PLACE.sesquieres, pace: 15,

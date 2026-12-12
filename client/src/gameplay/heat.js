@@ -47,7 +47,7 @@ const STALL_SEC = 1.2;          // l'unité décroche 1,2 s à chaque frôlement
 const STALL_AIR = 0.5;          // …d'au moins 0,5 s de vol
 const CRASH_GAP = 0.5;          // s : deux chocs plus rapprochés sont le même accrochage
 const PED_GAP = 3;              // s : un même piéton ne compte qu'une fois
-const BLOCKED = { mission: 1, job: 1, dare: 1, respawn: 1, spawnCar: 1 }; // refusés pendant la poursuite
+const BLOCKED = { mission: 1, job: 1, dare: 1, respawn: 1, spawnCar: 1, lift: 1 }; // refusés pendant la poursuite
 const GUARD_TEXT = 'Semez d\'abord les képis.';
 const EPS = 1e-9;
 

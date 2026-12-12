@@ -101,7 +101,11 @@ export class SurfBuilder {
     const i3 = this.v(ax, y1a, az, u0, y1a, layer, bias, 1, col, nx, 0, nz);
     this.idx.push(i0, i1, i2, i0, i2, i3, i0, i2, i1, i0, i3, i2); // double face (robuste au sens des polygones)
   }
-  /** Prisme (muret, parapet) le long d'un segment : largeur w, de y0 à y1. Faces latérales + dessus. */
+  /**
+   * Prisme (muret, parapet) le long d'un segment : largeur w, de y0 à y1. Faces latérales + dessus.
+   * Ordre des indices : chaque triangle tourne dans le sens trigonométrique vu de l'extérieur (règle de three.js,
+   * FrontSide), si bien que sa normale géométrique a le sens de la normale fournie au sommet (test : util.test.js).
+   */
   prism(ax, az, bx, bz, w, y0a, y0b, h, layer, col, caps = true) {
     let dx = bx - ax, dz = bz - az; const len = Math.hypot(dx, dz) || 1; dx /= len; dz /= len;
     const nx = -dz * w / 2, nz = dx * w / 2, ux = -dz, uz = dx;
@@ -112,12 +116,13 @@ export class SurfBuilder {
       const i1 = this.v(bx + ox, y0b, bz + oz, len, y0b, layer, 0, 1, col, ux * s, 0, uz * s);
       const i2 = this.v(bx + ox, y1b, bz + oz, len, y1b, layer, 0, 1, col, ux * s, 0, uz * s);
       const i3 = this.v(ax + ox, y1a, az + oz, 0, y1a, layer, 0, 1, col, ux * s, 0, uz * s);
-      if (s > 0) this.idx.push(i0, i2, i1, i0, i3, i2); else this.idx.push(i0, i1, i2, i0, i2, i3);
+      // côté +u (s > 0) : (i0, i1, i2) donne (b-a) x (haut) = +u ; côté -u : ordre inverse
+      if (s > 0) this.idx.push(i0, i1, i2, i0, i2, i3); else this.idx.push(i0, i2, i1, i0, i3, i2);
     };
     side(1); side(-1);
     const t0 = this.v(ax + nx, y1a, az + nz, 0, 0, layer, 0, 1, col), t1 = this.v(bx + nx, y1b, bz + nz, len, 0, layer, 0, 1, col);
     const t2 = this.v(bx - nx, y1b, bz - nz, len, w, layer, 0, 1, col), t3 = this.v(ax - nx, y1a, az - nz, 0, w, layer, 0, 1, col);
-    this.idx.push(t0, t2, t1, t0, t3, t2);
+    this.idx.push(t0, t1, t2, t0, t2, t3); // dessus : normale +y
     if (caps) {
       const cap = (px, pz, y0, y1, sx, sz, flip) => {
         const c0 = this.v(px + nx, y0, pz + nz, 0, y0, layer, 0, 1, col, sx, 0, sz), c1 = this.v(px - nx, y0, pz - nz, w, y0, layer, 0, 1, col, sx, 0, sz);

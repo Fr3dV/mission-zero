@@ -47,6 +47,42 @@ const pacR = (a) => Math.sin(1.38 * Math.atan(11 * a));  // arrière : retombée
 
 export const MAX_REVERSE = 12;
 
+/** Marge (m) maximale au-delà de BOUNDS où s'arrête le monde praticable (tools/osm/build.mjs coupe les routes de Paris à BOUNDS + 100). */
+export const WORLD_EDGE = 100;
+/**
+ * Emprise praticable d'après les données : BOUNDS étendu, côté par côté, jusqu'au bout des chaussées (Paris : BOUNDS + 100,
+ * Toulouse : BOUNDS, ses routes s'y arrêtent), sans dépasser BOUNDS + WORLD_EDGE. roads = [{ points: [[x, z], …] }].
+ */
+export function edgeBox(B, roads) {
+  if (!roads || !roads.length) return { minX: B.minX - WORLD_EDGE, maxX: B.maxX + WORLD_EDGE, minZ: B.minZ - WORLD_EDGE, maxZ: B.maxZ + WORLD_EDGE };
+  let x0 = B.minX, x1 = B.maxX, z0 = B.minZ, z1 = B.maxZ;
+  for (const r of roads) for (const q of r.points || []) { const x = q[0], z = q[1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+  return { minX: Math.max(x0, B.minX - WORLD_EDGE), maxX: Math.min(x1, B.maxX + WORLD_EDGE), minZ: Math.max(z0, B.minZ - WORLD_EDGE), maxZ: Math.min(z1, B.maxZ + WORLD_EDGE) };
+}
+const edgeCache = new WeakMap();
+/** Emprise praticable de la partie en cours (calculée une fois le réseau routier prêt), ou null sans BOUNDS. */
+export function worldBox(ctx) {
+  const B = ctx.BOUNDS; if (!B) return null;
+  const c = edgeCache.get(ctx); if (c && c.B === B) return c.box;
+  const roads = ctx.world?._net?.roads;
+  const box = edgeBox(B, roads);
+  if (roads) edgeCache.set(ctx, { B, box }); // réseau pas encore prêt : borne maximale, recalculée plus tard
+  return box;
+}
+/**
+ * Borne pos {x, z} à l'emprise praticable W {minX, maxX, minZ, maxZ} et annule la composante de vel {x, z} qui pousse vers
+ * l'extérieur (pas de « mur invisible » contre lequel on reste plaqué à pleine vitesse : on s'arrête net, on peut longer
+ * le bord ou repartir). Retourne true s'il y a eu contact. Pur (sans three ni DOM) : partagé par la voiture et le piéton.
+ */
+export function clampToWorld(pos, vel, W) {
+  let hit = false;
+  if (pos.x < W.minX) { pos.x = W.minX; hit = true; if (vel && vel.x < 0) vel.x = 0; }
+  else if (pos.x > W.maxX) { pos.x = W.maxX; hit = true; if (vel && vel.x > 0) vel.x = 0; }
+  if (pos.z < W.minZ) { pos.z = W.minZ; hit = true; if (vel && vel.z < 0) vel.z = 0; }
+  else if (pos.z > W.maxZ) { pos.z = W.maxZ; hit = true; if (vel && vel.z > 0) vel.z = 0; }
+  return hit;
+}
+
 /** Initialise l'état physique d'un véhicule. info = géométrie (empattement, axes) fournie par models.js. */
 export function initPhysics(v, info, def) {
   const s = v.spec, set = SETUP[s.id] || SETUP.citadine;
@@ -319,6 +355,10 @@ export function stepVehicle(v, dt, ctx) {
   p.hit = null; p.scrape *= Math.exp(-8 * dt);
   if (p.brokeT > 0) { p.brokeT -= dt; if (p.brokeT <= 0) p.brokeShape = null; }
   for (let i = 0; i < n; i++) { const im = substep(v, h, c, ctx); if (im > impact) impact = im; }
+  // bord du monde : fin des chaussées (worldBox) ; la composante de vitesse qui pousse dehors est annulée. Avant la
+  // lecture du sol : la hauteur est prise au point borné.
+  const W = worldBox(ctx);
+  if (W) clampToWorld(v.pos, v.vel, W);
 
   // ---- vertical : la caisse suit une trajectoire balistique tant que le sol se dérobe plus vite que la pesanteur
   //      (sommet de dos-d'âne à grande vitesse, fin de tablier sans parapet) ; sinon elle est posée sur le sol de SON niveau.
@@ -371,8 +411,6 @@ export function stepVehicle(v, dt, ctx) {
   p.yb = yb;
   v.pos.y = yb - Math.min(p.gap, DROOP);                     // hauteur des roues
 
-  const B = ctx.BOUNDS;
-  if (B) { const m = 60; v.pos.x = clamp(v.pos.x, B.minX - m, B.maxX + m); v.pos.z = clamp(v.pos.z, B.minZ - m, B.maxZ + m); }
   const f2x = -Math.sin(v.yaw), f2z = -Math.cos(v.yaw);
   v.speed = v.vel.x * f2x + v.vel.z * f2z;
   // glissement (0..1) pour l'audio et les effets

@@ -220,11 +220,71 @@ export function createCarnet(ctx, env) {
         : h('p', { class: 'mz-dim', text: 'Vos plus belles figures s’inscriront ici : enchaînez-les sans toucher personne, puis laissez le combo s’encaisser.' }));
   }
 
+  // ---------------------------------------------------------------- contrat v7 : Parcours du jour, Hauteurs, Tracés
+  const safe = (f, d) => { try { const v = f(); return v == null ? d : v; } catch { return d; } };
+  const BV = { total: 0 };
+  bus.on('belv:seen', (e) => { if (e?.ok) { if (Number(e.total) > 0) BV.total = Number(e.total); paint(); } });
+  bus.on('air:result', () => paint());
+  bus.on('track:list', () => paint());
+  const tracksMap = () => { env.open('map'); try { env.tracksOpen?.('list'); } catch { /* onglet Tracés absent */ } };
+  /** « Parcours du jour : 3,1 km — 84 classés » + « Y aller » ; dans la fiche du matin, aussi le record de tracé perdu. */
+  function trackLines(inSheet) {
+    if (!env.has('track')) return null;
+    const T = store.tracks, d = T?.daily && env.has('daily') ? T.daily : null, out = [];
+    if (d) {
+      const n = Math.max(0, Number(d.n) || 0);
+      out.push(h('div', { class: 'mz-gaz-row mzb-dayrun', dataset: { row: 'dayrun' } }, icon('flag', 15),
+        h('span', { class: 'mz-gaz-t' }, h('span', { text: `Parcours du jour : ${Number(d.len) > 0 ? fmtDist(Number(d.len)) : d.name || 'tiré ce matin'} — ${n} ${plural(n, 'classé')}` }),
+          d.me?.sec > 0 ? h('small', { text: `votre temps ${fmtRecord(d.me.sec)}${d.me.rank > 0 ? ` · ${d.me.rank === 1 ? '1er' : `${d.me.rank}e`}` : ''}` }) : d.best?.sec > 0 ? h('small', { text: `à battre : ${d.best.name || 'un pilote'} ${fmtRecord(d.best.sec)}` }) : null),
+        h('button', { class: 'mz-btn mz-btn--gold mz-btn--sm', type: 'button', dataset: { act: 'dayrun-go' }, text: 'Y aller', onclick: () => { env.close(); try { ctx.gameplay?.tracks?.open?.('jour', { jump: true }); } catch (e) { console.warn('[ui] parcours du jour', e); } } })));
+    }
+    const lost = inSheet && Array.isArray(T?.mine) ? T.mine.find((t) => t && t.lost) : null;
+    if (lost) out.push(h('div', { class: 'mz-gaz-row is-lost', dataset: { row: 'tracklost' } }, icon('trophy', 15),
+      h('span', { class: 'mz-gaz-t' }, h('span', { text: `${lost.best?.name || 'Un pilote'} a battu votre tracé` }), h('small', { text: `« ${lost.name || 'Tracé'} »${lost.best?.sec > 0 ? ` · ${fmtRecord(lost.best.sec)}` : ''}` })),
+      h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm', type: 'button', dataset: { act: 'tracklost-go' }, text: 'Voir', onclick: tracksMap })));
+    return out.length ? h('div', { class: 'mz-gaz mzb-tracklines' }, out) : null;
+  }
+  const dl = (rows) => h('dl', { class: 'mz-stats' }, rows.map(([t, v]) => h('div', null, h('dt', { text: t }), h('dd', { text: v }))));
+  /** Section « Hauteurs » : belvédères découverts, cibles d'atterrissage, plus long vol. Le total n'est jamais écrit en dur. */
+  function heights() {
+    const belvs = safe(() => ctx.gameplay?.belvederes, []) || [];
+    const air = safe(() => ctx.gameplay?.air, null);
+    const seen = Array.isArray(me().seen?.belv) ? me().seen.belv : [];
+    const total = belvs.length || BV.total;
+    if (!total && !air && !seen.length) return null;
+    const got = belvs.length ? belvs.filter((b) => b && (b.seen || seen.includes(b.id))) : [];
+    const n = belvs.length ? got.length : seen.length;
+    const a = air?.stats || {}, rows = [];
+    if (Number(a.total) > 0) rows.push(['Cibles réussies', `${fmtInt(a.done)} / ${fmtInt(a.total)}`]);
+    if (Number(a.sum) > 0) rows.push(['Somme des meilleurs scores', `${fmtInt(a.sum)} pts`]);
+    if (Number(a.bestDist) > 0) rows.push(['Plus long vol', `${fmtInt(a.bestDist)}\u00a0m`]);
+    if (Number(a.bestSec) > 0) rows.push(['Plus long temps de vol', `${Number(a.bestSec).toLocaleString('fr-FR', { maximumFractionDigits: 1 })}\u00a0s`]);
+    return h('section', { class: 'mz-jr mzb-heights' },
+      h('div', { class: 'mz-jr-head' },
+        h('div', null, h('span', { class: 'mz-eyebrow', text: 'Hauteurs' }), h('strong', { class: 'mz-jr-title', text: total ? `Belvédères ${n}/${total}` : 'Belvédères' })),
+        total ? badge(`Belvédères ${n}/${total}`, n >= total ? 'mz-badge--vert' : 'mz-badge--gold', n >= total ? 'check' : 'pin') : null),
+      got.length ? h('div', { class: 'mz-tags' }, got.map((b) => badge(b.name || b.id, '', 'check')))
+        : h('p', { class: 'mz-dim', text: 'Montez sur un monument : chaque belvédère découvert s’inscrit ici, et l’Aile vous ramène en bas.' }),
+      rows.length ? dl(rows) : null);
+  }
+  /** Section « Tracés » : compteurs du profil. */
+  function tracksBlock() {
+    const st = me().stats || {};
+    const lines = trackLines(false);
+    const rows = [['Tracés créés', st.tracksMade], ['Courses de tracé', st.trackRuns], ['Parcours du jour courus', st.dailyRuns]].filter((r) => Number(r[1]) > 0).map(([t, v]) => [t, fmtInt(v)]);
+    if (!env.has('track') && !rows.length) return null;
+    return h('section', { class: 'mz-jr mzb-tracks' },
+      h('div', { class: 'mz-jr-head' }, h('div', null, h('span', { class: 'mz-eyebrow', text: 'Tracés' }), h('strong', { class: 'mz-jr-title', text: 'Vos courses dans vos rues' })),
+        env.has('track') ? h('button', { class: 'mz-btn mz-btn--ghost mz-btn--sm', type: 'button', dataset: { act: 'tracks-map' }, text: 'Carte ▸ Tracés', onclick: tracksMap }) : null),
+      lines,
+      rows.length ? dl(rows) : h('p', { class: 'mz-dim', text: 'Tracez une course en roulant, envoyez le lien : vos amis affrontent votre fantôme.' }));
+  }
+
   // ---------------------------------------------------------------- onglet Carnet
   function tab() {
     const feed = gazette(store.feed, GAZETTE_MAX, true);
     return [
-      today(), away(), styleBlock(),
+      today(), away(), tracksBlock(), heights(), styleBlock(),
       h('h4', { class: 'mz-h4', text: 'Gazette de la salle' }),
       feed || h('p', { class: 'mz-dim', text: 'Rien à signaler pour l’instant : records, achats et exploits de la salle s’afficheront ici.' }),
     ];
@@ -233,7 +293,9 @@ export function createCarnet(ctx, env) {
   function signature() {
     const j = store.journal, f = store.feed, sd = store.styleDay, st = me().stats || {};
     const last = Array.isArray(f) ? f[f.length - 1] : null, cv = store.cavale;
-    return `${JSON.stringify(j || 0)}|${last ? `${f.length}:${last.t}:${last.d}` : 0}|${sd?.id}:${sd?.pts}|${cv?.id}:${cv?.sec}|${st.bestCombo}|${st.bestDrift}|${st.bestAir}|${st.nearMisses}|${st.propsBroken}|${st.escapes}|${pending.size}`;
+    const T = store.tracks, d = T?.daily, a = safe(() => ctx.gameplay?.air?.stats, null);
+    const v7 = `${d ? `${d.len}:${d.n}:${d.me?.sec}` : ''}|${Array.isArray(T?.mine) ? T.mine.filter((t) => t?.lost).length : ''}|${(me().seen?.belv || []).length}|${BV.total}|${a ? `${a.done}:${a.sum}:${a.bestDist}:${a.bestSec}` : ''}|${st.tracksMade}:${st.trackRuns}:${st.dailyRuns}`;
+    return `${JSON.stringify(j || 0)}|${last ? `${f.length}:${last.t}:${last.d}` : 0}|${sd?.id}:${sd?.pts}|${cv?.id}:${cv?.sec}|${st.bestCombo}|${st.bestDrift}|${st.bestAir}|${st.nearMisses}|${st.propsBroken}|${st.escapes}|${pending.size}|${v7}`;
   }
   /** Quelque chose attend d'être encaissé (pastille sur l'entrée Carnet du téléphone). */
   function hasReward() {
@@ -269,7 +331,7 @@ export function createCarnet(ctx, env) {
       h('button', { class: 'mz-iconbtn', type: 'button', title: 'Fermer', 'aria-label': 'Fermer', onclick: () => env.close() }, icon('close')));
     const feed = gazette(R.feed, 12, false);
     const keep = sheetBody.scrollTop;
-    fill(sheetBody, R.fresh || journal() ? today({ fresh: R.fresh, sheet: true }) : null, away(),
+    fill(sheetBody, R.fresh || journal() ? today({ fresh: R.fresh, sheet: true }) : null, trackLines(true), away(),
       feed ? [h('h4', { class: 'mz-h4', text: 'La Gazette de la salle' }), feed] : null);
     sheetBody.scrollTop = keep;
     const can = !!ctx.gameplay?.startMission || !!ctx.gameplay?.followObjective;

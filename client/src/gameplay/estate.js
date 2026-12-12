@@ -382,7 +382,7 @@ export function createEstate(g) {
       if (home) {
         if (player.vehicle) player.exitVehicle?.();
         player.teleport(home.x, home.z, home.yaw ?? 0, home.y);
-        g.toast(`De retour chez vous : ${home.def.name}.`, 'info');
+        g.toast(`De retour à votre bien : ${home.def.name}.`, 'info');
       } else {
         // la rue la plus proche, au niveau de la rue : on ne replace jamais le joueur sous un pont ni dans une trémie,
         // et le 4e paramètre de teleport porte la hauteur de la chaussée choisie

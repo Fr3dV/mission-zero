@@ -444,6 +444,48 @@ export function createVehicles(ctx) {
     fx.update(dt, night);
   }
 
+  // ---------------------------------------------------------------- fantôme (contrat v7, tracés)
+  // Un modèle translucide, hors de `list` : ni physique, ni collisions, ni trafic, ni touche F. UN matériau pour tout
+  // le modèle (les matériaux de createMesh sont partagés par teinte : on les REMPLACE, on ne les modifie jamais),
+  // sans écriture de profondeur, dessiné après les vitres et la pluie (renderOrder 21). Un seul fantôme vivant.
+  let ghostMat = null, ghostCur = null;
+  const GHOST_TRI_MAX = 10000;
+  const triCount = (geo) => (geo ? (geo.index ? geo.index.count : geo.attributes.position?.count || 0) / 3 : 0);
+  /** @returns {{ group, setTransform(x, y, z, yaw), setVisible(on), dispose() }} */
+  function createGhost(typeId, color) {
+    if (ghostCur) ghostCur.dispose();
+    const THREE = ctx.THREE;
+    const spec = VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
+    const group = createMesh(spec.id, color || spec.colors[0]);
+    group.name = 'ghost:' + spec.id;
+    group.rotation.order = 'YXZ';
+    if (!ghostMat) ghostMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.35, depthWrite: false });
+    // teinte éclaircie : moitié couleur de la voiture, moitié blanc (lisible de jour comme de nuit)
+    ghostMat.color.set(color || spec.colors[0] || '#ffffff').lerp(new THREE.Color(0xffffff), 0.55);
+    ghostMat.opacity = 0.35;
+    const ud = group.userData, P = ud.parts;
+    // détail : le modèle complet s'il tient dans le budget, sinon son niveau de détail réduit
+    let tris = triCount(P.bodyHi.geometry) + triCount(P.miscHi.geometry);
+    for (const w of ud.wheels) tris += triCount(w.geometry);
+    if (tris > GHOST_TRI_MAX) ud.setLOD(true);
+    P.lights.visible = false; P.glassHi.visible = false; // ni phares, ni plaque, ni vitres
+    group.traverse((o) => {
+      if (!o.isMesh) return;
+      o.material = ghostMat; o.castShadow = false; o.receiveShadow = false; o.renderOrder = 21;
+    });
+    scene.add(group);
+    let dead = false;
+    const ghost = {
+      group,
+      setTransform(x, y, z, yaw) { group.position.set(x, y, z); if (Number.isFinite(yaw)) group.rotation.y = yaw; },
+      setVisible(on) { group.visible = !!on; },
+      /** Retire le groupe ; les géométries (cache des modèles) et le matériau partagé restent. */
+      dispose() { if (dead) return; dead = true; ud.dispose(); if (ghostCur === ghost) ghostCur = null; },
+    };
+    ghostCur = ghost;
+    return ghost;
+  }
+
   debug.fx = fx.objects;
-  return { list, spawn, remove, nearest, createMesh, update, isNight: () => night, debug };
+  return { list, spawn, remove, nearest, createMesh, createGhost, update, isNight: () => night, debug };
 }

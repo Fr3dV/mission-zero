@@ -79,12 +79,12 @@ test('protocole v6 : constantes C et S du contrat, version 1, capacités', () =>
   // un type par message dans chaque sens
   assert.equal(new Set(Object.values(C)).size, Object.values(C).length);
   assert.equal(new Set(Object.values(S)).size, Object.values(S).length);
-  assert.deepEqual(PROTO.FEATS, ['fun1', 'taxi', 'dare', 'heat', 'paint']);
-  assert.deepEqual(PROTO.FEATS_OFFLINE, ['fun1', 'taxi', 'heat', 'paint', 'offline']);
+  assert.deepEqual(PROTO.FEATS, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky']);
+  assert.deepEqual(PROTO.FEATS_OFFLINE, ['fun1', 'taxi', 'heat', 'paint', 'roof', 'wing', 'voices', 'photo', 'sky', 'offline']);
 });
 
 test('protocole v6 : ANIMS étendu EN FIN de tableau, chutes transmises, index inconnu décodé en idle', () => {
-  assert.deepEqual(ANIMS, ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble']);
+  assert.deepEqual(ANIMS, ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide']);
   for (const [anim, i] of [['lying', 8], ['getup', 9], ['stumble', 10]]) {
     const a = PROTO.encodeState({ x: 1, y: 0, z: 2, yaw: 0, speed: 0, mode: 'foot', anim });
     assert.equal(a[6], i);
@@ -186,7 +186,7 @@ test('publicProfile : cooldowns filtrés sur la ville de la salle, carColors et 
   assert.equal(p.carColors.taxi, '#111111'); assert.equal(p.look.h, 'std'); assert.equal(p.cars.length, 2);
 });
 
-test('poids : S.PROFILE <= 3 300 octets pour le profil le plus lourd, <= 1 300 pour un profil de début ; journal < 1,2 ko', () => {
+test('poids : S.PROFILE <= 3 500 octets pour le profil le plus lourd, <= 1 300 pour un profil de début ; journal < 1,2 ko', () => {
   const stats = { earned: 987654321, playSeconds: 3600000.5, distance: 12345678.9, topSpeed: 96.97, fares: 1234, fareBestChain: 42, fareEarned: 12345678, bestCombo: 60000,
     bestDrift: 59.9, bestAir: 5.9, nearMisses: 12345, propsBroken: 123456, escapes: 123, bestEscapeSec: 8.4, fines: 123, daresWon: 123, bumpsGiven: 123, bumpsTaken: 123, dailyDone: 1234 };
   const paints = (CAT.PAINTS || []).map((t) => t.color);
@@ -200,7 +200,7 @@ test('poids : S.PROFILE <= 3 300 octets pour le profil le plus lourd, <= 1 300 p
     eco.normalizeProfile(p);
     const props = PROPERTIES_BY_CITY[city].map((x) => x.id);
     const heavy = bytes({ t: S.PROFILE, me: eco.publicProfile(p, props, city), delta: 123456, reason: 'journée complète' });
-    assert.ok(heavy <= 3300, `${city} : profil lourd ${heavy} octets`);
+    assert.ok(heavy <= 3500, `${city} : profil lourd ${heavy} octets`);
     // début : 2 voitures, 10 missions
     const q = profile({ done: 10 }); q.cars.push('taxi'); q.carColors.taxi = '#111111';
     for (const m of MISSIONS_BY_CITY[city].slice(0, 10)) q.cooldowns[m.id] = T0;

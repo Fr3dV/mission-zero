@@ -83,6 +83,12 @@ const P = {
   swipe: '<path d="M4 12h16M8 8l-4 4 4 4M16 8l4 4-4 4"/>',
   // goutte de peinture (Atelier)
   drop: '<path d="M12 3.5c3.2 4.2 5.5 7.2 5.5 10.2a5.5 5.5 0 0 1-11 0c0-3 2.3-6 5.5-10.2z"/><path d="M9.3 14.2a2.8 2.8 0 0 0 2.2 2.6"/>',
+  // contrat v7 : météo de la pastille d'heure, appareil photo, Aile
+  cloud: '<path d="M7 18.5h10.2a3.8 3.8 0 0 0 .5-7.6A5.6 5.6 0 0 0 7 9.6a4.5 4.5 0 0 0 0 8.9z"/>',
+  rain: '<path d="M7 14.5h10.2a3.8 3.8 0 0 0 .5-7.6A5.6 5.6 0 0 0 7 5.6a4.5 4.5 0 0 0 0 8.9z"/><path d="M8.5 17.5l-1 3M12.5 17.5l-1 3M16.5 17.5l-1 3"/>',
+  camera: '<path d="M4 8h3.2l1.6-2.5h6.4L16.8 8H20v10.5H4z"/><circle cx="12" cy="13" r="3.4"/>',
+  wing: '<path d="M3 15.5c4-7 10-9.5 18-9-1.5 5-5.5 8.5-11 9l-2 3.5-1.2-3.4z"/>',
+  share: '<path d="M12 15V4M8 7.5 12 4l4 3.5"/><path d="M6 11.5H4.5v8.5h15v-8.5H18"/>',
 };
 
 /** Icône SVG inline (trait, couleur héritée). */

@@ -1,0 +1,98 @@
+/* Passe v7 — lot ui-a : accueil (point de départ, bandeau de lien), tracés dans la grande carte. Classes préfixées .mza-. */
+
+/* ---------- Accueil : ligne « Point de départ » ---------- */
+.mza-start { max-width: 590px; margin: 10px 0 14px; display: flex; flex-direction: column; gap: 8px; animation: mz-rise .4s ease both; }
+.mza-start[hidden], .mza-pick[hidden], .mza-pubnote[hidden], .mza-linknote[hidden], .mza-tracks[hidden] { display: none; }
+.mza-start-line { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; flex-wrap: wrap; }
+.mza-start-txt { min-width: 0; font-size: 13.5px; color: var(--mute); }
+.mza-start-v { color: var(--txt); font-weight: 600; }
+.mza-start-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.mza-start-btn.is-on { color: var(--gold); border-color: rgba(var(--gold-rgb), .55); }
+.mza-pubnote { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; padding: 9px 12px; font-size: 13px; line-height: 1.4; color: var(--txt); background: rgba(var(--gold-rgb), .08); border-left: 2px solid var(--gold); }
+.mza-pubnote p { margin: 0; flex: 1 1 240px; }
+.mza-linknote { max-width: 590px; margin: 0 0 12px; padding: 9px 12px; font-size: 13.5px; line-height: 1.45; background: rgba(var(--gold-rgb), .08); border-left: 2px solid var(--gold); }
+.mza-linknote p { margin: 0; }
+.mza-linknote p + p { margin-top: 4px; }
+.mza-linknote [data-k="err"] { color: var(--mute); }
+
+/* sélecteur : liste verticale défilante, cibles de 44 px */
+.mza-pick { display: flex; flex-direction: column; gap: 8px; padding: 10px; background: rgba(var(--ink-rgb), .82); border: 1px solid var(--line-2); border-radius: 6px; }
+.mza-pick-head { display: flex; align-items: center; gap: 10px; }
+.mza-pick-title { min-width: 0; font: 600 11px/1.3 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--mute); }
+.mza-pick-in { width: 100%; min-height: 44px; }
+.mza-pick-in[hidden] { display: none; }
+.mza-pick-list { display: flex; flex-direction: column; max-height: 232px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--line); border-radius: 4px; }
+.mza-pick-row { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 12px; cursor: pointer; text-align: left; color: var(--txt); background: none; border: 0; border-bottom: 1px solid var(--line); }
+.mza-pick-row:last-child { border-bottom: 0; }
+.mza-pick-row:hover, .mza-pick-row:focus-visible { background: rgba(var(--gold-rgb), .12); outline: none; }
+.mza-pick-row b { min-width: 0; font-weight: 600; font-size: 14px; }
+.mza-pick-row span { flex: none; font: 600 10px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: var(--gold); }
+.mza-pick-empty { margin: 0; padding: 12px; font-size: 13px; color: var(--mute); }
+.mza-pick-keep { display: flex; align-items: center; gap: 9px; min-height: 44px; font-size: 13.5px; color: var(--txt); cursor: pointer; }
+.mza-pick-keep input { width: 20px; height: 20px; accent-color: var(--gold); }
+.mza-veil .mza-veil-t { font: 400 clamp(26px, 4.6vw, 54px)/1.15 var(--serif); max-width: 86vw; }
+.mza-veil.is-out { opacity: 0; transition: opacity .35s; pointer-events: none; }
+
+.mz-compact .mza-start { margin: 6px 0 8px; gap: 6px; }
+.mz-compact .mza-start-btn { min-height: 44px; }
+.mz-compact .mza-pick-list { max-height: 180px; }
+@media (max-height: 520px) {
+  .mz-compact .mza-start.is-picking { position: fixed; inset: 6px 8px; z-index: 60; max-width: none; margin: 0; padding: 8px; overflow-y: auto; background: var(--ink); border: 1px solid var(--line-2); border-radius: 6px; }
+  .mz-compact .mza-start.is-picking .mza-pick-list { max-height: none; flex: 1 1 auto; min-height: 96px; }
+  .mz-compact .mza-start.is-picking .mza-pick { flex: 1 1 auto; min-height: 0; border: 0; padding: 0; background: none; }
+}
+
+/* ---------- Grande carte : fiche d'un point, tiroir « Tracés » ---------- */
+.mz-map-info .mz-row.mza-info-row { flex-wrap: wrap; justify-content: flex-end; }
+.mza-tracks-btn { pointer-events: auto; flex: none; }
+.mza-tracks { position: absolute; left: 22px; top: 84px; bottom: 22px; z-index: 6; width: min(360px, calc(100vw - 44px)); display: flex; flex-direction: column; pointer-events: auto; color: var(--txt); background: rgba(var(--ink-rgb), .96); border: 1px solid rgba(var(--gold-rgb), .4); border-radius: 6px; box-shadow: 0 14px 40px rgba(0, 0, 0, .6); animation: mz-fade .18s ease both; }
+.mz-map.mza-tracks-on .mz-map-legend { display: none; }
+.mza-tracks-head { position: relative; display: flex; flex-direction: column; gap: 3px; padding: 14px 54px 10px 16px; border-bottom: 1px solid var(--line); }
+.mza-tracks-head strong { font: 400 22px/1.15 var(--serif); overflow-wrap: anywhere; }
+.mza-tracks-x { position: absolute; right: 8px; top: 8px; }
+.mza-tracks-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 16px; }
+.mza-tracks-act { display: flex; gap: 8px; flex-wrap: wrap; }
+.mza-tracks-act .mz-btn { min-height: 40px; }
+.mza-tracks-h { margin-top: 6px; font: 600 10.5px/1 var(--cond); letter-spacing: .2em; text-transform: uppercase; color: var(--gold); }
+.mza-note, .mza-empty { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--mute); }
+.mza-err { margin: 0; padding: 7px 10px; font-size: 13px; line-height: 1.4; background: rgba(239, 90, 90, .1); border-left: 2px solid var(--rouge); }
+.mza-track-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 4px; }
+.mza-track-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; min-height: 48px; padding: 7px 12px; cursor: pointer; text-align: left; color: var(--txt); background: none; border: 0; border-bottom: 1px solid var(--line); }
+.mza-track-row:last-child { border-bottom: 0; }
+.mza-track-row:hover, .mza-track-row:focus-visible { background: rgba(var(--gold-rgb), .12); outline: none; }
+.mza-track-row b { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.mza-track-sub { grid-column: 1 / -1; font-size: 12px; color: var(--mute); }
+.mza-daily { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 11px 12px; background: rgba(var(--gold-rgb), .08); border: 1px solid rgba(var(--gold-rgb), .35); border-radius: 4px; }
+.mza-daily b { font: 400 18px/1.2 var(--serif); }
+.mza-podiums { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.mza-podium ol { list-style: none; margin: 7px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.mza-podium li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 6px; align-items: baseline; font-size: 12.5px; }
+.mza-podium li i { font-style: normal; color: var(--dim); }
+.mza-podium li span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mza-podium li b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.mza-podium li.is-me span, .mza-podium li.is-me b { color: var(--gold); }
+.mza-save-in { width: 100%; min-height: 44px; }
+.mza-back { align-self: flex-start; }
+
+.mz-compact .mza-tracks { left: 8px; top: 52px; bottom: 8px; width: min(340px, calc(100vw - 16px)); }
+.mz-compact .mza-tracks-head { padding: 8px 50px 7px 12px; }
+.mz-compact .mza-tracks-head strong { font-size: 18px; }
+.mz-compact .mza-tracks-body { padding: 9px 12px 12px; gap: 8px; }
+.mz-compact .mza-tracks-act .mz-btn { min-height: 44px; }
+@media (max-width: 560px) {
+  .mz-compact .mza-tracks { right: 8px; width: auto; }
+  .mz-compact .mz-map.mza-tracks-on .mz-map-info { display: none; }
+}
+
+/* ligne de départ : une seule ligne quand la largeur le permet (l'accueil en 1280x720 est déjà plein) */
+.mz .mza-start-btn { height: 30px; padding: 0 10px; font-size: 10.5px; letter-spacing: .1em; }
+.mz.mz-compact .mza-start-btn { height: 44px; }
+.mza-start-line { flex-wrap: nowrap; }
+.mza-start-txt { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mza-start-btns { flex: none; flex-wrap: nowrap; }
+@media (max-width: 560px) { .mza-start-line { flex-wrap: wrap; } .mza-start-txt { white-space: normal; } }
+
+/* pendant le choix d'une rue, le sélecteur prend la place de la grille des villes et du formulaire (l'accueil ne défile pas) */
+.mz-hero:has(.mza-start.is-picking) > .mz-cities, .mz-hero:has(.mza-start.is-picking) > .mz-login, .mz-hero:has(.mza-start.is-picking) > .mza-linknote, .mza-start.is-picking > .mza-pubnote { display: none; }
+.mza-start { min-width: 0; }
+.mz-compact .mza-pubnote .mz-btn, .mz-compact .mza-start-btn { white-space: normal; line-height: 1.2; }

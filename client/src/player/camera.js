@@ -65,12 +65,14 @@ export function createCameraRig(ctx, player, input) {
     /** Démarre un fondu depuis la position actuelle (changement de mode). */
     transition() { blend = 0; fromPos.copy(camera.position); fromLook.copy(look); },
     update,
+    /** Distance libre cible -> caméra (partagée avec la caméra du mode photo, photocam.js). */
+    freeDistance: (tx, ty, tz, dx, dy, dz, dist) => freeDistance(tx, ty, tz, dx, dy, dz, dist),
   };
   const V3 = ctx.THREE.Vector3;
   const look = new V3(), fromPos = new V3(), fromLook = new V3(), want = new V3(), target = new V3();
   let focusS = 0, fx0 = 0, fz0 = 0, downS = 0, orbitYaw = 0, orbitPitch = 0, chaseYaw = 0, limit = 99, blend = 1, hasPos = false;
   let distV = 7, spSmooth = 0, accSmooth = 0, lastSpeed = 0, reverseT = 0, shakeT = 0, backSmooth = 0;
-  let kickAmt = 0, swayS = 0, motion = null;
+  let kickAmt = 0, swayS = 0, motion = null, glideS = 0;
   const O = { on: false, x: 0, y: 0, z: 0, t: 0, dur: 3, a0: 0, r: 7, sweep: 0, act0: 0, lim: 99 };
 
   /** Intensité des effets de caméra : 1 = complets, 0,5 = discrets, 0 = coupés (réglage ou prefers-reduced-motion). */
@@ -144,9 +146,14 @@ export function createCameraRig(ctx, player, input) {
       rig.yaw = wrap(rig.yaw - st.lookDX * sens);
       rig.pitch = clamp(rig.pitch + st.lookDY * sens, -0.5, 1.25);
       rig.footDist = clamp(rig.footDist + st.zoom * 0.5, 2.2, 9);
+      // plané (contrat v7) : recul 7 m, cible + 2 m, regard plongeant (0,35), la caméra suit le cap sans commande de regard ;
+      // la souris ou le manche droit orientent toujours. glideS fond l'entrée et la sortie.
+      const gl = !!player.gliding;
+      glideS = damp(glideS, gl ? 1 : 0, 4, dt); if (!gl && glideS < 0.002) glideS = 0;
+      if (gl && input.idleLook > 1.2) { rig.yaw = dampAngle(rig.yaw, player.yaw, 2.4, dt); rig.pitch = damp(rig.pitch, 0.35, 1.5, dt); }
       // sans action sur la souris, la caméra revient doucement derrière le personnage en mouvement
       const moving = Math.hypot(st.moveX, st.moveY) > 0.1;
-      if (moving && st.moveY > -0.3 && (!input.locked || input.idleLook > 1.6)) {
+      if (!gl && moving && st.moveY > -0.3 && (!input.locked || input.idleLook > 1.6)) {
         const k = input.locked ? 0.9 : 1.7;
         rig.yaw = dampAngle(rig.yaw, player.yaw, k * Math.min(1, player.speed / 2), dt);
       }
@@ -157,6 +164,7 @@ export function createCameraRig(ctx, player, input) {
       if (rig.focus) { fx0 = rig.focus.x; fz0 = rig.focus.z; }
       if (focusS > 0.01) { target.x += (fx0 - target.x) * 0.45 * focusS; target.z += (fz0 - target.z) * 0.45 * focusS; target.y -= 0.2 * focusS; }
       dist = rig.footDist * (1 - 0.18 * focusS);
+      if (glideS > 0) { dist += (7 - dist) * glideS; target.y += 2 * glideS; }
       const cp = Math.cos(rig.pitch), sp = Math.sin(rig.pitch);
       const dx = Math.sin(rig.yaw) * cp, dy = sp, dz = Math.cos(rig.yaw) * cp;
       const free = freeDistance(target.x, target.y, target.z, dx, dy, dz, dist);
@@ -167,7 +175,7 @@ export function createCameraRig(ctx, player, input) {
       const sh = 0.28 * clamp(d / 3, 0, 1);
       want.set(target.x + dx * d + Math.cos(rig.yaw) * sh, target.y + dy * d, target.z + dz * d - Math.sin(rig.yaw) * sh);
       look.set(target.x + Math.cos(rig.yaw) * sh, target.y + 0.05, target.z - Math.sin(rig.yaw) * sh);
-      fovTarget = BASE_FOV + (player.speed > 4.5 ? 4 : 0);
+      fovTarget = BASE_FOV + (gl ? 8 * fxScale() : player.speed > 4.5 ? 4 : 0); // effets coupés : aucun changement de champ en vol
       chaseYaw = rig.yaw; orbitYaw = 0; orbitPitch = 0; spSmooth = 0; lastSpeed = 0; accSmooth = 0; swayS = 0;
     } else {
       // ---------------- en voiture : poursuite

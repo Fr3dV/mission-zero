@@ -309,20 +309,20 @@ export function createDamage(ctx, { props, veg, uniforms, terraces }) {
       const top = d.y + 9 * d.scale;
       if (E >= Eb) {
         // l'arbre est arraché : le tronc se brise au ras du sol et l'arbre bascule dans le sens du choc ; il reste une souche
-        const m0 = instM0(d, grp.near, d.j); setInst(grp.near, d.j, ZERO);
+        const m0 = instM0(d, grp.src, d.j); setInst(grp.src, d.j, ZERO);
         const im = new THREE.InstancedMesh(veg.geoFar[d.variant], veg.mat, 1);
         m0.decompose(V, Q1, S1); const sc = S1.x; S1.set(1, 1, 1);
-        im.setMatrixAt(0, M.makeScale(sc, sc, sc)); grp.near.getColorAt(d.j, pCol); im.setColorAt(0, pCol); im.frustumCulled = false;
+        im.setMatrixAt(0, M.makeScale(sc, sc, sc)); grp.src.getColorAt(d.j, pCol); im.setColorAt(0, pCol); im.frustumCulled = false;
         const obj = spawn(im, d, dir, { L: 11 * d.scale, thMax: 1.22, w: Math.min(1.9, 0.35 + speed * 0.07), vx: dir.dirX * speed * 0.12, vz: dir.dirZ * speed * 0.12,
           onGround(o) { const tx = o.x + o.dx * 8 * d.scale, tz = o.z + o.dz * 8 * d.scale; emit(0, tx, heightAt(tx, tz) + 2, tz, 40, 5 * d.scale, o.dx * 4, 0, o.dz * 4); emit(2, tx, heightAt(tx, tz) + 0.5, tz, 6, 2, 0, 0, 0); } });
         obj.y += 0.3; // le fût repose sur la souche
         emit(2, d.x, d.y + 0.6, d.z, 14, 0.4, dir.dirX * speed, 0, dir.dirZ * speed);
         emit(0, d.x, top, d.z, 26, 5 * d.scale, 0, 0, 0);
         const st = addStump(d);
-        register(d, s, tag, obj, () => { setInst(grp.near, d.j, m0); removeStump(st); }, 3, e, E);
+        register(d, s, tag, obj, () => { setInst(grp.src, d.j, m0); removeStump(st); }, 3, e, E);
         res = { broke: true, absorb: 0.08 + 0.07 * Math.min(1, Math.max(0, (d.scale - 0.65) / 0.55)) };
       } else {
-        if (speed > 1.2) { wobble(d, grp.near, d.j, dir, 0.012 * (0.4 + E / Eb), 0); emit(0, d.x, top, d.z, 8, 6 * d.scale, 0, 0, 0); hitEvent(tag, e, E, d); }
+        if (speed > 1.2) { wobble(d, grp.src, d.j, dir, 0.012 * (0.4 + E / Eb), 0); emit(0, d.x, top, d.z, 8, 6 * d.scale, 0, 0, 0); hitEvent(tag, e, E, d); }
         res = FIXED;
       }
     } else if (d.type === 'terrasse') {

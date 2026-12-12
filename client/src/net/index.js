@@ -25,6 +25,8 @@ import { CITY_ID, CITIES, DEFAULT_CITY } from '@shared/cities.js';
 import { createConnection } from './connection.js';
 import { createOffline } from './offline.js';
 import { createRemotes } from './remotes.js';
+// contrat v7 : lu par espace de noms (seul decodeTrace sert ici ; la souche du lot traces rend [])
+import * as TRK from '@shared/tracks.js';
 
 const ACCOUNTS_KEY = 'mz.accounts.v1'; // { "<hôte>|<pseudo>": jeton } — un compte invité par pseudo et par serveur
 const FIRST_CONNECT_ATTEMPTS = 3; // échecs avant de basculer hors-ligne à la première connexion (un refus 'rate' n'en est pas un)
@@ -58,7 +60,13 @@ const feedKey = (e) => `${e.t}|${e.k}|${e.id}`;
 const cleanFeed = (list) => (Array.isArray(list) ? list.filter((e) => isObj(e) && typeof e.k === 'string') : []);
 const freshRecords = () => ({ room: {}, mine: {}, top: {} });
 /** Valeurs initiales du store dont ce module est l'écrivain (core/store.js ne les connaît pas). */
-const freshStore = () => ({ feat: [], records: freshRecords(), journal: null, feed: [], job: null, dare: null, styleDay: null, cavale: null });
+const freshStore = () => ({ feat: [], records: freshRecords(), journal: null, feed: [], job: null, dare: null, styleDay: null, cavale: null,
+  // contrat v7 : horloge commune, invitation en cours, tracés (brouillon, fiche, liste, course)
+  clock: { off: 0 }, invite: null, trackDraft: null, track: null, tracks: null, run: null });
+const TRACK_NO_LINK = 'offline';
+const CLOCK_SMOOTH = 0.2, CLOCK_STEP_MS = 250;
+/** store.me porte toujours seen.belv (un serveur plus ancien ne l'envoie pas). */
+const withSeen = (me) => { if (isObj(me) && !(isObj(me.seen) && Array.isArray(me.seen.belv))) me.seen = { belv: [] }; return me; };
 
 export function createNet(ctx) {
   const { bus, store, params } = ctx;
@@ -82,6 +90,10 @@ export function createNet(ctx) {
   let chased = false; // un avis de recherche est ouvert côté serveur : 'wanted' parti, ni contrôle ni fuite depuis
   let sendAcc = 0, lastSent = '', lastSentAt = 0, lastPingAt = 0, lastWarnAt = 0;
   const emoteBucket = createBucket(4, 1); // même débit que le seau du serveur : inutile d'envoyer ce qu'il ignorerait
+  // contrat v7 — invitation du lien (?near=) : portée par le hello UNE fois par chargement de page (ces deux drapeaux
+  // survivent à stop()) ; horloge du serveur : décalage estimé (ms) et dernière valeur annoncée par net:clock
+  let nearDone = false, helloNear = false;
+  let clockOff = 0, clockTold = 0;
 
   const net = {
     connected: false, offline: false, players, status: 'idle', ping: 0, id: null, city: CITY_ID,
@@ -97,6 +109,8 @@ export function createNet(ctx) {
     mutedList: () => Object.entries(muted).map(([id, name]) => ({ id, name })),
     /** Refus du serveur à la connexion ('server_full', 'room_full'), null sinon : l'UI peut l'afficher dans l'écran de connexion. */
     refusal: null,
+    /** Horloge du SERVEUR (ms) estimée ; hors-ligne : l'horloge locale. Sert au ciel commun (shared/worldclock.js). */
+    serverNow: () => Date.now() + clockOff,
   };
 
   function setMuted(id, on) {
@@ -222,7 +236,10 @@ export function createNet(ctx) {
       const reconnect = welcomed; // net:welcome n'est émis qu'une fois par login : net:return porte ce drapeau
       // Répartiteur : la salle publique demandée était pleine, le serveur a ouvert (ou rempli) une instance suivante.
       // Elle est retenue pour les reconnexions (le serveur y replace le joueur tant qu'il y a de la place).
-      if (!net.offline && login && typeof m.room === 'string' && m.room !== login.room && instanceOf(m.room) && instanceOf(login.room)) {
+      // Invitation (contrat v7) : la salle de l'ami est adoptée sans condition ni toast, salle privée comprise — sinon la
+      // première reconnexion renverrait l'invité dans son ancienne salle.
+      if (!net.offline && login && typeof m.room === 'string' && (isObj(m.near) || m.nearFail === 'no_pos')) login.room = m.room;
+      else if (!net.offline && login && typeof m.room === 'string' && m.room !== login.room && instanceOf(m.room) && instanceOf(login.room)) {
         if (!reconnect && instanceOf(m.room) > 1) toast(`Salle « ${login.room} » pleine : vous jouez dans « ${m.room} ».`, 'info');
         login.room = m.room;
       }
@@ -244,7 +261,8 @@ export function createNet(ctx) {
       const journal = isObj(m.journal) ? m.journal : null;
       const missed = cleanFeed(m.feed);
       store.set({
-        online: !net.offline, room: m.room, me: m.me, propertyOwners: m.owners || {}, players,
+        online: !net.offline, room: m.room, me: withSeen(m.me), propertyOwners: m.owners || {}, players,
+        invite: null, // une invitation ne survit pas à une coupure (le serveur l'a oubliée au départ)
         feat: Array.isArray(m.feat) ? m.feat.filter((f) => typeof f === 'string') : [],
         records, journal, feed: reconnect ? mergeFeed(store.feed, missed) : missed.slice(-FEED_KEPT),
         styleDay: isObj(m.styleDay) ? m.styleDay : null, cavale: isObj(m.cavale) ? m.cavale : null,
@@ -253,8 +271,29 @@ export function createNet(ctx) {
       conn?.established();
       lastSent = '';
       setStatus(net.offline ? 'offline' : 'online');
+      // horloge commune : décalage = horloge du serveur − horloge locale (hors-ligne : 0), affiné ensuite par les pongs
+      clockOff = !net.offline && Number.isFinite(m.ts) ? m.ts - Date.now() : 0;
+      clockTold = clockOff;
+      store.set({ clock: { off: clockOff } });
+      const first = !welcomed;
       if (!welcomed) { welcomed = true; bus.emit('net:welcome', { offline: net.offline }); }
       else toast('Connexion rétablie.', 'success');
+      // capacités et horloge : redites à CHAQUE accueil (net:welcome n'est émis qu'une fois par chargement)
+      bus.emit('net:feat', { feat: store.feat });
+      bus.emit('net:clock', { off: clockOff });
+      if (helloNear || (net.offline && !nearDone && ctx.link?.near)) {
+        // lien d'invitation : réponse du hello, une fois ; hors-ligne, l'échec est dit une fois (toast par le gameplay)
+        const near = isObj(m.near) ? m.near : null;
+        helloNear = false; nearDone = true;
+        if (first) bus.emit('net:near', net.offline ? { ok: false, fail: 'offline', src: 'hello' } : near ? { ok: true, ...near, src: 'hello' } : { ok: false, fail: m.nearFail || 'gone', src: 'hello' });
+      }
+      if (!first) {
+        // course et brouillon de tracé ne survivent pas à une coupure : clos pour le reste du jeu
+        const run = store.run, draft = store.trackDraft;
+        if (run || draft) store.set({ run: null, trackDraft: null });
+        if (run) bus.emit('track:end', { code: run.code, ok: false, sec: 0, cls: null, valid: false, pb: false, rank: 0, prev: null, top: null, plays: 0, reason: 'gone' });
+        if (draft) bus.emit('track:draft', { ok: false, n: 0, len: 0, sec: 0, cps: [], code: 'dropped' });
+      }
 
       if (journal) bus.emit('journal:update', { j: journal });
       bus.emit('records:change', { id: null }); // toute la table vient d'être remplacée
@@ -295,7 +334,7 @@ export function createNet(ctx) {
       if (m.fresh || away || missed.length) bus.emit('net:return', { away, feed: missed, fresh: !!m.fresh, reconnect });
     },
     [S.PROFILE](m) {
-      store.set({ me: m.me });
+      store.set({ me: withSeen(m.me) });
       if (m.delta) bus.emit('money:change', { delta: m.delta, reason: m.reason || '', balance: m.me.money });
     },
     [S.ERROR](m) {
@@ -308,6 +347,8 @@ export function createNet(ctx) {
       if (!full && (!rate || !rateTold)) toast(m.text || 'Opération refusée.', 'error');
       if (rate) rateTold = true;
       bus.emit('net:error', { op: m.op || null, code: m.code || null, text: m.text || '' });
+      // track.js attend toujours une réponse à sa demande de fiche : tout refus de track_get la lui donne
+      if (m.op === C.TRACK_GET) bus.emit('track:info', { ok: false, code: m.code || null });
     },
     [S.SNAPSHOT](m) { remotes.onSnapshot(m, net.id); },
     [S.JOIN](m) {
@@ -349,12 +390,21 @@ export function createNet(ctx) {
         id: m.id, ok, reward: m.reward || 0, reason: m.reason || '', code: m.code || null,
         sec: Number.isFinite(m.sec) ? m.sec : null, cls: m.cls || null, best: Number.isFinite(m.best) ? m.best : null, pb: !!m.pb, rank: m.rank || 0,
         prev: isHolder(m.prev) ? m.prev : null, roomBest: isHolder(m.roomBest) ? m.roomBest : null,
-        first: m.first || 0, star: m.star || 0, done: Number.isFinite(m.done) ? m.done : null,
+        first: m.first || 0, star: m.star || 0, done: Number.isFinite(m.done) ? m.done : null, air: !!m.air,
       });
     },
     [S.OWNERS](m) { store.set({ propertyOwners: m.owners || {} }); },
     [S.LEADERBOARD](m) { applyLeaderboard(m.list); },
-    [S.PONG](m) { if (typeof m.c === 'number') net.ping = Math.max(0, Math.round(performance.now() - m.c)); },
+    [S.PONG](m) {
+      if (typeof m.c !== 'number') return;
+      const rtt = Math.max(0, performance.now() - m.c);
+      net.ping = Math.round(rtt);
+      if (!Number.isFinite(m.ts)) return;
+      // horloge du serveur à la réception = ts + demi aller-retour ; lissée, annoncée quand elle bouge de plus de 250 ms
+      clockOff += (m.ts + rtt / 2 - Date.now() - clockOff) * CLOCK_SMOOTH;
+      store.clock.off = clockOff;
+      if (Math.abs(clockOff - clockTold) > CLOCK_STEP_MS) { clockTold = clockOff; store.set({ clock: { off: clockOff } }); bus.emit('net:clock', { off: clockOff }); }
+    },
 
     // ---- contrat v6
     [S.LOOK](m) {
@@ -410,7 +460,7 @@ export function createNet(ctx) {
       // course acceptée : startAt (horloge performance.now() locale) sert au compteur et à la jauge de pourboire
       const job = {
         id: m.id, kind: m.kind || 'taxi', mood: m.mood || 'normal', to: isObj(m.to) ? m.to : null, fare: num(m.fare), parSec: num(m.parSec),
-        chain: m.chain || 1, taxi: !!m.taxi, startAt: performance.now(),
+        chain: m.chain || 1, taxi: !!m.taxi, startAt: performance.now(), bonus: m.bonus || null,
       };
       store.set({ job });
       bus.emit('job:start', job);
@@ -420,7 +470,7 @@ export function createNet(ctx) {
       // 'too_far' conserve la course ; un refus de prise en charge (id nul) ne touche pas à la course en cours
       if (cur && (ok || (id != null && id === cur.id && m.code !== 'too_far'))) store.set({ job: null });
       const fare = num(m.fare), tip = num(m.tip);
-      bus.emit('job:result', { ok, id, fare, tip, chain: m.chain || 0, capped: !!m.capped, code: m.code || null, reason: m.reason || '', total: Number.isFinite(m.total) ? m.total : ok ? fare + tip : 0 });
+      bus.emit('job:result', { ok, id, fare, tip, chain: m.chain || 0, capped: !!m.capped, code: m.code || null, reason: m.reason || '', total: Number.isFinite(m.total) ? m.total : ok ? fare + tip : 0, air: !!m.air });
     },
     [S.DARE](m) {
       const dare = dareState(m);
@@ -440,6 +490,67 @@ export function createNet(ctx) {
       bus.emit('net:emote', { id: p.id, name: p.name, k, h: k === 0 ? m.h || p.look?.h || DEFAULT_HORN : null, x: p.x, z: p.z });
     },
   };
+  // ---- contrat v7 : belvédères, invitations, tracés (relais purs, aucune règle)
+  Object.assign(onServer, {
+    [S.SEEN](m) {
+      if (m.k != null && m.k !== 'belv') return;
+      bus.emit('belv:seen', { id: m.id, ok: !!m.ok, reward: num(m.reward), n: num(m.n), total: num(m.total), code: m.code || null });
+    },
+    [S.INVITE](m) {
+      if (typeof m.code !== 'string') return;
+      const ttl = num(m.ttl);
+      store.set({ invite: { code: m.code, until: performance.now() + ttl * 1000 } });
+      const out = { code: m.code, ttl };
+      if (m.to != null) out.to = m.to;
+      bus.emit('net:invite', out);
+    },
+    [S.INVITED](m) { if (isObj(m.from) && typeof m.code === 'string') bus.emit('net:invited', { from: { id: m.from.id, name: m.from.name }, code: m.code }); },
+    [S.NEAR](m) {
+      bus.emit('net:near', m.ok ? { ok: true, id: m.id, name: m.name, x: num(m.x), z: num(m.z), y: num(m.y), src: 'ask' } : { ok: false, fail: m.code || 'gone', src: 'ask' });
+    },
+    [S.TRACK_DRAFT](m) {
+      const n = whole(m.n, 64), cps = Array.isArray(m.cps) ? m.cps : [];
+      const draft = { n, len: num(m.len), sec: num(m.sec), cps };
+      store.set({ trackDraft: n > 0 ? draft : null });
+      bus.emit('track:draft', { ok: !!m.ok, ...draft, code: m.code || null });
+    },
+    [S.TRACK](m) {
+      if (!isObj(m.track)) return;
+      // la trace est DÉCODÉE ici : le gameplay n'importe pas shared/tracks.js
+      const g = isObj(m.ghost) ? m.ghost : null;
+      let pts = [];
+      if (g) { try { pts = TRK.decodeTrace?.(g.d) || []; } catch { pts = []; } }
+      const ghost = g ? { cls: g.cls, id: g.id, name: g.name, sec: g.sec, car: g.car, color: g.color ?? null, dt: g.dt, pts } : null;
+      const patch = { track: m.track }; // la vue seule : ni fantôme ni temps personnels
+      if (m.saved) patch.trackDraft = null; // brouillon enregistré : clos (sinon la reconnexion suivante l'annoncerait perdu)
+      store.set(patch);
+      bus.emit('track:info', { ok: true, track: m.track, ghost, mine: isObj(m.mine) ? m.mine : null, saved: !!m.saved });
+    },
+    [S.TRACK_RUN](m) {
+      const run = { code: m.code, n: num(m.n), cp: 0, startAt: performance.now() + num(m.startsIn) };
+      store.set({ run });
+      bus.emit('track:run', { code: run.code, n: run.n, startAt: run.startAt });
+    },
+    [S.TRACK_CP](m) {
+      const run = store.run, i = num(m.i);
+      if (run) run.cp = i;
+      bus.emit('track:cp', { i, n: run ? run.n : 0, sec: num(m.sec) });
+    },
+    [S.TRACK_END](m) {
+      store.set({ run: null });
+      const out = { code: m.code, ok: !!m.ok, sec: num(m.sec), cls: m.cls || null, valid: !!m.valid, pb: !!m.pb, rank: m.rank || 0, prev: isHolder(m.prev) ? m.prev : null,
+        top: isObj(m.top) ? m.top : null, plays: num(m.plays) };
+      for (const k of ['reward', 'place', 'total']) if (Number.isFinite(m[k])) out[k] = m[k];
+      if (m.reason) out.reason = m.reason;
+      bus.emit('track:end', out);
+    },
+    [S.TRACKS](m) {
+      const list = { mine: Array.isArray(m.mine) ? m.mine : [], hot: Array.isArray(m.hot) ? m.hot : [] };
+      if (isObj(m.daily)) list.daily = m.daily;
+      store.set({ tracks: list });
+      bus.emit('track:list', list);
+    },
+  });
   function handle(m) { onServer[m.t]?.(m); }
 
   // ------------------------------------------------------------------ connexion
@@ -456,7 +567,12 @@ export function createNet(ctx) {
     setStatus('connecting');
     conn = createConnection({
       url: wsUrl(),
-      onOpen() { conn.send(C.HELLO, { v: PROTOCOL_VERSION, name: login.name, room: login.room, city: CITY_ID, token: readAccounts()[accountKey()] || memToken || undefined }); },
+      onOpen() {
+        // lien d'invitation : le PREMIER hello le porte toujours (un serveur sans `near` l'ignore), jamais les reconnexions
+        const near = !nearDone && typeof ctx.link?.near === 'string' ? ctx.link.near : undefined;
+        helloNear = !!near;
+        conn.send(C.HELLO, { v: PROTOCOL_VERSION, name: login.name, room: login.room, city: CITY_ID, token: readAccounts()[accountKey()] || memToken || undefined, near });
+      },
       onMessage: handle,
       onDown({ fatal, code, attempts }) {
         const hadSession = session;
@@ -546,6 +662,25 @@ export function createNet(ctx) {
   const whisper = (cap, type, payload) => has(cap) && transmit(type, payload);
   /** Chiche : hors-ligne, la demande part quand même au mini-serveur local, qui répond par une erreur explicite. */
   const askDare = (type, payload) => (offline ? request(type, payload) : ask('dare', type, payload));
+  /** Invitations et tracés : hors-ligne, la demande part quand même au mini-serveur local (erreur 'offline' explicite). */
+  const askLinked = (cap, type, payload) => (offline ? request(type, payload) : ask(cap, type, payload));
+  /**
+   * Relais d'une intention de tracé. Capacité absente : rien n'est envoyé, net:error { code: 'unavailable' } et UN toast
+   * (celui de net) ; rien de joignable : net:error { code: 'offline' }. Une demande de fiche (track_get) reçoit toujours
+   * sa réponse track:info, refus compris.
+   */
+  function trackAsk(op, payload, cap = 'track') {
+    if (offline) { request(op, payload); return; } // offline.js répond S.ERROR 'offline' : toast, net:error et track:info par le relais d'erreur
+    let code = null, text = '';
+    if (session && !has(cap)) { code = 'unavailable'; text = UNAVAILABLE; }
+    else if (!transmit(op, payload)) { code = TRACK_NO_LINK; text = NO_LINK; }
+    if (!code) return;
+    if (login) warn(text);
+    bus.emit('net:error', { op, code, text });
+    if (op === C.TRACK_GET) bus.emit('track:info', { ok: false, code });
+  }
+  /** Code de tracé tel que le serveur l'attend : majuscules, ou le mot réservé 'jour' (Parcours du jour, capacité 'daily'). */
+  const trackCode = (p) => { const c = String(p?.code ?? '').trim(); return c.toLowerCase() === 'jour' ? 'jour' : c.toUpperCase().slice(0, 16); };
   const jobRefused = (code, reason) => bus.emit('job:result', { ok: false, id: null, fare: 0, tip: 0, chain: 0, capped: false, code, reason, total: 0 });
 
   // ------------------------------------------------------------------ intentions du jeu
@@ -636,6 +771,20 @@ export function createNet(ctx) {
     const by = p?.by?.driver;
     if (typeof by === 'string' && players.has(by)) whisper('fun1', C.BUMP, { by });
   });
+
+  // ---- contrat v7 : chaque message nouveau derrière sa capacité
+  bus.on('intent:seen', (p) => { if (p && (p.k == null || p.k === 'belv') && has('roof')) transmit(C.SEEN, { k: 'belv', id: p.id }); });
+  bus.on('intent:invite', (p) => askLinked('near', C.INVITE, typeof p?.to === 'string' ? { to: p.to } : {}));
+  bus.on('intent:near', (p) => askLinked('near', C.NEAR, { code: String(p?.code ?? '').toUpperCase().slice(0, 16) }));
+  bus.on('intent:trackNew', () => trackAsk(C.TRACK_NEW, {}));
+  bus.on('intent:trackCp', () => trackAsk(C.TRACK_CP, {}));
+  bus.on('intent:trackDrop', () => trackAsk(C.TRACK_DROP, {}));
+  bus.on('intent:trackSave', (p) => trackAsk(C.TRACK_SAVE, { name: String(p?.name ?? '').slice(0, 80) }));
+  bus.on('intent:trackList', () => trackAsk(C.TRACK_LIST, {}));
+  bus.on('intent:trackDel', (p) => trackAsk(C.TRACK_DEL, { code: trackCode(p) }));
+  // la fiche est demandée par le gameplay (guidage) ET par la carte (affichage seul) : même relais
+  bus.on('intent:trackGet', (p) => { const code = trackCode(p); trackAsk(C.TRACK_GET, { code }, code === 'jour' ? 'daily' : 'track'); });
+  bus.on('intent:trackRun', (p) => { const code = trackCode(p); trackAsk(C.TRACK_RUN, { code }, code === 'jour' ? 'daily' : 'track'); });
 
   // ------------------------------------------------------------------ boucle
 

@@ -6,6 +6,10 @@ import { createCharacter, SIT_ROOT_Y, KNOCK_SPEED } from './character.js';
 import { createInput } from './input.js';
 import { createCameraRig, CAMERA_VIEWS } from './camera.js';
 import { createBubble, createSpriteRoot } from './bubbles.js';
+import { createWing } from './wing.js';
+import { createPhotoCam } from './photocam.js';
+import { createSafety } from './safety.js';
+import { clampToWorld, worldBox } from '../vehicles/physics.js';
 
 export { createCharacter };
 
@@ -66,6 +70,14 @@ export function createPlayer(ctx) {
     /** true = le conducteur local est visible, assis dans la voiture */
     showDriver: true,
     camera: null,
+    /** contrat v7 — true pendant le plané de l'Aile (wing.js) */
+    gliding: false,
+    /** contrat v7 — hauteur (m) au-dessus de la surface sous les pieds, tenue à jour à pied (0 au sol) */
+    alt: 0,
+    /** contrat v7 — { can() -> bool, open() -> bool, close() } */
+    wing: null,
+    /** contrat v7 — mode photo : { on, enter() -> bool, exit(), set({ dist, fov, yaw, pitch }), get() } (photocam.js) */
+    photo: null,
     teleport, enterVehicle, exitVehicle, getNetState, update, setAppearance,
   };
   const cam = createCameraRig(ctx, p, input);
@@ -73,6 +85,22 @@ export function createPlayer(ctx) {
   cam.snap(p.yaw);
 
   let vx = 0, vz = 0, vy = 0, fallTop = 0;
+  const edgeV = { x: 0, z: 0 };
+  // --- branches séparées (contrat v7) : plané, caméra du mode photo, filets de sécurité. Elles ne voient du contrôleur
+  //     à pied que cet accès (vitesse, pose, sol), jamais ses variables.
+  const safety = createSafety(ctx, p);
+  const wing = createWing(ctx, p, input, {
+    getV: () => ({ vx, vz, vy }),
+    setV(x, z, y) { vx = x; vz = z; vy = y; },
+    land(fromY) { const drop = fromY - p.pos.y; p.grounded = true; vy = 0; fallTop = p.pos.y; safety.landed(drop); },
+    airborne(top) { p.grounded = false; fallTop = top; },
+    groundAt: (x, z, y) => groundAt(x, z, y), stepUp: STEP_UP,
+  });
+  p.wing = { can: wing.can, open: wing.open, close: wing.close };
+  const photo = createPhotoCam(ctx, p, input, cam);
+  p.photo = photo.api;
+  /** Actions sur front muettes en mode photo ('photo' exceptée). */
+  const live = (fn) => () => { if (!p.photo.on) fn(); };
   let moved = false; // téléporté de l'extérieur ou entré en véhicule : on ne le replace plus au point de départ
   /** Sol sous le joueur, pour son niveau courant (tablier, berge, trémie...). */
   const groundAt = (x, z, y = p.pos.y) => levelAt(x, z, y);
@@ -246,6 +274,7 @@ export function createPlayer(ctx) {
   function enterVehicle(v) {
     if (!v || p.vehicle === v) return false;
     if (p.vehicle) exitVehicle(true);
+    wing.cancel(); safety.reset(); p.alt = 0;
     p.vehicle = v; v.driver = 'local'; p.mode = 'vehicle'; p.anim = 'sit'; moved = true;
     vx = vz = vy = 0; p.grounded = true;
     if (v.group) seatCharacter(v); else character.group.visible = false;
@@ -320,7 +349,7 @@ export function createPlayer(ctx) {
   }
 
   function toggleVehicle() {
-    if (K) return;
+    if (K || p.gliding || p.photo.on) return;
     if (J) return;
     if (p.vehicle) return exitVehicle();
     const t = vehicleTarget();
@@ -335,6 +364,7 @@ export function createPlayer(ctx) {
     if (!Number.isFinite(yaw)) yaw = p.yaw;
     const gy = levelAt(x, z, y);
     moved = true;
+    wing.cancel(); safety.reset();
     if (p.vehicle) p.vehicle.setTransform?.(x, z, yaw, 0, gy);
     p.pos.x = x; p.pos.z = z; p.pos.y = gy; p.yaw = yaw; p.speed = 0;
     vx = vz = vy = 0; p.grounded = true; fallTop = gy;
@@ -346,7 +376,8 @@ export function createPlayer(ctx) {
     const v = p.vehicle;
     // anim limitée aux valeurs du contrat (les sauts sont transmis comme « run »/« idle »)
     // anim : valeurs du contrat + 'lying' / 'getup' quand le joueur est renversé (les sauts sont transmis comme « run »/« idle »)
-    const anim = v ? 'sit' : p.anim === 'jump' || p.anim === 'fall' ? (p.speed > 3.6 ? 'run' : 'idle') : p.anim;
+    // contrat v7 : 'glide' tant que le joueur plane (p.speed = vitesse horizontale)
+    const anim = v ? 'sit' : p.gliding ? 'glide' : p.anim === 'jump' || p.anim === 'fall' ? (p.speed > 3.6 ? 'run' : 'idle') : p.anim;
     return {
       x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, mode: p.mode, anim,
       vehicleType: v?.typeId || null, vehicleColor: v?.color || null,
@@ -371,8 +402,12 @@ export function createPlayer(ctx) {
 
   // ------------------------------------------------------------------ événements
   input.on('vehicle', toggleVehicle);
-  input.on('interact', () => bus.emit('player:interact', {}));
+  input.on('interact', live(() => bus.emit('player:interact', {})));
+  // contrat v7 : P = mode photo (seule action vivante pendant le mode), N = tracé
+  input.on('photo', () => bus.emit('player:photo', {}));
+  input.on('track', live(() => bus.emit('player:track', {})));
   input.on('camera', () => {
+    if (p.photo.on) return;
     const name = cam.nextView();
     if (p.vehicle) bus.emit('toast', { text: VIEW_LABEL[name] || name, kind: 'info' });
     else cam.footDist = [3.2, 4.6, 6.5][cam.view];
@@ -383,13 +418,14 @@ export function createPlayer(ctx) {
   const hornAt = new Float64Array(HORN_PER_SEC).fill(-1e9);
   let hornI = 0;
   input.on('horn', () => {
+    if (p.photo.on) return;
     const now = performance.now();
     if (now - hornAt[hornI] < 1000) return; // hornAt[hornI] = le plus ancien des 2 derniers klaxons
     hornAt[hornI] = now; hornI = (hornI + 1) % HORN_PER_SEC;
     bus.emit('player:horn', { x: p.pos.x, z: p.pos.z, vehicle: p.vehicle || null });
   });
-  for (let k = 1; k <= 4; k++) input.on('emote' + k, () => bus.emit('player:emote', { k }));
-  input.on('dare', () => bus.emit('player:dare', {}));
+  for (let k = 1; k <= 4; k++) input.on('emote' + k, live(() => bus.emit('player:emote', { k })));
+  input.on('dare', live(() => bus.emit('player:dare', {})));
   // retour visuel de ses propres bulles (les amis les voient via net:emote, voir net/remotes.js) ; rien si le serveur ne
   // sait pas les relayer (capacité 'fun1' absente d'un store.feat connu)
   let myBubble = null;
@@ -606,7 +642,7 @@ export function createPlayer(ctx) {
     if (promptTimer > 0) return;
     promptTimer = 0.12;
     if (!p.vehicle) stopT = 0;
-    if (!p.enabled || ctx.ui?.isOpen?.()) return setPrompt(null);
+    if (!p.enabled || ctx.ui?.isOpen?.() || p.photo.on || p.gliding) return setPrompt(null);
     if (K) return setPrompt(null);
     if (p.vehicle) {
       // à l'arrêt : l'invite s'affiche quelques secondes puis s'efface (arrêt prolongé : feu rouge, pause, attente d'un client)
@@ -625,12 +661,32 @@ export function createPlayer(ctx) {
     setPrompt(promptStr);
   }
 
+  /** À pied hors plané : chute très rapide découpée en pas de 0,02 s (au-delà de 40 m/s), puis filets de sécurité. */
+  function footStep(dt) {
+    const air = !p.grounded;
+    if (air && vy < -40 && dt > 0.02) { for (let r = dt; r > 1e-5 && !p.grounded; r -= 0.02) updateFoot(Math.min(0.02, r)); }
+    else updateFoot(dt);
+    if (K || p.vehicle) return;
+    if (air && p.grounded) safety.landed(fallTop - p.pos.y);
+    safety.update(dt);
+  }
+
   function update(dt) {
     input.update(dt);
-    if (K) { if (J) cancelCarjack(); updateKnocked(dt); } else if (J) updateCarjack(dt); else if (p.vehicle) updateVehicle(dt); else updateFoot(dt);
-    cam.update(dt);
+    if (p.photo.on) photo.pre(); // mode photo : regard lu par la caméra libre, commandes de marche et de conduite à zéro
+    if (K) { if (J) cancelCarjack(); updateKnocked(dt); } else if (J) updateCarjack(dt); else if (p.vehicle) { p.alt = 0; updateVehicle(dt); }
+    else if (wing.poll(dt)) wing.update(dt); // aiguillage du plané (wing.js)
+    else footStep(dt);
+    // bord du monde (même borne que la voiture, vehicles/physics.js) : à pied, à terre ou en plané
+    const W = !p.vehicle && worldBox(ctx);
+    if (W) {
+      edgeV.x = vx; edgeV.z = vz;
+      if (clampToWorld(p.pos, edgeV, W)) { vx = edgeV.x; vz = edgeV.z; if (!K && !J) p.speed = Math.hypot(vx, vz); character.group.position.set(p.pos.x, p.pos.y, p.pos.z); }
+    }
+    if (p.photo.on) photo.update(dt); else cam.update(dt);
     // le conducteur est masqué en vue capot (ou si showDriver est désactivé)
-    if (p.vehicle) character.group.visible = p.showDriver && cam.viewName !== 'capot';
+    if (p.photo.on) character.group.visible = !p.vehicle || p.showDriver; // mode photo : le personnage reste visible
+    else if (p.vehicle) character.group.visible = p.showDriver && cam.viewName !== 'capot';
     else character.group.visible = !cam.tooClose || !!K;
     character.update(dt);
     if (myBubble?.active) {
