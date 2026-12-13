@@ -1,14 +1,18 @@
 // Sol de la ville, par tuile : maillage du relief de base (baseHeightAt), matière choisie par le masque de sol.
 //
 // Relief en grille d'altitudes (bilinéaire par maille de terr.cell, = la physique) : chaque maille est triangulée
-// SEULE (terrainLattice), avec k × k sous-mailles alignées sur la grille, k adapté à la torsion de la maille
-// (tw = h00 + h11 - h10 - h01 ; écart d'une sous-maille au bilinéaire = |tw| / (4 k²)) : mailles planes k = 1,
-// mailles tordues subdivisées jusqu'à l'écart toléré. La diagonale de chaque sous-maille est choisie selon le signe
-// de tw pour que le maillage reste PARTOUT sous le relief exact (jamais au-dessus des rubans de voirie posés sur
-// la physique) ; le sol lointain (k = 1, même règle, abaissé) est alors toujours sous le sol proche.
-// Raccords sans fissure : toutes les arêtes sont parallèles aux axes et contiennent les lignes de la grille ; le
-// bilinéaire est linéaire le long d'une telle arête, donc un sommet d'une maille voisine plus fine (ou d'une tuile
-// voisine d'un autre niveau de détail) tombe exactement sur l'arête (raccord en T sans écart).
+// SEULE (terrainLattice), avec kx × kz sous-mailles alignées sur la grille, adaptées à la torsion de la maille
+// (tw = h00 + h11 - h10 - h01 ; écart d'une sous-maille au bilinéaire = |tw| / (4 kx kz), voir subdivRect) :
+// mailles planes 1 × 1, mailles tordues subdivisées juste assez pour l'écart toléré. La diagonale de chaque
+// sous-maille est choisie selon le signe de tw pour que le maillage reste PARTOUT sous le relief exact (jamais
+// au-dessus des rubans de voirie posés sur la physique). Les mailles voisines dont tous les nœuds sont sur un même
+// plan sont regroupées en rectangles de 2 triangles (exacts).
+// Raccords sans fissure : tout bord de maille ou de rectangle est soit droit sur un relief linéaire le long de ce bord
+// (rectangle plan), soit coupé à chaque ligne de la grille ; le bilinéaire est linéaire le long d'une arête parallèle à un
+// axe entre deux lignes, donc un sommet d'une maille voisine plus fine (ou d'une tuile voisine d'un autre niveau de
+// détail) tombe exactement sur l'arête (raccord en T sans écart).
+// Sol lointain : même maillage à la tolérance TOL_FAR, abaissé de FAR_DY : entre FAR_DY (sous le sol proche, qui descend
+// au plus à -TOL_NEAR) et FAR_DY - TOL_FAR (= -FAR_DEPTH) du relief exact.
 import { baseHeightAt, hasHeightmap, WATER_LEVEL } from '@shared/terrain.js';
 import { TILE, SurfBuilder } from './util.js';
 import { L_GROUND, L_GRAVEL, L_STONE, L_PLAIN, L_SIDEWALK } from './textures.js';
@@ -16,12 +20,18 @@ import { Y_GROUND } from './streets.js';
 
 /**
  * Écarts tolérés (m) entre le maillage et le relief exact : tout le sol proche (une seule géométrie par tuile, ≤ 5 cm
- * de la physique partout), sol lointain (k = 1, caché sous le sol proche). K_MAX : plafond de sécurité (la maille la
- * plus tordue de Toulouse, |tw| = 8,2 m, demande k = 7 ; K_MAX = 12 tient 5 cm jusqu'à |tw| = 25 m).
+ * de la physique partout), sol lointain (sous le relief de TOL_FAR au plus avant l'abaissement FAR_DY : la maille la
+ * plus tordue de Montmartre, |tw| = 2,9 m, y passe à k = 2 ; à k = 1 elle descendait à |tw| / 4 + 0,14 = 0,87 m).
+ * K_MAX : plafond de sécurité (la maille la plus tordue de Toulouse, |tw| = 8,2 m, demande k = 7 ; K_MAX = 12 tient
+ * 5 cm jusqu'à |tw| = 25 m).
  */
-export const TOL_NEAR = 0.045, TOL_FINE = TOL_NEAR, TOL_COARSE = TOL_NEAR, TOL_FAR = Infinity, K_MAX = 12;
+export const TOL_NEAR = 0.045, TOL_FINE = TOL_NEAR, TOL_COARSE = TOL_NEAR, TOL_FAR = 0.19, K_MAX = 12;
 /** Abaissement du sol lointain et de la jupe sous le sol proche (m). */
 export const FAR_DY = -0.14;
+/** Profondeur maximale du sol lointain sous le relief exact (m) : TOL_FAR - FAR_DY = 0,33 m. */
+export const FAR_DEPTH = TOL_FAR - FAR_DY;
+/** Côté maximal (mailles) des rectangles plans regroupés : sol proche (tuiles de 500 m), sol lointain (tuiles de 2000 m). */
+export const BLOCK_NEAR = 16, BLOCK_FAR = 16;
 
 /** Coordonnées le long d'un axe pour [a, a + size] : bords + lignes g0 + i·cell/k strictement intérieures. */
 export function lattice(a, size, g0, cell, k, out = []) {
@@ -31,42 +41,117 @@ export function lattice(a, size, g0, cell, k, out = []) {
   out.push(a + size);
   return out;
 }
-/** Nombre de subdivisions d'une maille de torsion tw pour un écart au bilinéaire ≤ tol. */
+/** Nombre de subdivisions (k × k sous-mailles carrées) d'une maille de torsion tw pour un écart au bilinéaire ≤ tol. */
 export const subdivFor = (tw, tol, kMax = K_MAX) => (tol === Infinity ? 1 : Math.min(kMax, Math.max(1, Math.ceil(Math.sqrt(Math.abs(tw) / (4 * tol)) - 1e-9))));
+/**
+ * Découpe la moins chère d'une maille de torsion tw en kx × kz sous-mailles rectangulaires (écart ≤ tol), dans out = [kx, kz].
+ * Le bilinéaire d'une sous-maille de 1/kx × 1/kz a pour torsion tw / (kx·kz), quel que soit son allongement : l'écart
+ * (diagonale choisie selon le signe de tw) vaut |tw| / (4·kx·kz). Il suffit donc de P > |tw| / (4·tol) sous-mailles,
+ * soit 2P triangles, au lieu de 2k² avec k = ⌈√P⌉ en sous-mailles carrées (|tw| = 0,2 m : 4 triangles au lieu de 8 ;
+ * 0,5 m : 6 au lieu de 8 ; 1 m : 12 au lieu de 18). Produit kx·kz minimal, puis la forme la plus proche du carré
+ * (kx ≥ kz) ; borné à K_MAX × K_MAX. Les sommets restent sur les bords des mailles parallèles aux axes (raccords en T exacts).
+ */
+export function subdivRect(tw, tol, kMax = K_MAX, out = [1, 1]) {
+  out[0] = out[1] = 1;
+  if (tol === Infinity) return out;
+  // P > |tw| / (4·tol) strictement : écart < tol même quand le rapport tombe juste (relief au pas de 0,1 m, |tw| = 0,9 m)
+  const P = Math.floor(Math.abs(tw) / (4 * tol) + 1e-9) + 1;
+  if (P <= 1) return out;
+  if (P >= kMax * kMax) { out[0] = out[1] = kMax; return out; }
+  let bp = Infinity;
+  for (let kz = 1; kz <= kMax; kz++) {
+    const kx = Math.max(kz, Math.ceil(P / kz)); if (kx > kMax) continue;
+    const p = kx * kz; if (p < bp || (p === bp && kx - kz < out[0] - out[1])) { bp = p; out[0] = kx; out[1] = kz; }
+  }
+  return out;
+}
 
 /**
  * Triangulation du carré [ox, ox+size] × [oz, oz+size] sur la grille g ({ x0, z0, cell }), h(x, z) = relief.
  * Retourne { x: [], z: [], idx: [] } (sommets partagés, triangles orientés vers le haut).
+ *
+ * opts.block = B (défaut 1 = maille par maille) : les mailles voisines dont tous les nœuds sont sur un même plan (à
+ * MERGE_EPS près : quais et îles forcés à 0, places, plateaux, rampes régulières) sont regroupées en rectangles
+ * gloutons d'au plus B × B mailles (rognés à la tuile), posés en 2 triangles exacts chacun.
+ * Le relief d'un rectangle plan est linéaire le long de ses bords : les sommets des
+ * voisins plus fins tombent exactement sur ces bords (raccord en T sans écart, comme entre mailles de k différents).
+ * Les 2 triangles par maille de 30 m ne restent que là où le relief n'est pas plan.
  */
-export function terrainLattice(g, h, ox, oz, size, tol, kMax = K_MAX) {
+export function terrainLattice(g, h, ox, oz, size, tol, { kMax = K_MAX, block: B0 = 1 } = {}) {
   const { x0: gx0, z0: gz0, cell } = g;
-  const X = [], Z = [], idx = [], map = new Map(), LX = [], LZ = [], row = [];
+  const X = [], Z = [], idx = [], map = new Map(), LX = [], LZ = [], row = [], KK = [1, 1];
+  const ex = ox + size, ez = oz + size;
   const vert = (x, z) => {
     const key = Math.round((x - ox) * 32) * 1048576 + Math.round((z - oz) * 32);
     let i = map.get(key); if (i === undefined) { i = X.length; map.set(key, i); X.push(x); Z.push(z); }
     return i;
   };
+  // hauteurs des nœuds des mailles qui touchent la tuile, lues une fois
   const ci0 = Math.floor((ox - gx0) / cell), cj0 = Math.floor((oz - gz0) / cell);
-  for (let cj = cj0; gz0 + cj * cell < oz + size - 1e-3; cj++) {
-    const cz = gz0 + cj * cell, az = Math.max(oz, cz), bz = Math.min(oz + size, cz + cell);
-    if (bz - az < 1e-3) continue;
-    for (let ci = ci0; gx0 + ci * cell < ox + size - 1e-3; ci++) {
-      const cx = gx0 + ci * cell, ax = Math.max(ox, cx), bx = Math.min(ox + size, cx + cell);
-      if (bx - ax < 1e-3) continue;
-      const tw = h(cx, cz) + h(cx + cell, cz + cell) - h(cx + cell, cz) - h(cx, cz + cell);
-      const k = subdivFor(tw, tol, kMax);
-      lattice(ax, bx - ax, cx, cell, k, LX); lattice(az, bz - az, cz, cell, k, LZ);
-      const nx = LX.length; row.length = 0;
-      for (let j = 0; j < LZ.length; j++) for (let i = 0; i < nx; i++) row.push(vert(LX[i], LZ[j]));
-      // tw ≥ 0 : diagonale (x1,z0)-(x0,z1) ; tw < 0 : diagonale (x0,z0)-(x1,z1) => maillage ≤ bilinéaire
-      for (let j = 0; j + 1 < LZ.length; j++) for (let i = 0; i + 1 < nx; i++) {
-        const a = row[j * nx + i], b = row[j * nx + i + 1], c = row[(j + 1) * nx + i], d = row[(j + 1) * nx + i + 1];
-        if (tw >= 0) idx.push(a, c, b, b, c, d); else idx.push(a, c, d, a, d, b);
-      }
+  const nI = Math.ceil((ex - gx0) / cell - 1e-6) - ci0 + 1, nJ = Math.ceil((ez - gz0) / cell - 1e-6) - cj0 + 1;
+  const NH = new Float64Array(nI * nJ);
+  for (let j = 0; j < nJ; j++) for (let i = 0; i < nI; i++) NH[j * nI + i] = h(gx0 + (ci0 + i) * cell, gz0 + (cj0 + j) * cell);
+  const H = (i, j) => NH[(j - cj0) * nI + (i - ci0)];
+  function emitCell(ci, cj) {
+    const cz = gz0 + cj * cell, az = Math.max(oz, cz), bz = Math.min(ez, cz + cell);
+    const cx = gx0 + ci * cell, ax = Math.max(ox, cx), bx = Math.min(ex, cx + cell);
+    if (bz - az < 1e-3 || bx - ax < 1e-3) return;
+    const tw = H(ci, cj) + H(ci + 1, cj + 1) - H(ci + 1, cj) - H(ci, cj + 1);
+    // dernière maille de la grille : shared/terrain.js borne la lecture à n − 1,001, les nœuds du bord valent le relief
+    // à 0,999 de la maille et le bilinéaire réel s'en écarte d'au plus 0,001 / 0,999 de la différence le long de la maille
+    // (≈ 1 cm sur une pente de 10 m) : marge retirée de la tolérance, l'écart reste ≤ tol
+    let tl = tol;
+    if (cj === g.nz - 2 || ci === g.nx - 2) {
+      const dx = Math.max(Math.abs(H(ci + 1, cj) - H(ci, cj)), Math.abs(H(ci + 1, cj + 1) - H(ci, cj + 1)));
+      const dz = Math.max(Math.abs(H(ci, cj + 1) - H(ci, cj)), Math.abs(H(ci + 1, cj + 1) - H(ci + 1, cj)));
+      tl = Math.max(tol / 4, tol - 0.0011 * (dx + dz));
     }
+    subdivRect(tw, tl, kMax, KK);
+    lattice(ax, bx - ax, cx, cell, KK[0], LX); lattice(az, bz - az, cz, cell, KK[1], LZ);
+    const nx = LX.length; row.length = 0;
+    for (let j = 0; j < LZ.length; j++) for (let i = 0; i < nx; i++) row.push(vert(LX[i], LZ[j]));
+    // tw ≥ 0 : diagonale (x1,z0)-(x0,z1) ; tw < 0 : diagonale (x0,z0)-(x1,z1) => maillage ≤ bilinéaire
+    for (let j = 0; j + 1 < LZ.length; j++) for (let i = 0; i + 1 < nx; i++) {
+      const a = row[j * nx + i], b = row[j * nx + i + 1], c = row[(j + 1) * nx + i], d = row[(j + 1) * nx + i + 1];
+      if (tw >= 0) idx.push(a, c, b, b, c, d); else idx.push(a, c, d, a, d, b);
+    }
+  }
+  // mailles [i0, i1[ × [j0, j1[ : tous leurs nœuds (i0..i1, j0..j1) sur le plan des nœuds (i0, j0), (i1, j0), (i0, j1) ?
+  function planar(i0, i1, j0, j1) {
+    const h0 = H(i0, j0), sx = (H(i1, j0) - h0) / (i1 - i0), sz = (H(i0, j1) - h0) / (j1 - j0);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (Math.abs(H(i, j) - h0 - sx * (i - i0) - sz * (j - j0)) > MERGE_EPS) return false;
+    return true;
+  }
+  // mailles qui touchent la tuile (LEAF : 0 = posée ou hors tuile, 1 = plane, 2 = tordue), index (ci - ci0, cj - cj0)
+  const nC = nI - 1, LEAF = new Uint8Array(nC * (nJ - 1));
+  for (let j = 0; j < nJ - 1; j++) for (let i = 0; i < nC; i++) {
+    const cx = gx0 + (ci0 + i) * cell, cz = gz0 + (cj0 + j) * cell;
+    if (Math.min(ex, cx + cell) - Math.max(ox, cx) < 1e-3 || Math.min(ez, cz + cell) - Math.max(oz, cz) < 1e-3) continue;
+    LEAF[j * nC + i] = planar(ci0 + i, ci0 + i + 1, cj0 + j, cj0 + j + 1) ? 1 : 2;
+  }
+  // mailles planes voisines sur un MÊME plan (quais et îles à 0, places, plateaux, rampes régulières) : rectangles
+  // gloutons d'au plus B0 × B0 mailles, 2 triangles exacts chacun ; mailles tordues (et B0 = 1) : maille par maille
+  const free = (i, j) => LEAF[j * nC + i] === 1;
+  for (let j = 0; j < nJ - 1; j++) for (let i = 0; i < nC; i++) {
+    const s = LEAF[j * nC + i]; if (!s) continue;
+    if (s === 2 || B0 === 1) { LEAF[j * nC + i] = 0; emitCell(ci0 + i, cj0 + j); continue; }
+    let w = 1, d = 1;
+    while (i + w < nC && w < B0 && free(i + w, j) && planar(ci0 + i, ci0 + i + w + 1, cj0 + j, cj0 + j + 1)) w++;
+    for (; j + d < nJ - 1 && d < B0; d++) {
+      let ok = true; for (let q = 0; q < w && ok; q++) ok = free(i + q, j + d);
+      if (!ok || !planar(ci0 + i, ci0 + i + w, cj0 + j, cj0 + j + d + 1)) break;
+    }
+    for (let jj = j; jj < j + d; jj++) for (let ii = i; ii < i + w; ii++) LEAF[jj * nC + ii] = 0;
+    const ax = Math.max(ox, gx0 + (ci0 + i) * cell), bx = Math.min(ex, gx0 + (ci0 + i + w) * cell);
+    const az = Math.max(oz, gz0 + (cj0 + j) * cell), bz = Math.min(ez, gz0 + (cj0 + j + d) * cell);
+    const a = vert(ax, az), b = vert(bx, az), c = vert(ax, bz), e = vert(bx, bz);
+    idx.push(a, c, b, b, c, e);
   }
   return { x: X, z: Z, idx };
 }
+
+/** Planéité des nœuds d'un rectangle regroupé (m). */
+export const MERGE_EPS = 1e-6;
 
 /** Points du bord [a, b] d'un axe pour la jupe : extrémités + lignes de la grille (le relief y est linéaire entre deux). */
 export function edgeStops(a, b, g0, cell) { return cell ? lattice(a, b - a, g0, cell, 1, []) : [a, b]; }
@@ -118,10 +203,10 @@ export function createGround(ctx, masks, profile, mats) {
 
   const xs = [], zs = [];
   const normalAt = (x, z) => { const e = 2; let gx = baseHeightAt(x - e, z) - baseHeightAt(x + e, z), gy = 2 * e, gz = baseHeightAt(x, z - e) - baseHeightAt(x, z + e); const l = Math.hypot(gx, gy, gz); return [gx / l, gy / l, gz / l]; };
-  /** Géométrie du sol du carré [ox, ox+size]². tol = écart toléré au relief exact (TOL_*) ; dy = décalage vertical. */
-  function geometry(ox, oz, size, tol, dy = 0) {
+  /** Géométrie du sol du carré [ox, ox+size]². tol = écart toléré au relief exact (TOL_*) ; dy = décalage vertical ; opts : terrainLattice. */
+  function geometry(ox, oz, size, tol, dy = 0, opts = {}) {
     if (terr) {
-      const L = terrainLattice(terr, baseHeightAt, ox, oz, size, tol);
+      const L = terrainLattice(terr, baseHeightAt, ox, oz, size, tol, opts);
       const b = new SurfBuilder(L.x.length + 8);
       for (let i = 0; i < L.x.length; i++) { const x = L.x[i], z = L.z[i], n = normalAt(x, z); b.v(x, baseHeightAt(x, z) + Y_GROUND + dy, z, x, z, L_GROUND, 0, 0, WHITE, n[0], n[1], n[2]); }
       b.idx = L.idx;
@@ -154,7 +239,7 @@ export function createGround(ctx, masks, profile, mats) {
   return {
     has: (ix, iz) => ix >= tx0 && ix <= tx1 && iz >= tz0 && iz <= tz1,
     build(ix, iz) {
-      const m = new THREE.Mesh(geometry(ix * TILE, iz * TILE, TILE, TOL_NEAR), coarseMat);
+      const m = new THREE.Mesh(geometry(ix * TILE, iz * TILE, TILE, TOL_NEAR, 0, { block: BLOCK_NEAR }), coarseMat);
       m.receiveShadow = true; m.matrixAutoUpdate = false; m.name = 'sol';
       m.onBeforeRender = syncLod;
       scene.add(m);
@@ -162,17 +247,18 @@ export function createGround(ctx, masks, profile, mats) {
     },
     dispose(t) { scene.remove(t.mesh); t.mesh.geometry.dispose(); if (t.fineMat) { disposeFine(t.fineMat); } },
     // près du joueur : masque de sol haute résolution (mode 'classes') ; la géométrie est la même à toute distance
-    // (≤ TOL_NEAR du relief exact, subdivisée seulement sur les mailles tordues)
+    // (≤ TOL_NEAR du relief exact, subdivisée seulement sur les mailles tordues, regroupée là où le relief est plan)
     near: [
       { radius: profile.mask?.fineRadius || 0, on(t) { const f = masks.fineFor(t.ix, t.iz); if (!f) return; t.fineMat = mats.makeGround(f); t.mesh.material = t.fineMat; }, off(t) { if (!t.fineMat) return; t.mesh.material = coarseMat; disposeFine(t.fineMat); t.fineMat = null; } },
     ],
-    // --- sol lointain : grandes tuiles (FAR m), k = 1 sous le relief exact et abaissées de FAR_DY : toujours sous le sol proche
+    // --- sol lointain : grandes tuiles (FAR m), à TOL_FAR sous le relief exact et abaissées de FAR_DY : toujours sous le
+    // sol proche, jamais plus de FAR_DEPTH sous le relief
     FAR: 2000,
     hasFar(ix, iz) { const F = 2000; return (ix + 1) * F > tx0 * TILE && ix * F < (tx1 + 1) * TILE && (iz + 1) * F > tz0 * TILE && iz * F < (tz1 + 1) * TILE; },
     buildFar(ix, iz) {
       const F = 2000;
       // rognée sur l'emprise du sol (la jupe prend le relais au-delà)
-      const m = new THREE.Mesh(geometry(ix * F, iz * F, F, TOL_FAR, FAR_DY), mats.groundFar);
+      const m = new THREE.Mesh(geometry(ix * F, iz * F, F, TOL_FAR, FAR_DY, { block: BLOCK_FAR }), mats.groundFar);
       m.receiveShadow = true; m.matrixAutoUpdate = false; m.name = 'sol-lointain';
       scene.add(m);
       return { mesh: m };

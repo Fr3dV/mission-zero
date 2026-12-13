@@ -32,7 +32,7 @@ Chaque agent peut créer ses pages de test isolées dans `client/debug/<module>-
 
 - Mètres. Origine = Place de la Concorde. **+X = Est, +Z = Sud, +Y = haut**. (`shared/geo.js` : `lonLatToXZ(lon, lat)`, `BOUNDS`.)
 - **Yaw** : rotation autour de Y, `object.rotation.y = yaw`. yaw = 0 regarde vers **−Z (Nord)**. Vecteur avant = `(-sin(yaw), 0, -cos(yaw))`. Tous les modèles (voitures, personnages) sont construits l'avant vers **−Z**, pieds/roues à y = 0.
-- Sol : `ctx.heightAt(x, z)` (`shared/terrain.js`) — 0 partout sauf la butte Montmartre. Seine à `WATER_LEVEL` (−4).
+- Sol : `ctx.heightAt(x, z)` (`shared/terrain.js`) — relief réel IGN (`shared/world/paris/terrain.json`, hauteurs relatives aux quais hauts : 0 au bord de la Seine, ≈ 90 m au Sacré-Cœur). Seine à `WATER_LEVEL` (−4).
 - Monuments : `shared/landmarks.js` (`LANDMARKS`, `LANDMARK_BY_ID` : `{id, name, x, z, rot, radius}`).
 
 ## Contexte partagé `ctx` (créé par `client/src/main.js`)
@@ -179,7 +179,7 @@ Unités : `impact` = vitesse de fermeture en **m/s** le long de la normale ; `da
 
 ## Relief local (contrat v4)
 
-`shared/terrain.js` exporte `baseHeightAt(x, z)` (relief pur : plat + butte Montmartre) et `setHeightLayer(fn)`.
+`shared/terrain.js` exporte `baseHeightAt(x, z)` (relief pur : grille `terrain.json` de la ville ; sans grille, plat — à Paris, repli sur une butte Montmartre analytique) et `setHeightLayer(fn)`.
 `ctx.heightAt` = `baseHeightAt` + la couche enregistrée par le module ville (`fn(x, z, base) -> hauteur | undefined`).
 Tous les modules (joueur, véhicules, trafic, piétons, monuments, gameplay) lisent déjà `ctx.heightAt` : une berge en contrebas ou une rampe déclarée par la ville est donc praticable sans autre changement. La couche doit être très rapide.
 

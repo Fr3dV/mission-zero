@@ -1,14 +1,21 @@
 // Musées et grands magasins : Centre Pompidou, musée d'Orsay, Petit Palais, Galeries Lafayette, Printemps, quai Branly.
 import * as THREE from 'three';
-import { P, mat, wing, court, pavilion, stairs, arcadeShape, domeLune, ovoid } from '../kit.js';
+import { P, mat, wing, court, pavilion, stairs, arcadeShape, domeLune, ovoid, fitGround, fitLevel } from '../kit.js';
 
 const clock = (B, x, y, z, r) => { B.add(new THREE.CircleGeometry(r, 24), { ...P.stoneW, t: 0, g: 2 }, x, y, z, 0, { jit: 0 }); B.add(new THREE.RingGeometry(r * 0.88, r * 1.08, 24), P.ironD, x, y, z + 0.03, 0, { jit: 0 }); B.box(P.ironD, r * 0.08, r * 0.75, 0.05, x, y, z + 0.05, 0, { jit: 0 }); B.add(new THREE.BoxGeometry(r * 0.08, r * 0.5, 0.05).translate(0, r * 0.25, 0).rotateZ(-1.9), P.ironD, x, y, z + 0.05, 0, { jit: 0 }); };
 
 // ---------- Centre Pompidou (166 × 60 × 42 m) ----------
+// Relief : la piazza descend vers le bâtiment (creux de ~1,4 m sous l'emprise) ; le volume est posé au point haut de
+// son sol (moins 0,3 m), un socle gris le prolonge jusqu'au sol, poteaux et gaines descendent chacun jusqu'au sol.
 function buildPompidou(m) {
-  const { B } = m, HX = 83, HZ = 24, H = 42, NB = 13, bay = 2 * HX / NB, FL = 7;
+  const B = fitGround(m), HX = 83, HZ = 24, H = 42, NB = 13, bay = 2 * HX / NB, FL = 7;
+  const L = fitLevel(B, 0, 0, HX, HZ);
+  // pied d'un élément vertical extérieur (dans le groupe posé à L) : 0, ou plus bas si le sol descend sous lui
+  const foot = (x, z) => (B.fit ? Math.min(0, B.gnd(x, z) - 0.2) : 0);
   const white = mat(0xe6e6e2, 0.5, 0.3, 0, 0.8), blue = mat(0x2468b4, 0.5, 0.2, 0, 0.9), green = mat(0x2a9450, 0.5, 0.2, 0, 0.9), red = mat(0xc9352b, 0.5, 0.2, 0, 1.2), yellow = mat(0xe6bd27, 0.5, 0.2, 0, 0.9);
   const glassB = mat(0x33495a, 0.12, 0.35, 0, 0), tube = mat(0xb9c9d2, 0.1, 0.3, 0, 2);
+  B.group(0, L, 0, 0, () => {
+  if (B.fit) B.foot(mat(0x8d8f8c, 0.8, 0.1, 0, 0.6), HX, HZ);    // socle (creux de la piazza)
   // volume vitré et planchers
   B.box(glassB, 2 * HX, H, 2 * HZ, 0, 0, 0, 0, { jit: 0 });
   for (let f = 1; f <= 6; f++) B.box(white, 2 * HX + 0.6, 0.7, 2 * HZ + 0.6, 0, f * FL - 0.35, 0, 0, { jit: 0 });
@@ -19,9 +26,10 @@ function buildPompidou(m) {
     const zo = sz * (HZ + 6.2);
     for (let i = 0; i <= NB; i++) {
       const x = -HX + i * bay;
-      B.cyl(white, 0.45, 0.45, H + 1, x, 0, sz * (HZ + 0.8), 8); B.cyl(white, 0.16, 0.16, H, x, 0, zo, 6);
+      const f0 = foot(x, sz * (HZ + 0.8)), f1 = foot(x, zo);
+      B.cyl(white, 0.45, 0.45, H + 1 - f0, x, f0, sz * (HZ + 0.8), 8); B.cyl(white, 0.16, 0.16, H - f1, x, f1, zo, 6);
       if (B.hi) for (let f = 1; f <= 6; f++) B.box(white, 0.4, 0.7, 7.6, x, f * FL - 0.5, sz * (HZ + 3), 0, { jit: 0 });
-      m.collide.circle(x, zo, 0.4, -10, 6);
+      m.collide.circle(x, zo, 0.4, L - 10, L + 6);
     }
     if (B.hi) for (let i = 0; i < NB; i++) for (let f = 0; f < 6; f++) { const x0 = -HX + i * bay; diag(x0, f * FL, x0 + bay, (f + 1) * FL, zo, 0.13); diag(x0 + bay, f * FL, x0, (f + 1) * FL, zo, 0.13); }
     for (let f = 1; f <= 6; f++) B.box(white, 2 * HX, 0.22, 0.22, 0, f * FL, zo, 0, { jit: 0 });
@@ -42,15 +50,21 @@ function buildPompidou(m) {
   const cols = [blue, blue, green, blue, yellow, red, blue, green, blue, blue, yellow, blue, red];
   for (let i = 0; i < NB; i++) {
     const x0 = -HX + i * bay, c = cols[i % cols.length], ZE = -(HZ + 3.2);
-    B.cyl(c, 1.05, 1.05, H + (i % 3) * 1.5, x0 + bay * 0.3, 0, ZE, 10); B.cyl(blue, 0.7, 0.7, H + 2, x0 + bay * 0.62, 0, ZE - 0.6, 8);
-    if (B.hi) { B.cyl(green, 0.32, 0.32, H, x0 + bay * 0.82, 0, ZE + 0.6, 6); B.cyl(yellow, 0.22, 0.22, H - 3, x0 + bay * 0.12, 0, ZE + 0.8, 6); B.add(new THREE.CylinderGeometry(0.7, 0.7, 4.5, 8).rotateX(Math.PI / 2), c, x0 + bay * 0.3, H + (i % 3) * 1.5, ZE + 2.2, 0, { jit: 0 }); }
-    if (i % 4 === 1) { B.box(red, 3.4, H - 4, 3, x0 + bay * 0.5, 0, ZE - 2.6); B.box(red, 4, 4, 4, x0 + bay * 0.5, H - 3, ZE - 2.6); }
+    const fa = foot(x0 + bay * 0.3, ZE), fb = foot(x0 + bay * 0.62, ZE - 0.6);
+    B.cyl(c, 1.05, 1.05, H + (i % 3) * 1.5 - fa, x0 + bay * 0.3, fa, ZE, 10); B.cyl(blue, 0.7, 0.7, H + 2 - fb, x0 + bay * 0.62, fb, ZE - 0.6, 8);
+    if (B.hi) { const fc = foot(x0 + bay * 0.82, ZE + 0.6), fd = foot(x0 + bay * 0.12, ZE + 0.8); B.cyl(green, 0.32, 0.32, H - fc, x0 + bay * 0.82, fc, ZE + 0.6, 6); B.cyl(yellow, 0.22, 0.22, H - 3 - fd, x0 + bay * 0.12, fd, ZE + 0.8, 6); B.add(new THREE.CylinderGeometry(0.7, 0.7, 4.5, 8).rotateX(Math.PI / 2), c, x0 + bay * 0.3, H + (i % 3) * 1.5, ZE + 2.2, 0, { jit: 0 }); }
+    if (i % 4 === 1) { const fe = Math.min(foot(x0 + bay * 0.5 - 1.7, ZE - 4.1), foot(x0 + bay * 0.5 + 1.7, ZE - 4.1)); B.box(red, 3.4, H - 4 - fe, 3, x0 + bay * 0.5, fe, ZE - 2.6); B.box(red, 4, 4, 4, x0 + bay * 0.5, H - 3, ZE - 2.6); }
   }
   // toiture technique et manches à air blanches de la piazza
   for (let i = 0; i < 6; i++) { B.box(blue, 16, 3.2, 9, -66 + i * 26, H, -9, 0, { jit: 0.1 }); B.box(white, 10, 2, 7, -60 + i * 26, H, 8); }
-  for (const x of [-70, -35, 35, 70]) { B.cyl(white, 1.3, 1.3, 5.5, x, 0, HZ + 34, 10); B.add(new THREE.CylinderGeometry(1.7, 1.3, 3, 10).rotateX(1.1), white, x, 6.2, HZ + 34.8); m.collide.circle(x, HZ + 34, 1.5, -10, 8); }
+  });
+  // manches à air de la piazza : chacune posée sur le sol (point bas de son pied)
+  for (const x of [-70, -35, 35, 70]) {
+    const g = B.fit ? B.gndRange(x, HZ + 34, 1.3, 1.3, 2.6).min - 0.1 : 0;
+    B.cyl(white, 1.3, 1.3, 5.5, x, g, HZ + 34, 10); B.add(new THREE.CylinderGeometry(1.7, 1.3, 3, 10).rotateX(1.1), white, x, g + 6.2, HZ + 34.8); m.collide.circle(x, HZ + 34, 1.5, g - 10, g + 8);
+  }
   m.collide.box(0, 0, HX + 0.4, HZ + 1.4); m.collide.box(0, -(HZ + 4), HX, 2.6);
-  return { height: 48 };
+  return { height: 48 + Math.max(0, L) };
 }
 
 // ---------- Musée d'Orsay (ancienne gare, 175 × 75 m) : sept arcades vitrées sur la Seine, deux horloges, grande nef ----------

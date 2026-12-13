@@ -1,6 +1,6 @@
 // Les Invalides : église du Dôme (dôme doré, 107 m), façade sud à deux ordres, église Saint-Louis et ailes de l'Hôtel.
 import * as THREE from 'three';
-import { P, wing, stairs, domeLune } from '../kit.js';
+import { P, wing, stairs, domeLune, fitGround, fitLevel } from '../kit.js';
 
 export function buildInvalides(m) {
   const { B } = m, S = P.stone, PY = 1.8;
@@ -74,25 +74,31 @@ export function buildInvalides(m) {
 
 // Hôtel des Invalides : façade nord (196 m) et son portail, cour d'honneur à deux niveaux d'arcades, cours latérales,
 // batterie triomphale (canons de bronze) face à l'esplanade. Origine = centre de la cour d'honneur, +Z vers le Dôme.
+// Relief : le sol descend d'environ 2 m de la cour d'honneur vers l'esplanade (nord) et remonte de 1,5 m au sud ;
+// chaque aile, pavillon, canon et tronçon du parapet est posé sur son sol (fitGround).
 export function buildHotelInvalides(m) {
-  const { B } = m, S = P.stone;
+  const B = fitGround(m), S = P.stone;
   const F = [{ h: 6, arch: true, w: 2.4, wh: 3.8, sill: 0.8 }, { h: 5.5, w: 1.9, wh: 3.2 }, { h: 5, w: 1.8, wh: 2.6 }];
   const ARC = [{ h: 7.5, arch: true, w: 3.3, wh: 4.6, sill: 0.3, lit: 0.15 }, { h: 7, arch: true, w: 3.3, wh: 4.2, sill: 0.4, lit: 0.4 }];
   const W = { dep: 16, floors: F, bay: 4.6, roof: 'mansard', roofH: 6, roofMat: P.slate };
   const ZN = -92;
-  // façade nord et portail central (arc triomphal, Louis XIV équestre)
+  const lvAt = (lw, x) => (lw.parts.find(([a, b]) => x >= a - 1e-6 && x <= b + 1e-6) || [0, 0, 0])[2];
+  // façade nord et portail central (arc triomphal, Louis XIV équestre), posé au niveau du porche
   wing(m, 0, ZN, 0, { ...W, len: 196, dep: 18, gates: [{ x: 0, w: 11, h: 10 }] });
-  B.group(0, 0, ZN - 9.7, Math.PI, () => {
+  const NL = B.lastWing.gates[0];
+  B.group(0, NL, ZN - 9.7, Math.PI, () => {
     B.extrude(P.stoneL, arcRingBig(9.5, 1.6), 0.6, 0, 16.5 - 9.5 + 0, 0); B.lump(P.deco, 0, 11.5, 0.5, 7, 5.5, 1, 5, 9);
-    for (const sx of [-1, 1]) { B.box(P.stoneL, 2.2, 16.5, 1.4, sx * 7.4, 0, 0.3); B.statue(P.deco, sx * 7.4, 4, 1.3, 3.4); }
-    if (B.hi) for (let i = 0; i < 20; i++) for (const sx of [-1, 1]) B.lump(P.deco, sx * (14 + i * 4.3), 17.4, -0.4, 1.4, 2.2, 0.8, 2, i);   // lucarnes à trophées
+    for (const sx of [-1, 1]) { const e = 0.3 - Math.min(0, B.gnd(sx * 7.4, 0.3)); B.box(P.stoneL, 2.2, 16.5 + e, 1.4, sx * 7.4, -e, 0.3); B.statue(P.deco, sx * 7.4, 4, 1.3, 3.4); }
+    if (B.hi) for (let i = 0; i < 20; i++) for (const sx of [-1, 1]) B.lump(P.deco, sx * (14 + i * 4.3), 17.4 + lvAt(m.B.lastWing, -sx * (14 + i * 4.3)) - NL, -0.4, 1.4, 2.2, 0.8, 2, i);   // lucarnes à trophées
   });
-  for (const sx of [-1, 1]) { pavilionEnd(B, sx * 92, ZN); }
+  for (const sx of [-1, 1]) pavilionEnd(B, sx * 92, ZN);
   // cour d'honneur (102 × 64 m) : galeries à arcades sur deux niveaux
   for (const sx of [-1, 1]) wing(m, sx * 40, -32, Math.PI / 2, { ...W, floors: ARC, len: 102, bay: 5.1, pil: true });
   wing(m, 0, 27, 0, { ...W, floors: ARC, len: 96, bay: 5.1, pil: true });
-  B.group(0, 0, 19, Math.PI, () => {                                           // pavillon sud : entrée de Saint-Louis, statue de Napoléon
-    B.box(S, 16, 20, 2, 0, 0, 0.4); B.gable(P.deco, P.slate, 16.6, 4, 2.4, 0, 20, 0.4);
+  const SL = lvAt(B.lastWing, 0);
+  B.group(0, SL, 19, Math.PI, () => {                                          // pavillon sud : entrée de Saint-Louis, statue de Napoléon
+    B.box(S, 16, 20, 2, 0, 0, 0.4); B.gable(P.deco, P.slate, 16.6, 4, 2.4, 0, 20, 0.4); B.group(0, 0, 0.4, 0, () => B.foot(P.stoneD, 8, 1));
+    const e = Math.max(0, -Math.min(B.gnd(-7, 2.6), B.gnd(7, 2.6), B.gnd(0, 2.6))) + 0.15; B.box(P.stoneL, 14.4, 0.3 + e, 1.6, 0, -e, 1.9);   // socle des colonnes
     B.win(0, 0.3, 1.42, 4, 6.5, { arch: true, mat: P.shadow, farMin: 0 }); B.win(0, 9, 1.42, 3.4, 5.5, { arch: true, mat: P.shadow, farMin: 0 }); B.statue(P.bronze, 0, 9.3, 1.9, 3.6);
     for (const x of [-6, -3.6, 3.6, 6]) { B.column(x, 0.3, 1.9, 0.5, 7.4, 'ion'); B.column(x, 8.2, 1.9, 0.45, 6.8, 'cor'); }
   });
@@ -102,16 +108,27 @@ export function buildHotelInvalides(m) {
     wing(m, sx * 69, 27, 0, { ...W, len: 42, chimneys: false }); wing(m, sx * 56, 102, 0, { ...W, len: 84 });
     wing(m, sx * 69, -40, 0, { ...W, len: 42, chimneys: false });
   }
-  // batterie triomphale : canons de bronze sur affûts, tournés vers l'esplanade
+  // batterie triomphale : canons de bronze sur affûts, tournés vers l'esplanade, chacun posé sur son sol
   for (let i = 0; i < 16; i++) {
     const x = (i - 7.5) * 9.5 + (i < 8 ? -6 : 6), z = ZN - 26;
-    B.box(P.ironD, 1.1, 0.7, 2.4, x, 0, z, 0, { jit: 0 });
-    B.add(new THREE.CylinderGeometry(0.2, 0.3, 3.3, 8).rotateX(-Math.PI / 2 + 0.07), P.verdigris, x, 1.05, z - 0.5, 0, { jit: 0.1 });
-    if (B.hi) for (const sx of [-1, 1]) B.add(new THREE.CylinderGeometry(0.75, 0.75, 0.16, 12).rotateZ(Math.PI / 2), P.ironD, x + sx * 0.72, 0.75, z + 0.3, 0, { jit: 0 });
-    m.collide.circle(x, z, 1.3, -10, 2.5);
+    const g = Math.min(B.gnd(x - 0.75, z - 1.2), B.gnd(x + 0.75, z - 1.2), B.gnd(x - 0.75, z + 1.2), B.gnd(x + 0.75, z + 1.2)) - 0.03;
+    B.box(P.ironD, 1.1, 0.7, 2.4, x, g, z, 0, { jit: 0 });
+    B.add(new THREE.CylinderGeometry(0.2, 0.3, 3.3, 8).rotateX(-Math.PI / 2 + 0.07), P.verdigris, x, g + 1.05, z - 0.5, 0, { jit: 0.1 });
+    if (B.hi) for (const sx of [-1, 1]) B.add(new THREE.CylinderGeometry(0.75, 0.75, 0.16, 12).rotateZ(Math.PI / 2), P.ironD, x + sx * 0.72, g + 0.75, z + 0.3, 0, { jit: 0 });
+    m.collide.circle(x, z, 1.3, g - 1, g + 2.5);
   }
-  B.box(P.stoneD, 170, 0.9, 0.9, 0, 0, ZN - 21);                                 // parapet du fossé
+  // parapet du fossé : tronçons de 10 m au plus, chacun du sol (bas du tronçon) à 0,9 m au-dessus de son point haut
+  const PL = 170, PN = B.far ? 1 : Math.ceil(PL / 10), pz = ZN - 21;                 // version lointaine : un seul bloc
+  for (let k = 0; k < PN; k++) {
+    const x0 = -PL / 2 + k * PL / PN, x1 = x0 + PL / PN, gs = [x0, (x0 + x1) / 2, x1].flatMap((x) => [B.gnd(x, pz - 0.45), B.gnd(x, pz + 0.45)]);
+    const lo = Math.min(...gs) - 0.1, hi = Math.max(...gs);
+    B.box(P.stoneD, x1 - x0 + 0.02, hi + 0.9 - lo, 0.9, (x0 + x1) / 2, lo, pz);
+  }
   return { height: 34 };
 }
 function arcRingBig(r, t) { const s = new THREE.Shape(); s.absarc(0, 0, r + t, 0, Math.PI, false); s.lineTo(-r, 0); s.absarc(0, 0, r, Math.PI, 0, true); s.closePath(); return s; }
-function pavilionEnd(B, x, z) { B.box(P.stone, 14, 20, 20, x, 0, z); B.frustum(P.slate, 14.6, 20.6, 6, 9, 8, x, 20, z); }
+// pavillon d'about de la façade nord, posé sur son sol (point haut − 0,3 m) avec jupe jusqu'au point bas
+function pavilionEnd(B, x, z) {
+  let L = 0; B.group(x, 0, z, 0, () => { L = fitLevel(B, 0, 0, 7, 10); });
+  B.group(x, L, z, 0, () => { B.box(P.stone, 14, 20, 20, 0, 0, 0); B.frustum(P.slate, 14.6, 20.6, 6, 9, 8, 0, 20, 0); B.foot(P.stoneD, 7, 10); });
+}

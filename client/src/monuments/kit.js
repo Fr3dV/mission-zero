@@ -393,6 +393,45 @@ export class Builder {
     this.chunks.push({ P: Pp, N: Nn, U: Uu, C: Cc, A: Aa });
     return this;
   }
+  // --- relief (facultatif, activé par fitGround(m)) ---
+  // Sol sous le point (x, z) du groupe courant, relatif à l'origine (y) de ce groupe ; 0 sans relief.
+  gnd(x, z) {
+    if (!this.groundFn) return 0;
+    const e = this.M.elements;
+    return this.groundFn(e[0] * x + e[8] * z + e[12], e[2] * x + e[10] * z + e[14]) - e[13];
+  }
+  // Sol extrême sur le rectangle (demi-côtés hw × hd) centré en (x, z) du groupe courant : { min, max }.
+  gndRange(x, z, hw, hd, step = 6) {
+    let min = Infinity, max = -Infinity;
+    const nx = Math.max(1, Math.ceil(2 * hw / step)), nz = Math.max(1, Math.ceil(2 * hd / step));
+    for (let i = 0; i <= nx; i++) for (let j = 0; j <= nz; j++) {
+      const g = this.gnd(x - hw + 2 * hw * i / nx, z - hd + 2 * hd * j / nz);
+      if (g < min) min = g; if (g > max) max = g;
+    }
+    return { min, max };
+  }
+  // Jupe jusqu'au sol : faces verticales (vers l'extérieur) autour du rectangle hw × hd centré à l'origine du groupe
+  // courant, de `top` jusqu'à `dip` sous le relief ; le bas suit le sol (pas de 8 m, 30 m en version lointaine : la
+  // maille de la grille d'altitudes), chaque sommet sous le point bas des deux demi-pans voisins.
+  // Rien là où le sol dépasse `top`. Masque le vide sous un volume posé au-dessus d'un sol qui descend.
+  // o.sides : côtés à garder (0 = +Z, 1 = +X, 2 = -Z, 3 = -X), par exemple la seule face extérieure d'un mur au loin.
+  foot(mat, hw, hd, top = 0.05, o = {}) {
+    if (!this.groundFn) return this;
+    const step = o.step ?? (this.far ? 30 : 8), dip = o.dip ?? 0.35, C = [[-hw, hd], [hw, hd], [hw, -hd], [-hw, -hd]], t = [];
+    for (let k = 0; k < 4; k++) {
+      if (o.sides && !o.sides.includes(k)) continue;
+      const [ax, az] = C[k], [bx, bz] = C[(k + 1) % 4], n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / step));
+      const g = []; for (let i = 0; i <= 2 * n; i++) { const s = i / (2 * n); g.push(this.gnd(ax + (bx - ax) * s, az + (bz - az) * s)); }
+      const bot = []; for (let i = 0; i <= n; i++) bot.push(Math.min(top, g[2 * i], g[Math.max(0, 2 * i - 1)], g[Math.min(2 * n, 2 * i + 1)]) - dip);
+      for (let i = 0; i < n; i++) {
+        if (bot[i] >= top - dip - 0.02 && bot[i + 1] >= top - dip - 0.02 && g[2 * i + 1] >= top) continue;    // sol au-dessus du volume
+        const s0 = i / n, s1 = (i + 1) / n, x0 = ax + (bx - ax) * s0, z0 = az + (bz - az) * s0, x1 = ax + (bx - ax) * s1, z1 = az + (bz - az) * s1;
+        quadT(t, [x0, top, z0], [x0, bot[i], z0], [x1, bot[i + 1], z1], [x1, top, z1]);
+      }
+    }
+    if (t.length) this.add(flatGeom(t), mat, 0, 0, 0, 0, { jit: 0.02 });
+    return this;
+  }
   // --- primitives (y = base de l'objet) ---
   box(mat, w, h, d, x = 0, y = 0, z = 0, ry = 0, o) { return this.add(new THREE.BoxGeometry(w, h, d).translate(0, h / 2, 0), mat, x, y, z, ry, o); }
   cyl(mat, rt, rb, h, x = 0, y = 0, z = 0, seg = 24, o = {}) {
@@ -669,6 +708,28 @@ export function stairs(b, mat, w, n, rise, run, x, y0, z0, ry = 0) {
     for (let i = 0; i < n; i++) b.box(mat, w, rise * (n - i), run, 0, 0, run * (i + 0.5), 0, { jit: 0.03 });
   });
 }
+// Perron sur le relief : marches descendant vers +Z depuis un palier à yTop (groupe courant), nez du palier en z0,
+// largeur w centrée en x. Découpé en travées de 6 m au plus (d'un seul tenant au loin) : chacune a autant de marches (contremarche ≤ maxRise)
+// qu'il en faut pour rejoindre SON sol, la dernière posée dessus (pied enfoncé de 0,15 m). Sans relief : sol à 0.
+export function perron(b, mat, w, x, z0, yTop, o = {}) {
+  const run = o.run ?? 0.4, maxRise = o.maxRise ?? 0.2, nw = Math.max(1, Math.ceil(w / (o.chunk ?? (b.far ? 1e9 : 6)))), cw = w / nw;
+  for (let k = 0; k < nw; k++) {
+    const cx = x - w / 2 + (k + 0.5) * cw;
+    // sol au pied : bas de la travée sur toute la longueur des marches (deux passes : la longueur dépend du nombre)
+    let g = 0, n = 0;
+    for (let it = 0; it < 3; it++) {
+      const len = Math.max(run, n * run);
+      g = Math.min(b.gnd(cx - cw / 2, z0 + len), b.gnd(cx + cw / 2, z0 + len), b.gnd(cx, z0 + len), b.gnd(cx - cw / 2, z0), b.gnd(cx + cw / 2, z0));
+      n = Math.max(0, Math.ceil((yTop - g) / maxRise - 1e-6));
+    }
+    if (n <= 0) continue;
+    const rise = (yTop - g) / n, base = g - 0.15;
+    b.group(cx, base, z0, 0, () => {
+      if (b.far) { b.tris(mat, wedge(cw, yTop - base, n * run)); return; }
+      for (let i = 0; i < n; i++) b.box(mat, cw, yTop - base - rise * i, run, 0, 0, run * (i + 0.5), 0, { jit: 0.03 });
+    });
+  }
+}
 function wedge(w, h, d) {
   const a = w / 2, t = [];
   quadT(t, [-a, h, 0], [-a, 0, d], [a, 0, d], [a, h, 0]);
@@ -750,44 +811,84 @@ export class Water {
   }
 }
 
+// ---------- relief : monuments posés sur un sol en pente (facultatif, par monument) ----------
+/** Active le calage sur le relief pour le monument en construction (wing, court, pavilion, B.foot, B.gnd) ; rend B.
+ *  Sans m.ground (tests, autre appelant) : sans effet. Les monuments qui ne l'appellent pas sont construits comme avant. */
+export function fitGround(m) {
+  if (typeof m.ground === 'function') { m.B.fit = true; m.B.groundFn = m.ground; }
+  return m.B;
+}
+/** Niveau d'un volume rectangulaire (centre x, z et demi-côtés du groupe courant) : point haut du sol moins `bury`.
+ *  Le point bas est masqué par une jupe (B.foot). 0 sans relief. */
+export function fitLevel(B, x, z, hw, hd, bury = FIT_BURY) {
+  if (!B.fit) return 0;
+  return B.gndRange(x, z, hw, hd).max - bury;
+}
+
 // Aile de palais placée dans le monument (x, z, ry) avec collisions ; o.gates = [{ x, w, h }] : porches traversants
 // (x le long de l'aile) sous lesquels on passe à pied ou en voiture.
+// Avec fitGround(m) (relief) : chaque tronçon (entre deux porches) est posé au point haut de son sol moins FIT_BURY,
+// une jupe (soubassement) le prolonge jusqu'au sol en contrebas ; chaque porche est posé au sol moyen de ses deux
+// seuils (au plus 0,3 m au-dessus du point bas de son passage). Les niveaux sont rendus dans B.lastWing = { parts: [[a, b, y]], gates: [y] } (a, b le long de l'aile).
+export const FIT_BURY = 0.3;
 export function wing(m, x, z, ry, o) {
-  const B = m.B, gates = (o.gates || []).slice().sort((a, b) => a.x - b.x), wall = o.wall || P.stone;
+  const B = m.B, gates = (o.gates || []).slice().sort((a, b) => a.x - b.x), wall = o.wall || P.stone, fit = B.fit && o.fit !== false;
   let H = 0; for (const f of o.floors) H += f.h;
   const segs = []; let x0 = -o.len / 2;
   for (const g of gates) { segs.push([x0, g.x - g.w / 2]); x0 = g.x + g.w / 2; }
   segs.push([x0, o.len / 2]);
-  const c = Math.cos(ry), s = Math.sin(ry);
+  const c = Math.cos(ry), s = Math.sin(ry), parts = [], gLv = [];
   B.group(x, 0, z, ry, () => {
-    for (const [a, b] of segs) if (b - a > 1.5) B.group((a + b) / 2, 0, 0, 0, () => palaceWing(B, { ...o, len: b - a, gates: null }));
+    for (const [a, b] of segs) if (b - a > 1.5) parts.push([a, b, 0]);
+    for (const p of parts) {
+      const [a, b] = p, hl = (b - a) / 2;
+      if (fit) p[2] = fitLevel(B, (a + b) / 2, 0, hl, o.dep / 2);
+      B.group((a + b) / 2, p[2], 0, 0, () => {
+        palaceWing(B, fit ? { ...o, len: b - a, gates: null, base: 0 } : { ...o, len: b - a, gates: null });
+        if (fit) { const e = B.hi && o.plinth !== false ? 0.25 : 0; B.foot(o.footMat || P.stoneD, hl + e, o.dep / 2 + e); }
+      });
+    }
     for (const g of gates) {
-      const gh = g.h || 9, top = Math.max(H + 4, gh + 6);
-      B.extrude(wall, arcadeShape(-g.w / 2, g.w / 2, gh + 0.01, [{ x: 0, w: g.w - 1.8, h: gh - 0.4 }]), o.dep, g.x, 0, -o.dep / 2);
-      B.box(wall, g.w, top - gh, o.dep + 1.2, g.x, gh, 0); B.box(P.stoneL, g.w + 1.2, 0.9, o.dep + 2.4, g.x, top, 0);
-      B.frustum(o.roofMat || P.zinc, g.w + 0.6, o.dep + 1.8, g.w * 0.45, o.dep * 0.4, 6.5, g.x, top + 0.9, 0);
-      if (B.hi) for (const sd of [1, -1]) B.group(g.x, 0, sd * (o.dep / 2 + 0.6), sd > 0 ? 0 : Math.PI, () => { B.win(0, gh + 2, 0.02, Math.min(3, g.w * 0.4), Math.max(2, top - gh - 4.5), { arch: true, lit: 0.7 }); B.extrude(P.stoneL, archRing(g.w / 2 - 0.9, 0.7), 0.3, 0, gh - 0.4 - (g.w / 2 - 0.9), 0); });
+      // seuil : sol moyen des deux trottoirs, sans dépasser de plus de 0,3 m le point bas du passage (pied des piédroits)
+      let gl = 0;
+      if (fit) { gl = (B.gnd(g.x, o.dep / 2 + 1) + B.gnd(g.x, -o.dep / 2 - 1)) / 2; const lo = B.gndRange(g.x, 0, g.w / 2 - 0.9, o.dep / 2, 2).min; gl = Math.min(gl, lo + 0.3); }
+      gLv.push(gl);
+      B.group(0, gl, 0, 0, () => {
+        const gh = g.h || 9, top = Math.max(H + 4, gh + 6);
+        B.extrude(wall, arcadeShape(-g.w / 2, g.w / 2, gh + 0.01, [{ x: 0, w: g.w - 1.8, h: gh - 0.4 }]), o.dep, g.x, 0, -o.dep / 2);
+        B.box(wall, g.w, top - gh, o.dep + 1.2, g.x, gh, 0); B.box(P.stoneL, g.w + 1.2, 0.9, o.dep + 2.4, g.x, top, 0);
+        B.frustum(o.roofMat || P.zinc, g.w + 0.6, o.dep + 1.8, g.w * 0.45, o.dep * 0.4, 6.5, g.x, top + 0.9, 0);
+        if (B.hi) for (const sd of [1, -1]) B.group(g.x, 0, sd * (o.dep / 2 + 0.6), sd > 0 ? 0 : Math.PI, () => { B.win(0, gh + 2, 0.02, Math.min(3, g.w * 0.4), Math.max(2, top - gh - 4.5), { arch: true, lit: 0.7 }); B.extrude(P.stoneL, archRing(g.w / 2 - 0.9, 0.7), 0.3, 0, gh - 0.4 - (g.w / 2 - 0.9), 0); });
+        if (fit) B.group(g.x, 0, 0, 0, () => B.foot(wall, g.w / 2, o.dep / 2));
+      });
     }
   });
   for (const [a, b] of segs) if (b - a > 1.5) { const cx = (a + b) / 2; m.collide.box(x + cx * c, z - cx * s, (b - a) / 2 + 0.3, o.dep / 2 + 0.3, ry); }
-  for (const g of gates) m.collide.box(x + g.x * c, z - g.x * s, g.w / 2, o.dep / 2, ry, (g.h || 9) - 0.5);
+  gates.forEach((g, i) => m.collide.box(x + g.x * c, z - g.x * s, g.w / 2, o.dep / 2, ry, (g.h || 9) - 0.5 + (gLv[i] || 0)));
+  B.lastWing = { parts, gates: gLv };
   return H;
 }
 export function archRing(r, t) { const s = new THREE.Shape(); s.absarc(0, 0, r + t, 0, Math.PI, false); s.lineTo(-r, 0); s.absarc(0, 0, r, Math.PI, 0, true); s.closePath(); return s; }
 // Bâtiment sur cour : quatre ailes autour d'un rectangle w × d (dimensions extérieures), centré en (cx, cz).
 // o.gatesN/S/E/W : porches de chaque côté (N = -Z, S = +Z, E = +X, W = -X).
+// Rend les niveaux de chaque aile (B.lastWing) : { S, N, E, W }.
 export function court(m, cx, cz, w, d, o) {
-  const dp = o.dep;
-  wing(m, cx, cz + d / 2 - dp / 2, 0, { ...o, len: w, gates: o.gatesS });
-  wing(m, cx, cz - d / 2 + dp / 2, 0, { ...o, len: w, gates: o.gatesN });
-  wing(m, cx + w / 2 - dp / 2, cz, Math.PI / 2, { ...o, len: d - 2 * dp + 0.4, gates: o.gatesE });
-  wing(m, cx - w / 2 + dp / 2, cz, Math.PI / 2, { ...o, len: d - 2 * dp + 0.4, gates: o.gatesW });
+  const dp = o.dep, r = {};
+  wing(m, cx, cz + d / 2 - dp / 2, 0, { ...o, len: w, gates: o.gatesS }); r.S = m.B.lastWing;
+  wing(m, cx, cz - d / 2 + dp / 2, 0, { ...o, len: w, gates: o.gatesN }); r.N = m.B.lastWing;
+  wing(m, cx + w / 2 - dp / 2, cz, Math.PI / 2, { ...o, len: d - 2 * dp + 0.4, gates: o.gatesE }); r.E = m.B.lastWing;
+  wing(m, cx - w / 2 + dp / 2, cz, Math.PI / 2, { ...o, len: d - 2 * dp + 0.4, gates: o.gatesW }); r.W = m.B.lastWing;
+  return r;
 }
 // Pavillon à toit « à l'impériale » (Louvre, Hôtel de Ville…), façades avant/arrière ornées ; centré, face +Z.
+// Avec fitGround(m) : posé au point haut de son sol moins FIT_BURY, jupe jusqu'au sol ; rend ce niveau (0 sinon).
 export function pavilion(B, x, z, ry, o = {}) {
-  const w = o.w || 27, d = o.d || 25, H = o.h || 28, rm = o.roofMat || P.slate, wall = o.wall || P.stone;
-  B.group(x, 0, z, ry, () => {
-    B.box(wall, w, H + 3, d, 0, -3, 0); B.box(P.stoneL, w + 1.4, 1, d + 1.4, 0, H, 0); B.box(P.stoneD, w + 0.5, 1.2, d + 0.5, 0, 0, 0);
+  const w = o.w || 27, d = o.d || 25, H = o.h || 28, rm = o.roofMat || P.slate, wall = o.wall || P.stone, fit = B.fit && o.fit !== false;
+  let L = 0;
+  B.group(x, 0, z, ry, () => { if (fit) L = fitLevel(B, 0, 0, w / 2, d / 2); });
+  B.group(x, L, z, ry, () => {
+    if (fit) { B.box(wall, w, H, d, 0, 0, 0); B.foot(P.stoneD, w / 2 + 0.25, d / 2 + 0.25); } else B.box(wall, w, H + 3, d, 0, -3, 0);
+    B.box(P.stoneL, w + 1.4, 1, d + 1.4, 0, H, 0); B.box(P.stoneD, w + 0.5, 1.2, d + 0.5, 0, 0, 0);
     const rh = o.roofH || 9;
     B.frustum(rm, w, d, w * 0.55, d * 0.5, rh, 0, H + 1, 0); B.frustum(rm, w * 0.55, d * 0.5, w * 0.3, d * 0.2, rh * 0.28, 0, H + 1 + rh, 0);
     B.box(P.lead, w * 0.32, 0.8, d * 0.22, 0, H + 1 + rh * 1.28, 0);
@@ -803,4 +904,5 @@ export function pavilion(B, x, z, ry, o = {}) {
       }
     });
   });
+  return L;
 }

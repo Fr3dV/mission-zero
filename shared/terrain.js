@@ -2,9 +2,10 @@
 //
 // heightAt(x, z, y?) = relief de base de la ville + couche locale du module ville (berges, rampes, ponts, tranchées).
 //
-//  - Relief de base (baseHeightAt) :
-//      Paris    : plat (y = 0) sauf la butte Montmartre (formule analytique).
-//      autres   : grille d'altitudes chargée au démarrage (setHeightmap), sinon plat.
+//  - Relief de base (baseHeightAt) : grille d'altitudes de la ville (IGN RGE ALTI, CITY.files.terrain) chargée au
+//    démarrage (setHeightmap), pour TOUTES les villes. Sans grille (fichier absent, échec de chargement, tests Node) :
+//      Paris    : repli analytique, une simple butte Montmartre ;
+//      autres   : plat.
 //  - Couche locale (setHeightLayer) : enregistrée par le module ville. Elle reçoit la hauteur courante `y` de
 //    l'appelant (pieds, roues) pour choisir entre des surfaces SUPERPOSÉES (tablier de pont au-dessus d'une berge
 //    ou d'une rocade, trémie sous une place). Règle à respecter par la couche :
@@ -17,7 +18,7 @@ import { LANDMARK_BY_ID as PARIS_LM } from './cities/paris/landmarks.js';
 export const STEP_UP = 1.2; // marche maximale franchie sans changer de niveau (m)
 export const WATER_LEVEL = -4; // surface des fleuves et canaux par rapport au quai (y = 0 au bord de l'eau)
 
-// ---- Paris : butte Montmartre sous le Sacré-Cœur ----
+// ---- Paris, REPLI seulement si la grille est absente : butte Montmartre sous le Sacré-Cœur ----
 const M = PARIS_LM.sacrecoeur;
 const HILL_H = 38;
 const HILL_SIGMA = 380;
@@ -29,7 +30,7 @@ function parisHeight(x, z) {
   return HILL_H * Math.exp(-d2 / (2 * HILL_SIGMA * HILL_SIGMA));
 }
 
-// ---- Grille d'altitudes (autres villes) ----
+// ---- Grille d'altitudes (toutes les villes) ----
 // Format du fichier terrain : { x0, z0, cell, nx, nz, scale, data: [entiers] }
 //   hauteur(ix, iz) = data[iz * nx + ix] * scale (mètres) au point (x0 + ix * cell, z0 + iz * cell).
 // Les hauteurs sont relatives au niveau des quais (0 au bord de l'eau), pas des altitudes NGF.
@@ -51,8 +52,8 @@ function gridHeight(x, z) {
 const PARIS = CITY_ID === 'paris';
 /** Relief pur (sans la couche du module ville). */
 export function baseHeightAt(x, z) {
-  if (PARIS) return parisHeight(x, z);
-  return hm ? gridHeight(x, z) : 0;
+  if (hm) return gridHeight(x, z);
+  return PARIS ? parisHeight(x, z) : 0;
 }
 
 let layer = null;

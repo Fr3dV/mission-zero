@@ -1,20 +1,24 @@
 // Palais et édifices publics : Hôtel de Ville, Palais Bourbon, Luxembourg (Sénat), Institut de France, École militaire,
 // Palais-Royal (colonnes de Buren, galeries du jardin, Comédie-Française), Palais Brongniart, Bourse de commerce.
 import * as THREE from 'three';
-import { P, wing, court, pavilion, stairs, palaceWing, arcadeShape, domeLune } from '../kit.js';
+import { P, wing, court, pavilion, stairs, palaceWing, arcadeShape, domeLune, fitGround, fitLevel } from '../kit.js';
 
 const F3 = [{ h: 7, arch: true, w: 2.6, wh: 4.6, sill: 1 }, { h: 6.5, w: 2.1, wh: 4.2 }, { h: 5.5, w: 1.9, wh: 3 }];
 const lanternTop = (B, mat, x, y, z, r, h) => { B.cyl(P.stoneL, r, r * 1.1, h * 0.5, x, y, z, 10); B.dome(mat, r * 1.15, h * 0.3, x, y + h * 0.5, z, 10); B.cyl(P.gold, 0.06, 0.2, h * 0.35, x, y + h * 0.78, z, 5); };
 
 // ---------- Hôtel de Ville (143 × 80 m, néo-Renaissance) ----------
+// Relief (place de l'Hôtel-de-Ville en pente douce vers la Seine, ~1 m d'est en ouest) : ailes et pavillons calés
+// chacun sur son sol (fitGround), pavillon central posé sur le sien, statues et lucarnes au niveau de leur aile.
 function buildHotelDeVille(m) {
-  const { B } = m, W = 143, D = 80, RF = P.slate;
-  court(m, 0, 0, W, D, { dep: 20, floors: F3, bay: 4.8, roof: 'mansard', roofH: 9, roofMat: RF, pil: true });
+  const B = fitGround(m), W = 143, D = 80, RF = P.slate;
+  const r = court(m, 0, 0, W, D, { dep: 20, floors: F3, bay: 4.8, roof: 'mansard', roofH: 9, roofMat: RF, pil: true });
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) { pavilion(B, sx * (W / 2 - 10), sz * (D / 2 - 11), 0, { w: 22, d: 24, h: 24, roofH: 13, roofMat: RF }); m.collide.box(sx * (W / 2 - 10), sz * (D / 2 - 11), 11.6, 12.6); }
   for (const sx of [-1, 1]) { pavilion(B, sx * 28, D / 2 - 9, 0, { w: 15, d: 22, h: 24, roofH: 11, roofMat: RF }); m.collide.box(sx * 28, D / 2 - 9, 8, 11.5); }
   // pavillon central : horloge, campanile
-  B.group(0, 0, D / 2 - 8, 0, () => {
-    B.box(P.stone, 30, 30, 24, 0, -2, 0); B.box(P.stoneL, 31.4, 1, 25.4, 0, 28, 0); B.frustum(RF, 30, 24, 15, 9, 13, 0, 29, 0);
+  let LC = 0; B.group(0, 0, D / 2 - 8, 0, () => { LC = fitLevel(B, 0, 0, 15, 12); });
+  B.group(0, LC, D / 2 - 8, 0, () => {
+    if (B.fit) { B.box(P.stone, 30, 28, 24, 0, 0, 0); B.foot(P.stoneD, 15, 12); } else B.box(P.stone, 30, 30, 24, 0, -2, 0);
+    B.box(P.stoneL, 31.4, 1, 25.4, 0, 28, 0); B.frustum(RF, 30, 24, 15, 9, 13, 0, 29, 0);
     B.group(0, 0, 12.02, 0, () => {
       for (const x of [-9, 0, 9]) { B.win(x, 0.6, 0, 4.2, 6.5, { arch: true, mat: P.shadow, farMin: 0 }); B.win(x, 10, 0, 3.4, 7, { arch: true, lit: 1, farMin: 0 }); }
       B.box(P.stoneL, 9, 9, 1.2, 0, 21, 0.3); B.gable(P.deco, RF, 9.6, 3, 1.6, 0, 30, 0.3);
@@ -27,8 +31,9 @@ function buildHotelDeVille(m) {
   });
   m.collide.box(0, D / 2 - 8, 15.4, 12.6);
   if (B.hi) { // statues des personnalités dans les niches, lucarnes
-    for (const sx of [-1, 1]) for (let i = 0; i < 9; i++) B.statue(P.deco, sx * (38 + i * 2.6), 8, D / 2 + 0.5, 2.4);
-    for (const sz of [-1, 1]) for (let i = 0; i < 20; i++) B.frustum(RF, 2, 2, 0, 0, 4, -57 + i * 6, 28.5, sz * (D / 2 - 3));
+    const lv = (w) => w.parts[0][2];    // niveau de l'aile (sans porche : un seul tronçon)
+    for (const sx of [-1, 1]) for (let i = 0; i < 9; i++) B.statue(P.deco, sx * (38 + i * 2.6), 8 + lv(r.S), D / 2 + 0.5, 2.4);
+    for (const sz of [-1, 1]) for (let i = 0; i < 20; i++) B.frustum(RF, 2, 2, 0, 0, 4, -57 + i * 6, 28.5 + lv(sz > 0 ? r.S : r.N), sz * (D / 2 - 3));
   }
   return { height: 60 };
 }
@@ -57,17 +62,21 @@ function buildBourbon(m) {
 }
 
 // ---------- Palais du Luxembourg (Sénat) ----------
+// Relief (rue de Vaugirard ~2 m sous le jardin) : ailes et pavillons calés chacun sur leur sol (fitGround), le porche
+// de la rue de Vaugirard au sol moyen de ses deux seuils, la tour-porche sur ce porche, l'horloge sur son pavillon.
 function buildLuxembourg(m) {
-  const { B } = m, W = 90, D = 118, wall = { ...P.stone, c: P.stone.c.map((v) => v * 0.96) };
+  const B = fitGround(m), W = 90, D = 118, wall = { ...P.stone, c: P.stone.c.map((v) => v * 0.96) };
   const F = [{ h: 7.5, arch: true, w: 2.6, wh: 5, sill: 0.9 }, { h: 7, arch: true, w: 2.3, wh: 4.4 }, { h: 6.5, w: 2, wh: 3.6 }];
-  court(m, 0, 0, W, D, { dep: 16, floors: F, bay: 5, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true, wall, gatesN: [{ x: 0, w: 9, h: 10 }] });
+  const r = court(m, 0, 0, W, D, { dep: 16, floors: F, bay: 5, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true, wall, gatesN: [{ x: 0, w: 9, h: 10 }] });
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) { pavilion(B, sx * (W / 2 - 11), sz * (D / 2 - 13), 0, { w: 24, d: 28, h: 24, roofH: 9, wall }); m.collide.box(sx * (W / 2 - 11), sz * (D / 2 - 13), 12.6, 14.6); }
   // pavillon central côté jardin (horloge) et terrasse
-  pavilion(B, 0, D / 2 - 6, 0, { w: 26, d: 26, h: 27, roofH: 10, wall }); m.collide.box(0, D / 2 - 6, 13.6, 13.6);
-  B.group(0, 0, D / 2 + 7.02, 0, () => { B.add(new THREE.CircleGeometry(1.9, 16), P.stoneW, 0, 24, 0.9, 0, { jit: 0 }); B.add(new THREE.RingGeometry(1.9, 2.2, 16), P.gold, 0, 24, 0.92, 0, { jit: 0 }); });
-  // tour-porche à dôme sur la rue de Vaugirard
-  B.cyl(P.stone, 6, 6, 7, 0, 21.5, -D / 2 + 8, 16); B.cyl(P.stoneL, 6.6, 6.4, 0.7, 0, 28.5, -D / 2 + 8, 16); B.dome(P.slate, 6.2, 7, 0, 29.2, -D / 2 + 8, 16); lanternTop(B, P.slate, 0, 36, -D / 2 + 8, 1.2, 5);
-  if (B.hi) for (let i = 0; i < 8; i++) B.column(Math.sin(i * Math.PI / 4 + 0.39) * 6.3, 21.6, -D / 2 + 8 + Math.cos(i * Math.PI / 4 + 0.39) * 6.3, 0.4, 6.6, 'cor');
+  const LC = pavilion(B, 0, D / 2 - 6, 0, { w: 26, d: 26, h: 27, roofH: 10, wall }); m.collide.box(0, D / 2 - 6, 13.6, 13.6);
+  B.group(0, LC, D / 2 + 7.02, 0, () => { B.add(new THREE.CircleGeometry(1.9, 16), P.stoneW, 0, 24, 0.9, 0, { jit: 0 }); B.add(new THREE.RingGeometry(1.9, 2.2, 16), P.gold, 0, 24, 0.92, 0, { jit: 0 }); });
+  // tour-porche à dôme sur la rue de Vaugirard (au-dessus du porche)
+  B.group(0, r.N.gates[0] || 0, 0, 0, () => {
+    B.cyl(P.stone, 6, 6, 7, 0, 21.5, -D / 2 + 8, 16); B.cyl(P.stoneL, 6.6, 6.4, 0.7, 0, 28.5, -D / 2 + 8, 16); B.dome(P.slate, 6.2, 7, 0, 29.2, -D / 2 + 8, 16); lanternTop(B, P.slate, 0, 36, -D / 2 + 8, 1.2, 5);
+    if (B.hi) for (let i = 0; i < 8; i++) B.column(Math.sin(i * Math.PI / 4 + 0.39) * 6.3, 21.6, -D / 2 + 8 + Math.cos(i * Math.PI / 4 + 0.39) * 6.3, 0.4, 6.6, 'cor');
+  });
   return { height: 42 };
 }
 

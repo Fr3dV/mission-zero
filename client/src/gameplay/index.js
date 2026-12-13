@@ -21,7 +21,7 @@
 import { MISSIONS, MISSION_BY_ID, LEVELS } from '@shared/missions.js';
 import { PROPERTIES } from '@shared/properties.js';
 import { LANDMARKS } from '@shared/landmarks.js';
-import { baseHeightAt } from '@shared/terrain.js';
+import { baseHeightAt, STEP_UP } from '@shared/terrain.js';
 import { createMarkers, ICON } from './markers.js';
 import { createRoadIndex, createRouter, projectOnPath, isDrivable, isStreet, isWalkable } from './gps.js';
 import { createMissionRunner } from './missionRunner.js';
@@ -43,6 +43,9 @@ const HAND_SVG = '<svg viewBox="0 0 24 24" aria-label="Interagir"><path d="M8 12
 
 // Obstacles « mous » : un tronçon d'itinéraire hors chaussée peut les frôler (mobilier, voitures, marches).
 const SOFT_TAGS = { tree: 1, lamp: 1, feu: 1, banc: 1, morris: 1, kiosque: 1, metro: 1, terrasse: 1, dealer: 1, vehicle: 1, tram: 1, chute: 1, marche: 1 };
+// Objets à collectionner : rayon libre (m), hauteurs testées au-dessus du sol (pieds, hanches, épaules, tête), hauteur
+// sous plafond exigée, et distance du joueur sous laquelle on revérifie le point (collisions des tuiles posées autour de lui).
+const PICK_R = 0.5, PICK_DY = [0.3, 0.9, 1.8, 2.4], PICK_HEAD = 2.5, PICK_CHECK = 150;
 
 export function createGameplay(ctx) {
   const { bus, store } = ctx;
@@ -506,11 +509,43 @@ export function createGameplay(ctx) {
 
   // ---------------------------------------------------------------- à-côtés : objets à collectionner et découverte des monuments
   const CK = COLLECTIBLE || { name: 'Objet', found: 'Objet trouvé', color: '#ffd166', allFound: 'Collection complète !' };
-  const collectibles = (COLLECTIBLES || []).map((c) => {
-    if (c.snap === false) return { ...c, y: groundY(c.x, c.z) };
-    const p = accessPoint(c.x, c.z);
-    return { ...c, x: p.x, z: p.z, y: p.y };
-  });
+  /**
+   * Un objet posé au sol en (x, z, y) est-il ramassable ? Hors de l'eau, libre de toute collision du pied à la tête
+   * (rayon 0,5 m, de 0,3 à 2,4 m), sans plafond (tablier, plateforme, dalle) à moins de 2,5 m au-dessus.
+   */
+  function pickable(x, z, y) {
+    if (!fin(x) || !fin(z) || !fin(y)) return false;
+    try { if (ctx.world?.isWater?.(x, z)) return false; } catch { /* module ville indisponible */ }
+    try { for (const dy of PICK_DY) if (ctx.collision?.test?.(x, z, PICK_R, y + dy)) return false; } catch { /* sans collisions */ }
+    // heightAt(y') = la surface la plus haute à moins de STEP_UP au-dessus de y' : ici, la plus haute sous y + 2,5 m
+    try { const up = ctx.heightAt(x, z, y + PICK_HEAD - STEP_UP); if (fin(up) && up > y + 0.3) return false; } catch { /* relief indisponible */ }
+    return true;
+  }
+  /**
+   * Place un objet sur un point ramassable : le point voulu s'il l'est, sinon le plus proche (anneaux de 1,5 m jusqu'à
+   * 36 m) au même niveau que lui (2,5 m près), sinon le trottoir le plus proche. Le relief réel a fait tomber des
+   * points bruts dans des collisions (macaron du Trocadéro dans le bassin des jardins de Varsovie).
+   */
+  function settle(x0, z0, y0) {
+    if (pickable(x0, z0, y0)) return { x: x0, z: z0, y: y0 };
+    for (let r = 1.5; r <= 36; r += 1.5) {
+      const n = Math.max(8, Math.round((2 * Math.PI * r) / 1.5));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * 2 * Math.PI, x = x0 + Math.cos(a) * r, z = z0 + Math.sin(a) * r, y = groundY(x, z);
+        if (sameLevel(y, y0, 2.5) && pickable(x, z, y)) return { x, z, y };
+      }
+    }
+    const p = accessPoint(x0, z0);
+    return { x: p.x, z: p.z, y: p.y };
+  }
+  const placeCollectible = (c) => {
+    const at = c.snap === false ? { x: c.x0, z: c.z0, y: groundY(c.x0, c.z0) } : accessPoint(c.x0, c.z0);
+    const q = settle(at.x, at.z, at.y);
+    c.x = q.x; c.z = q.z; c.y = q.y;
+  };
+  // (x0, z0) = point d'origine des données ; (x, z, y) = point ramassable retenu, revérifié quand le joueur approche
+  // (les collisions des immeubles et du mobilier ne sont posées qu'autour de lui)
+  const collectibles = (COLLECTIBLES || []).map((c) => { const k = { ...c, x0: c.x, z0: c.z }; placeCollectible(k); return k; });
   function refreshExtras() {
     const found = save.data.found || [];
     markers.set('extras', collectibles.filter((c) => !found.includes(c.id)).map((c) => ({ x: c.x, z: c.z, y: c.y, color: CK.color || '#ffd166', icon: ICON.star, radius: 1.1, beamH: 7, beamR: 0.25, range: 170, iconSize: 1.1, iconY: 1.7 })));
@@ -524,8 +559,11 @@ export function createGameplay(ctx) {
     if (!welcomed) return;
     const p = playerPos();
     const d = save.data;
+    let moved = false;
     for (const c of collectibles) {
       if (d.found?.includes(c.id)) continue;
+      // collisions de la tuile posées depuis : l'objet est-il toujours ramassable ? sinon, on le déplace
+      if (Math.hypot(c.x - p.x, c.z - p.z) < PICK_CHECK && !pickable(c.x, c.z, c.y)) { placeCollectible(c); moved = true; }
       if (Math.hypot(c.x - p.x, c.z - p.z) < 3.2 && sameLevel(p.y, c.y, 4, c.x, c.z)) {
         d.found = [...(d.found || []), c.id];
         save.write();
@@ -537,6 +575,7 @@ export function createGameplay(ctx) {
         if (mine === collectibles.length) toast(CK.allFound, 'success');
       }
     }
+    if (moved) refreshExtras();
     for (const l of sights) {
       if (d.seen?.includes(l.id)) continue;
       if (Math.hypot(l.x - p.x, l.z - p.z) < l.radius + 70) {
@@ -735,6 +774,8 @@ export function createGameplay(ctx) {
     get personalCar() { return estate.personalCar; },
     /** Point de carte « Votre voiture » : { x, z, label, typeId } | null (voiture personnelle sortie et inoccupée). */
     get carPoint() { const v = estate.personalCar; return v && v.pos && ctx.vehicles?.list?.includes(v) && ctx.player?.vehicle !== v ? { x: v.pos.x, z: v.pos.z, label: 'Votre voiture', typeId: v.typeId } : null; },
+    /** Objets à collectionner de la ville, en lecture : [{ id, label, x, z, y (point ramassable retenu), found }]. */
+    get collectibles() { const f = save.data.found || []; return collectibles.map((c) => ({ id: c.id, label: c.label, x: c.x, z: c.z, y: c.y, found: f.includes(c.id) })); },
     get stats() { return { missionsDone: missions.missionsDone(), level: missions.level(), collectibles: collectibles.filter((c) => (save.data.found || []).includes(c.id)).length, collectiblesTotal: collectibles.length, collectibleName: CK.name, landmarksSeen: sights.filter((l) => (save.data.seen || []).includes(l.id)).length, landmarksTotal: sights.length }; },
     update(dt) {
       for (let i = 0; i < subs.length; i++) subs[i].update(dt);

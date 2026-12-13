@@ -243,6 +243,20 @@ export const BELVEDERES_BY_CITY = {
   toulouse: Array.isArray(TOULOUSE_PLACES.BELVEDERES) ? TOULOUSE_PLACES.BELVEDERES : [],
 };
 export function belvederesOf(city) { const l = own(BELVEDERES_BY_CITY, knownCity(city) || DEFAULT_CITY); return Array.isArray(l) ? l : []; }
+/**
+ * Sol précalculé sous les belvédères (shared/cities/<ville>/places.js, BELVEDERE_GROUND : { id: hauteur du sol en m }).
+ * Le serveur ne connaît pas le relief : sans cette table, h (hauteur AU-DESSUS du sol) était comparé à une hauteur
+ * ABSOLUE. Absent = 0 (sol au niveau des quais : comportement d'origine).
+ */
+export const BELV_GROUND_BY_CITY = {
+  paris: PARIS_PLACES.BELVEDERE_GROUND && typeof PARIS_PLACES.BELVEDERE_GROUND === 'object' ? PARIS_PLACES.BELVEDERE_GROUND : {},
+  toulouse: TOULOUSE_PLACES.BELVEDERE_GROUND && typeof TOULOUSE_PLACES.BELVEDERE_GROUND === 'object' ? TOULOUSE_PLACES.BELVEDERE_GROUND : {},
+};
+/** Hauteur du sol (m) au point (x, z) du belvédère `id` de la ville `city` (0 si non publiée). */
+export function belvGround(city, id) {
+  const g = +own(own(BELV_GROUND_BY_CITY, knownCity(city) || DEFAULT_CITY), id);
+  return Number.isFinite(g) ? g : 0;
+}
 function belvById(id) {
   if (typeof id !== 'string') return null;
   for (const list of Object.values(BELVEDERES_BY_CITY)) for (const b of Array.isArray(list) ? list : []) if (b && b.id === id) return b;
@@ -250,7 +264,8 @@ function belvById(id) {
 }
 /**
  * Découverte d'un belvédère (pur). `ctx` = { city: ville de la salle, pos: {x, z} connue du serveur, y: hauteur ABSOLUE du
- * dernier état, foot: dernier état à pied }. Refus : 'unknown', 'no_pos', 'too_far', 'too_low', 'done' (reward 0).
+ * dernier état, foot: dernier état à pied }. Exige
+ * y >= sol + h − 8 (sol = belvGround, h = hauteur de la plateforme au-dessus du sol). Refus : 'unknown', 'no_pos', 'too_far', 'too_low', 'done' (reward 0).
  * @returns {{ ok, reward, n (découverts dans la ville), total (entrées de la ville), code?, text?, delta?, reason?: 'belvédère', name? }}
  */
 export function seeBelvedere(p, id, ctx = {}) {
@@ -263,7 +278,8 @@ export function seeBelvedere(p, id, ctx = {}) {
   const pos = ctx.pos;
   if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return no('no_pos', 'Position inconnue.');
   if (Math.hypot(pos.x - b.x, pos.z - b.z) > SEEN_R) return no('too_far', 'Trop loin du belvédère.');
-  if (!ctx.foot || !Number.isFinite(ctx.y) || ctx.y < (+b.h || 0) - SEEN_Y_SLACK) return no('too_low', 'Montez jusqu\'au belvédère.');
+  // h = hauteur de la plateforme AU-DESSUS DU SOL ; ctx.y est absolu : on ajoute le sol précalculé du belvédère
+  if (!ctx.foot || !Number.isFinite(ctx.y) || ctx.y < belvGround(ctx.city, b.id) + (+b.h || 0) - SEEN_Y_SLACK) return no('too_low', 'Montez jusqu\'au belvédère.');
   if (seen.includes(id)) return no('done', 'Belvédère déjà découvert.');
   if (seen.length >= SEEN_BELV_MAX) seen.shift();
   seen.push(id);

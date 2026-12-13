@@ -51,11 +51,36 @@ const RATIOS = {
   7: [0.17, 0.28, 0.4, 0.53, 0.67, 0.83, 1],
 };
 const torque = (rpm) => 1 - 1.02 * (rpm - 0.7) * (rpm - 0.7);
-const gearForce = (R, i, rpm) => Math.min(1, 2 * Math.pow(R[0] / R[i], 0.85) * torque(rpm));
+// Effort à la roue d'un rapport, en part de spec.accel. gearTorque = couple réellement transmis (démultiplication
+// comprise : jusqu'à 2 en première) ; gearForce = ce même effort plafonné à 1, limite de motricité au démarrage sur le
+// plat (embrayage qui patine, antipatinage) : c'est elle qui fixe le 0-100 et la vitesse de pointe du catalogue. Le
+// surplus de couple des petits rapports ne sert qu'en côte (voir substep : réserve de couple).
+const gearTorque = (R, i, rpm) => 2 * Math.pow(R[0] / R[i], 0.85) * torque(rpm);
+const gearForce = (R, i, rpm) => Math.min(1, gearTorque(R, i, rpm));
 const pacF = (a) => Math.sin(1.5 * Math.atan(11 * a));   // avant : pic vers 9°, retombe à 0,71
 const pacR = (a) => Math.sin(1.38 * Math.atan(11 * a));  // arrière : retombée plus douce (dérive contrôlable)
 
 export const MAX_REVERSE = 12;
+/** Effort relatif de la marche arrière (part de spec.accel) à la vitesse av (m/s). */
+const reverseForce = (av) => clamp(1 - av / MAX_REVERSE, 0, 1) * 0.6;
+/** Couple démultiplié de la marche arrière (rapport voisin de la première : jusqu'à 2 × accel), réserve en côte comprise. */
+const reverseTorque = (av) => clamp(1 - av / MAX_REVERSE, 0, 1) * 2;
+/**
+ * Pente la plus raide d'une chaussée (pente moyenne sur la longueur de la caisse). Les rues les plus raides de Paris font
+ * 30 % (rue Drevet, relief IGN au pas de 30 m) ; au-delà, c'est un talus ou un mur : la réserve de couple en côte s'efface
+ * (entre MAX_GRADE et MAX_GRADE + 0,1) et le test de marche bloque une dénivelée plus forte que MAX_GRADE sur la longueur
+ * de la caisse (en plus des cassures de STEP_UP). Un véhicule ne gravit donc pas de talus qu'il ne gravissait pas avant le relief.
+ */
+export const MAX_GRADE = 0.4;
+/**
+ * Vitesse de pointe en marche arrière sur le plat (m/s) : équilibre entre reverseForce et la résistance au roulement
+ * plus la traînée. En descente, la marche arrière est plafonnée à cette vitesse (le conducteur retient la voiture).
+ */
+export function reverseTop(accel, cd) {
+  let lo = 0, hi = MAX_REVERSE;
+  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (accel * reverseForce(m) > 0.22 + cd * m * m) lo = m; else hi = m; }
+  return lo;
+}
 
 /** Marge (m) maximale au-delà de BOUNDS où s'arrête le monde praticable (tools/osm/build.mjs coupe les routes de Paris à BOUNDS + 100). */
 export const WORLD_EDGE = 100;
@@ -109,7 +134,7 @@ export function initPhysics(v, info, def) {
   v.phys = {
     a, b, L, hcg: 0.3 + s.height * 0.18, k2: a * b, kc2: (s.length * s.length + s.width * s.width) / 12,
     mass: MASS[s.id] || s.length * s.width * s.height * 130,
-    rear: set.rear, R, cd: (topF * s.accel) / (s.maxSpeed * s.maxSpeed),
+    rear: set.rear, R, cd: (topF * s.accel) / (s.maxSpeed * s.maxSpeed), revTop: 0, gfMax: 0,
     circ: [off, 0, -off], cr, reach: s.length * 0.5 + 0.3,
     steer: 0, ax: 0, ay: 0, shiftT: 0, rev: false, sleeping: true, crashT: 0, kinT: -1,
     spin: 0, slipR: 0, slipF: 0, lock: false, gx: 0, gz: 0, brakeOn: false,
@@ -122,6 +147,7 @@ export function initPhysics(v, info, def) {
   };
   // télémétrie de style (contrat v6) : driftAngle = angle de dérive lissé (rad, signé), airborne = roues décollées
   v.driftAngle = 0; v.airborne = false;
+  v.phys.revTop = reverseTop(s.accel, v.phys.cd);
 }
 
 /** Passe un véhicule en mode réveillé (après un choc, une prise en main…). */
@@ -129,8 +155,9 @@ export function wake(v) { v.phys.sleeping = false; }
 
 function gearbox(v, vf, throttle, h) {
   const p = v.phys, s = v.spec, av = Math.abs(vf);
-  if (p.rev) { v.gear = -1; v.rpm = s.electric ? av / s.maxSpeed : clamp(0.12 + av / (s.maxSpeed * 0.2) * 0.6 + throttle * 0.1, 0, 1); return clamp(1 - av / MAX_REVERSE, 0, 1) * 0.6; }
-  if (s.electric) { v.gear = 1; v.rpm = clamp(av / s.maxSpeed, 0, 1); return clamp(1.6 - 1.1 * v.rpm, 0, 1); }
+  // p.gfMax = effort que le rapport engagé peut fournir (couple démultiplié), au-delà du plafond de motricité renvoyé
+  if (p.rev) { v.gear = -1; v.rpm = s.electric ? av / s.maxSpeed : clamp(0.12 + av / (s.maxSpeed * 0.2) * 0.6 + throttle * 0.1, 0, 1); p.gfMax = reverseTorque(av); return reverseForce(av); }
+  if (s.electric) { v.gear = 1; v.rpm = clamp(av / s.maxSpeed, 0, 1); p.gfMax = Math.max(0, 1.6 - 1.1 * v.rpm); return clamp(1.6 - 1.1 * v.rpm, 0, 1); }
   const R = p.R, n = R.length;
   let g = clamp(v.gear, 1, n);
   if (p.shiftT > 0) p.shiftT -= h;
@@ -141,7 +168,9 @@ function gearbox(v, vf, throttle, h) {
   if (g === 1) rpm = Math.max(rpm, 0.13 + 0.42 * throttle);    // patinage de l'embrayage au démarrage
   const target = clamp(Math.max(0.12, rpm), 0, 1.02);
   v.rpm += (target - v.rpm) * Math.min(1, h * 22);
-  return p.shiftT > 0 ? 0 : gearForce(R, g - 1, Math.min(1, rpm));
+  if (p.shiftT > 0) { p.gfMax = 0; return 0; }
+  p.gfMax = gearTorque(R, g - 1, Math.min(1, rpm));
+  return Math.min(1, p.gfMax);
 }
 
 function substep(v, h, c, ctx) {
@@ -163,10 +192,18 @@ function substep(v, h, c, ctx) {
     else { const t = throttle; throttle = brake; brake = t; }
   } else if (brake > 0.05 && throttle < 0.05 && vf < 0.4) { p.rev = true; const t = throttle; throttle = brake; brake = t; }
   const dirSign = p.rev ? -1 : 1;
-  const gf = gearbox(v, vf, throttle, h);
+  const air = p.air;                                        // roues décollées : ni motricité, ni freinage, ni guidage
+  let gf = gearbox(v, vf, throttle, h);
+  // réserve de couple en côte : quand la pente s'oppose au sens de marche demandé (marche avant nez en haut, marche
+  // arrière nez en bas), le rapport engagé fournit en plus de l'effort du plat ce que réclame la pente, dans la limite de
+  // son couple démultiplié (première et marche arrière : jusqu'à 2 × accel). Sans elle, la pente franchissable
+  // plafonnait à (accel − 0,22) / g : 28 % pour un fourgon pompe-tonne (accel 3), moins que les 30 % de la rue Drevet.
+  // Elle s'efface au-delà de MAX_GRADE (talus : capacités d'avant le relief). Sur le plat et dans le sens de la descente,
+  // rien ne change (0-50, vitesse de pointe et recul du catalogue).
+  const climb = dirSign * p.slopeF;
+  if (!air && gf > 0 && climb > 0) gf = Math.min(Math.max(gf, p.gfMax), gf + (G * climb * clamp((MAX_GRADE + 0.1 - climb) / 0.1, 0, 1)) / s.accel);
   let thrust = throttle * s.accel * gf * (fxm ? fxm.power : 1);
   if (v.wrecked) thrust = 0;
-  const air = p.air;                                        // roues décollées : ni motricité, ni freinage, ni guidage
   if (air) thrust = 0;
   // charges par essieu (par unité de masse) avec transfert longitudinal
   const tr = clamp((p.ax * p.hcg) / p.L, -G * 0.3, G * 0.3);
@@ -211,16 +248,36 @@ function substep(v, h, c, ctx) {
   // pente : composante de la gravité le long de la chaussée (montée / descente) et en dévers (seulement en roulant :
   // à l'arrêt l'adhérence statique tient la voiture en travers de la pente)
   if (!air) {
-    nvf -= G * p.slopeF * h;
+    let gs = G * p.slopeF;                                   // > 0 : la pente retient la marche avant
+    if (throttle < 0.05 && av < 0.6 && Math.abs(vl) < 0.6) {
+      // maintien à l'arrêt (frein, frein à main, voiture garée ou conducteur qui ne touche à rien : maintien en côte
+      // des boîtes modernes) : les freins tiennent la pente dans la limite de leur adhérence (frein à main : essieu
+      // arrière seul). Avant, seuls le frein, le frein à main ou une voiture vide tenaient, et encore : le frein à
+      // main, visqueux à basse vitesse, laissait glisser à 2 km/h dans les rues de Montmartre.
+      const cap = hand ? mu * Nr : brake > 0.05 ? Math.min(brake * s.brake, mu * G) : mu * G;
+      gs = Math.sign(gs) * Math.max(0, Math.abs(gs) - cap);
+    } else if (p.rev && gs > 0) {
+      // marche arrière dans la descente : le conducteur retient la voiture, qui recule comme sur le plat
+      const cap = Math.min(s.brake, mu * G);
+      gs = Math.max(0, gs - cap);
+    }
+    nvf -= gs * h;
     if (av > 0.5) nvl -= G * p.slopeL * h;
   }
+  // marche arrière demandée (S) alors que la voiture avance (pente qui l'entraîne nez en bas, reste d'élan) : S freine ce
+  // mouvement, comme juste avant le passage en marche arrière. Sans cela, une voiture arrêtée par S dans une descente
+  // passait en marche arrière, perdait ses freins et dévalait nez en avant, compteur sur R (fourgon pompe-tonne rue
+  // Drevet : 17 km/h en 4 s depuis l'arrêt, 44 km/h en 8 s en freinant depuis 20 km/h).
+  if (p.rev && !air && nvf > 0) { nvf = Math.max(0, nvf - throttle * Math.min(s.brake, mu * G * 1.15) * h); if (throttle > 0.05 && nvf > 0.3) p.brakeOn = true; }
+  // marche arrière : jamais plus vite que sur le plat (descente comprise)
+  if (p.rev && !air && nvf < -p.revTop && nvf < vf) nvf = Math.min(vf, -p.revTop);
   let wx = fx * nvf + rx * nvl, wz = fz * nvf + rz * nvl;
   let nw = w + ((p.a * Fyf * cd - p.b * Fyr) / p.k2) * h;
   nw *= Math.exp(-0.5 * h);
 
-  // maintien à l'arrêt (frein, frein à main, voiture vide)
+  // maintien à l'arrêt (frein, frein à main, voiture vide, conducteur sans commande : voir la pente ci-dessus)
   const sp = Math.hypot(wx, wz);
-  if (!air && sp < 0.35 && throttle < 0.05 && (brake > 0.05 || hand || !hasDriver || Math.abs(p.slopeF) < 0.004)) { wx *= 0.5; wz *= 0.5; nw *= 0.5; if (sp < 0.05) { wx = 0; wz = 0; nw = 0; } }
+  if (!air && sp < 0.35 && throttle < 0.05) { wx *= 0.5; wz *= 0.5; nw *= 0.5; if (sp < 0.05) { wx = 0; wz = 0; nw = 0; } }
   // garde-fous
   const vmax = s.maxSpeed * 1.08;
   if (sp > vmax) { wx *= vmax / sp; wz *= vmax / sp; }
@@ -376,12 +433,17 @@ export function stepVehicle(v, dt, ctx) {
   if (!Number.isFinite(g)) g = y0;                           // couche de relief défaillante : on reste à la hauteur courante
   {
     // marche plus haute que STEP_UP sans rampe (quai, mur de soutènement, flanc de remblai) : infranchissable, jamais
-    // de téléportation verticale. On teste le centre et le point de la caisse le plus avancé dans le sens du mouvement.
+    // de téléportation verticale. On teste le centre et le point de la caisse le plus avancé dans le sens du mouvement,
+    // en deux tronçons (centre -> mi-chemin -> bout) : une CASSURE de plus de STEP_UP sur l'un d'eux bloque. Sur toute la
+    // longueur, la dénivelée tolérée est STEP_UP ou, pour une caisse longue, la pente MAX_GRADE : une échelle de 10 m à
+    // 30 % (1,46 m entre le centre et le pare-chocs, pente lisse) passe, un talus à 60 % ou plus reste infranchissable.
     const sp = Math.hypot(v.vel.x, v.vel.z);
     let blocked = g > y0 + STEP_UP + 0.02;
     if (!blocked && sp > 0.3) {
       const ux = v.vel.x / sp, uz = v.vel.z / sp, reach = Math.abs(ux * fx + uz * fz) * (s.length * 0.5 - 0.15) + Math.abs(ux * fz - uz * fx) * (s.width * 0.5 - 0.1);
-      blocked = hAt(v.pos.x + ux * reach, v.pos.z + uz * reach, y0) > y0 + STEP_UP + 0.02;
+      const hM = hAt(v.pos.x + ux * reach * 0.5, v.pos.z + uz * reach * 0.5, y0);
+      const hE = hAt(v.pos.x + ux * reach, v.pos.z + uz * reach, hM);
+      blocked = hM > y0 + STEP_UP + 0.02 || hE > hM + STEP_UP + 0.02 || hE > y0 + Math.max(STEP_UP, MAX_GRADE * reach) + 0.02;
     }
     if (blocked) {
       const nx = sp > 0.1 ? -v.vel.x / sp : 0, nz = sp > 0.1 ? -v.vel.z / sp : 0;

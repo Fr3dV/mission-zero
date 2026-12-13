@@ -237,7 +237,8 @@ export const COLLECTIBLES = [
 // ---- Belvédères (contrat v7, chantier V2) -------------------------------------------------------
 // Registre FERMÉ : { id, lm, name, h, x, z }. h = hauteur nominale de la plateforme au-dessus du SOL au point
 // (x, z) ; x, z = centre du monument. Les positions exactes des plateformes sont publiées à l'exécution par
-// le client (ctx.monuments.belvederes) ; le serveur ne lit que cette table (rayon de 80 m, y >= h − 8).
+// le client (ctx.monuments.belvederes) ; le serveur ne lit que cette table (rayon de 80 m, y >= sol + h − 8,
+// sol = BELVEDERE_GROUND ci-dessous, 0 par défaut).
 const BV = (id, lm, name, h, at = near(lm)) => ({ id, lm, name, h, x: at.x, z: at.z });
 export const BELVEDERES = [
   BV('bv_eiffel2', 'eiffel', 'Tour Eiffel — 2e étage', 116.3),
@@ -246,3 +247,12 @@ export const BELVEDERES = [
   BV('bv_notredame', 'notredame', 'Notre-Dame — tour sud', 69.0),
   BV('bv_sacrecoeur', 'sacrecoeur', 'Sacré-Cœur — galerie du dôme', 54.1),
 ];
+/**
+ * Hauteur du SOL (m, relief IGN, shared/world/paris/terrain.json) au point (x, z) d'un belvédère, précalculée pour le
+ * serveur qui ne charge pas le relief : il exige y >= sol + h − 8 (shared/economy.js, seeBelvedere). Publiée pour
+ * chaque belvédère dont le sol, dans le disque de 80 m, approche le seuil h − 8 : sans elle, un joueur à pied au pied
+ * du Sacré-Cœur (sol à 81-95 m) passait le contrôle sans monter. Les autres (Tour Eiffel 0,6 m, Arc 25 m,
+ * Notre-Dame 0 m ; Toulouse : 5 m au plus) restent au moins 5 m sous h − 8 : ce seuil seul les protège.
+ * shared/belvederes.test.js le vérifie et compare ces valeurs à la grille à 0,5 m près (à régénérer si le relief change).
+ */
+export const BELVEDERE_GROUND = { bv_sacrecoeur: 90.2 };

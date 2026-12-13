@@ -244,8 +244,9 @@ export function createVehicles(ctx) {
       if (Math.abs(hF - py) > lim) hF = py; if (Math.abs(hR - py) > lim) hR = py;
       tP = Math.atan2(hF - hR, hl * 2);
       ry = (hF + hR) * 0.5;                                  // la caisse repose sur ses deux essieux
-      if (s.lod) tR = 0;
-      else {
+      // roulis : dévers de la chaussée, aussi en version simplifiée (LOD) : le trafic est presque toujours au-delà de
+      // LOD_DIST (18 à 42 m) et restait à plat dans les rues en dévers du relief réel (jusqu'à 0,09 rad)
+      {
         let hD = heightAt(px + cy * ht, pz - sy * ht, py), hG = heightAt(px - cy * ht, pz + sy * ht, py);
         if (Math.abs(hD - py) > lim) hD = py; if (Math.abs(hG - py) > lim) hG = py;
         tR = Math.atan2(hD - hG, ht * 2);

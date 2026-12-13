@@ -1,7 +1,7 @@
 // Églises et édifices médiévaux : Conciergerie / Palais de Justice / Sainte-Chapelle, Saint-Sulpice, Saint-Eustache,
 // tour Saint-Jacques, Saint-Germain-des-Prés.
 import * as THREE from 'three';
-import { P, wing, stairs, ogiveShape, rose, ovoid } from '../kit.js';
+import { P, wing, stairs, perron, ogiveShape, rose, ovoid, fitGround } from '../kit.js';
 
 const F3 = [{ h: 7, arch: true, w: 2.6, wh: 4.6, sill: 1 }, { h: 6.5, w: 2.1, wh: 4.2 }, { h: 5.5, w: 1.9, wh: 3 }];
 // vaisseau d'église le long de -Z (façade en z0, chevet rond en z1) : nef haute, bas-côtés, toits, baies, arcs-boutants simples
@@ -65,15 +65,19 @@ function buildConciergerie(m) {
 const mat0 = (hex) => { const c = new THREE.Color(hex); return { c: [c.r, c.g, c.b], r: 0.5, m: 0.1, t: 0, g: 1 }; };
 
 // ---------- Saint-Sulpice : façade à deux ordres superposés, deux tours inégales (73 m au nord, 68 m au sud) ----------
+// Relief : la place Saint-Sulpice descend vers la façade (~0,6 m sous le parvis) ; le soubassement du portique
+// descend jusqu'au sol et les marches du parvis vont, travée par travée, jusqu'au pavé (perron).
 function buildSaintSulpice(m) {
-  const { B } = m, S = P.stone, ZF = 56;
+  const B = fitGround(m), S = P.stone, ZF = 56;
   nave(B, { z0: ZF - 14, z1: -36, w: 21, h: 32, aw: 52, ah: 15, S, RF: P.slate, rh: 8, bay: 7.4, fly: false });
   B.cyl(S, 7, 7, 16, 0, -3, -58, 16); B.dome(P.slate, 7.2, 4.5, 0, 13, -58, 16);                       // chapelle de la Vierge
   B.box(S, 56, 35, 15, 0, -3, -8); B.gable(S, P.slate, 16, 8, 56.4, 0, 32, -8, Math.PI / 2);          // transept
   for (const ry of [Math.PI / 2, -Math.PI / 2]) B.group(0, 0, -8, ry, () => { B.win(0, 14, 28.02, 5, 11, { arch: true, mat: P.vitrail, farMin: 0 }); B.win(0, 0.5, 28.02, 3.4, 7, { arch: true, mat: P.shadow, farMin: 0 }); for (const x of [-6.4, 6.4]) { B.column(x, 0.5, 28.6, 0.6, 12, 'dor'); B.column(x, 14, 28.6, 0.55, 11, 'ion'); } });
   // façade : portique dorique, loggia ionique
   B.box(S, 34, 27, 8, 0, -2, ZF - 10); for (const sx of [-1, 1]) B.box(S, 13, 27.6, 13.4, sx * 23, -2, ZF - 7.5); B.box(P.shadow, 34, 10.4, 0.2, 0, 1.4, ZF - 5.9, 0, { jit: 0 }); B.box(P.shadow, 34, 10, 0.2, 0, 14, ZF - 5.9, 0, { jit: 0 });
-  B.box(S, 60, 1.4, 14, 0, 0, ZF - 7.5); stairs(B, P.stoneL, 36, 7, 0.2, 0.4, 0, 0, ZF);
+  // avec relief : le soubassement va jusqu'au nez des marches (plus de fente de 0,5 m entre lui et le perron)
+  if (B.fit) { const g0 = Math.min(0, B.gndRange(0, ZF - 7.25, 30, 7.25, 5).min - 0.1); B.box(S, 60, 1.4 - g0, 14.5, 0, g0, ZF - 7.25); perron(B, P.stoneL, 36, 0, ZF, 1.4); }
+  else { B.box(S, 60, 1.4, 14, 0, 0, ZF - 7.5); stairs(B, P.stoneL, 36, 7, 0.2, 0.4, 0, 0, ZF); }
   for (let i = 0; i < 8; i++) { const x = -15.4 + i * 4.4; B.column(x, 1.4, ZF - 1.2, 0.72, 10.6, 'dor'); B.column(x, 14, ZF - 1.2, 0.62, 10, 'ion'); if (i > 0 && i < 7) { B.column(x, 1.4, ZF - 4.2, 0.72, 10.6, 'dor'); } }
   B.box(P.stoneL, 36, 2, 7.6, 0, 12, ZF - 3.2); B.box(P.stoneL, 59, 1.6, 14, 0, 24, ZF - 7.5); if (B.hi) for (let i = 0; i < 26; i++) B.box(P.stoneL, 0.3, 1.1, 0.3, -16.2 + i * 1.3, 25.6, ZF - 0.4, 0, { jit: 0 });
   // tours : nord (achevée, -X) et sud (inachevée, +X)

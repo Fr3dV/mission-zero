@@ -1,7 +1,7 @@
 // Basilique du Sacré-Cœur : travertin blanc, grand dôme ovoïde (83 m), quatre coupoles d'angle, porche à trois arches,
 // campanile (84 m) derrière le chevet, podium et grand escalier.
 import * as THREE from 'three';
-import { P, arcadeShape, stairs, ovoid } from '../kit.js';
+import { P, arcadeShape, ovoid, Water } from '../kit.js';
 
 // Rues qui traversent le dessin du square Louise-Michel (axes relevés sur le réseau OSM du jeu, repère local du
 // monument ; [demi-chaussée, trottoir, polyligne]). Le square s'arrête au bord de leurs trottoirs.
@@ -28,13 +28,136 @@ export function inStreet(x, z, pad = 0) {
   return false;
 }
 
+// Relief réel (grille IGN) : la butte descend de ≈ 4 m sous le podium (est plus bas que l'ouest) et de 25 à 35 % dans le
+// square. Podium, grand escalier et échiffres lisent m.ground : rien ne part plus d'un y local fixe (ancienne butte
+// analytique, plate devant la basilique). Les niveaux sont recalculés à chaque construction (grille régénérée comprise).
+const STAIR_Z0 = 42, STAIR_Z1 = 50;                                            // grand escalier : du podium au haut du square
+
+/** min / max du sol (fonction g) sur le rectangle local de centre (x, z), demi-côtés hw × hd, rotation ry ; pas ≤ 1 m. */
+export function groundSpan(g, x, z, hw, hd, ry = 0) {
+  const c = Math.cos(ry), s = Math.sin(ry), nx = Math.max(1, Math.ceil(hw)), nz = Math.max(1, Math.ceil(hd));
+  let lo = Infinity, hi = -Infinity;
+  for (let i = -nx; i <= nx; i++) for (let j = -nz; j <= nz; j++) {
+    const u = (hw * i) / nx, v = (hd * j) / nz, y = g(x + u * c + v * s, z - u * s + v * c);
+    if (y < lo) lo = y; if (y > hi) hi = y;
+  }
+  return { lo, hi };
+}
+/** Pente moyenne de l'axe du square (z = 50 → 215). Au-delà de STEEP_SLOPE, le square est en terrasses horizontales. */
+export const STEEP_SLOPE = 0.12;
+export const squareSlope = (g) => (g(0, 50) - g(0, 215)) / 165;
+
 export function buildSacreCoeur(m) {
-  const { B } = m, W = P.stoneW, WD = { ...P.stoneW, c: P.stoneW.c.map((v) => v * 0.9) }, PY = 2.4;
-  // podium + escalier
-  B.box(WD, 42, PY + 4, 78, 0, -4, 3); B.box(P.stoneL, 42.6, 0.4, 78.6, 0, PY - 0.4, 3);
-  stairs(B, P.stoneL, 30, 12, PY / 12, 0.55, 0, 0, 42);
-  for (const sx of [-1, 1]) B.box(WD, 2.4, PY + 1, 7, sx * 16.2, 0, 45.4);
-  m.collide.box(0, 3, 21.4, 39.4); m.collide.box(0, 45.4, 17.5, 3.6);
+  const { B } = m, W = P.stoneW, WD = { ...P.stoneW, c: P.stoneW.c.map((v) => v * 0.9) };
+  const gy = (x, z) => m.ground(x, z), span = (x, z, hw, hd, ry) => groundSpan(gy, x, z, hw, hd, ry);
+  // quadrilatère (a, b, c, d) dont la normale pointe vers (ox, oy, oz)
+  const face = (t, a, b, c, d, ox, oy, oz) => {
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    if (nx * ox + ny * oy + nz * oz < 0) t.push(...a, ...d, ...c, ...a, ...c, ...b); else t.push(...a, ...b, ...c, ...a, ...c, ...d);
+  };
+  // prisme à côtés verticaux sur le rectangle [x0, x1] × [z0, z1] : dessous yb(x, z), dessus yt(x, z) aux quatre coins
+  const prism = (mat, x0, x1, z0, z1, yb, yt, o) => {
+    const t = [], C = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], tp = C.map(([x, z]) => [x, yt(x, z), z]), bt = C.map(([x, z]) => [x, yb(x, z), z]);
+    face(t, tp[0], tp[1], tp[2], tp[3], 0, 1, 0); face(t, bt[0], bt[3], bt[2], bt[1], 0, -1, 0);
+    for (let k = 0; k < 4; k++) { const q = (k + 1) % 4, mx = (C[k][0] + C[q][0]) / 2 - (x0 + x1) / 2, mz = (C[k][1] + C[q][1]) / 2 - (z0 + z1) / 2; face(t, bt[k], bt[q], tp[q], tp[k], mx, 0, mz); }
+    B.tris(mat, t, 0, 0, 0, 0, o);
+  };
+  // Massif à dessus horizontal (topY) sur le rectangle [x0, x1] × [z0, z1] : murs dont le pied suit le sol (un sommet
+  // tous les `step` m au plus, à `dip` sous le sol le plus bas du demi-pas voisin), dessous en éventail sous le sol. Ni
+  // vide sous le mur, ni fondation profonde côté haut (ancien défaut : boîte fondée à plat au point le plus bas de
+  // l'emprise, 3 à 4 m sous le sol côté ouest). Rend le pied du mur le long de chaque côté : [[s, y], ...] par côté.
+  const block = (mat, x0, x1, z0, z1, topY, step = 6.5, dip = 0.4, o = { jit: 0.03 }) => {
+    const C = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], ring = [], t = [];
+    for (let k = 0; k < 4; k++) {
+      const [ax, az] = C[k], [bx, bz] = C[(k + 1) % 4], L = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(L / step));
+      for (let i = 0; i < n; i++) {
+        const f = i / n, x = ax + (bx - ax) * f, z = az + (bz - az) * f, h = L / n / 2;
+        let lo = Infinity; for (let d = -h; d <= h + 1e-6; d += h / 2) { const q = Math.min(1, Math.max(0, f + d / L)); lo = Math.min(lo, gy(ax + (bx - ax) * q, az + (bz - az) * q)); }
+        ring.push([x, Math.min(lo - dip, topY - 0.2), z]);
+      }
+    }
+    const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, cy = Math.min(...ring.map((p) => p[1]), gy(cx, cz) - dip) - 0.5;
+    face(t, [x0, topY, z0], [x1, topY, z0], [x1, topY, z1], [x0, topY, z1], 0, 1, 0);
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length], mx = (a[0] + b[0]) / 2 - cx, mz = (a[2] + b[2]) / 2 - cz;
+      face(t, a, b, [b[0], topY, b[2]], [a[0], topY, a[2]], mx, 0, mz);
+      const tri = [a, b, [cx, cy, cz]], ny = (b[2] - a[2]) * (cx - a[0]) - (b[0] - a[0]) * (cz - a[2]);
+      t.push(...a, ...(ny < 0 ? tri[1] : tri[2]), ...(ny < 0 ? tri[2] : tri[1]));                     // dessous, vers le bas
+    }
+    B.tris(mat, t, 0, 0, 0, 0, o);
+    return ring;
+  };
+  // ---- podium : dessus au moins 0,6 m au-dessus du sol le plus haut de son emprise ----
+  // Sur la vraie butte, le sol descend de ≈ 4 m de l'ouest (amont) à l'est et vers l'avant : le podium est la terrasse de
+  // la basilique, tenue par un MUR DE SOUTÈNEMENT (pied qui suit le sol, contreforts là où il dépasse 1,5 m, couronnement
+  // et balustrade pleine au bord) ; sur tout l'avant, le grand escalier et ses échiffres descendent jusqu'au sol.
+  const pod = span(0, 3, 21, 39), PY = Math.max(2.4, pod.hi + 0.6), PB = pod.lo - 0.5;
+  const PX = 21, PZ0 = -36, PZ1 = STAIR_Z0;
+  block(WD, -PX, PX, PZ0, PZ1, PY - 0.4); B.box(P.stoneL, 2 * PX + 0.6, 0.4, PZ1 - PZ0 + 0.3, 0, PY - 0.4, (PZ0 - 0.3 + PZ1) / 2);   // couronnement (sans débord sur l'escalier)
+  // balustrade pleine (0,9 m) sur les côtés et l'arrière ; dés et contreforts (en alternance tous les 6,5 m) dans la
+  // version proche
+  for (const [x, z, w, d] of [[-PX + 0.25, (PZ0 + PZ1) / 2, 0.5, PZ1 - PZ0], [PX - 0.25, (PZ0 + PZ1) / 2, 0.5, PZ1 - PZ0], [0, PZ0 + 0.25, 2 * PX, 0.5]]) {
+    B.box(P.stoneL, w, 0.75, d, x, PY, z); B.box(P.stoneL, w + 0.16, 0.15, d + (d > w ? 0 : 0.16), x, PY + 0.75, z, 0, { jit: 0.02 });
+  }
+  if (B.hi) {
+    for (const [i0, ox, oz] of [[0, 0, -1], [1, 1, 0], [3, -1, 0]]) {             // côtés -Z (arrière), +X (est), -X (ouest)
+      const [ax, az] = [[-PX, PZ0], [PX, PZ0], [PX, PZ1], [-PX, PZ1]][i0], [bx, bz] = [[-PX, PZ0], [PX, PZ0], [PX, PZ1], [-PX, PZ1]][(i0 + 1) % 4];
+      const L = Math.hypot(bx - ax, bz - az), n = Math.round(L / 6.5);
+      for (let i = 1; i < n; i++) {
+        const x = ax + ((bx - ax) * i) / n, z = az + ((bz - az) * i) / n;
+        if (i % 2 === 0) B.box(P.stoneL, ox ? 0.68 : 0.6, 1.05, oz ? 0.68 : 0.6, x - ox * 0.25, PY, z - oz * 0.25, 0, { jit: 0.02 });   // dé de la balustrade
+        const gb = Math.min(gy(x + ox * 0.35, z + oz * 0.35), gy(x, z)), h = PY - 0.7 - gb;
+        if (h > 1.5 && i % 2) B.box(WD, Math.abs(ox) ? 0.7 : 1.4, h + 0.4, Math.abs(oz) ? 0.7 : 1.4, x + ox * 0.35, gb - 0.4, z + oz * 0.35, 0, { jit: 0.03 });   // contrefort
+      }
+    }
+  }
+  // ---- grand escalier : toute la largeur du podium (échiffres à ses deux angles), du podium (z = 42) au sol (z = 50) ----
+  // Le sol du pied descend de ≈ 2 m d'ouest en est : chaque marche est horizontale dans le sens de la montée et sa hauteur
+  // varie linéairement en travers (cinq points, placés sur les cassures du sol), de sorte que la DERNIÈRE marche arrive partout au sol (à 2 cm près) au
+  // lieu de finir sur un ressaut de 1,5 m côté est. Contremarche de la dernière marche jusque sous le sol.
+  const SW = 18.6, EX = 19.8, foot = (x) => Math.max(gy(x, STAIR_Z1), gy(x, STAIR_Z1 - 0.4)) + 0.02;   // demi-largeur ; axe des échiffres (18,6 → 21)
+  // cinq points en travers : les deux rives, puis trois insérés là où le sol du pied s'écarte le plus de la ligne brisée
+  // (le relief bilinéaire a des cassures aux bords des mailles de 30 m)
+  const XS = [-SW, SW];
+  for (let r = 0; r < 3; r++) {
+    let best = 0, bx = 0;
+    for (let x = -SW + 0.5; x < SW; x += 0.5) {
+      let i = 0; while (XS[i + 1] < x) i++;
+      const d = Math.abs(foot(x) - (foot(XS[i]) + ((foot(XS[i + 1]) - foot(XS[i])) * (x - XS[i])) / (XS[i + 1] - XS[i])));
+      if (d > best && x - XS[i] > 2 && XS[i + 1] - x > 2) { best = d; bx = x; }
+    }
+    if (best > 0) { XS.push(bx); XS.sort((a, b) => a - b); } else XS.splice(1, 0, (XS[0] + XS[1]) / 2);
+  }
+  const gF = XS.map(foot);
+  const nS = Math.max(8, Math.round((PY - Math.min(...gF)) / 0.19)), run = (STAIR_Z1 - STAIR_Z0) / nS;
+  const lvl = (i, k) => PY - (k * (PY - gF[i])) / nS, zk = (k) => STAIR_Z0 + k * run;
+  const SB = span(0, (STAIR_Z0 + STAIR_Z1) / 2, SW, (STAIR_Z1 - STAIR_Z0) / 2).lo - 0.3;
+  {
+    const t = [], last = XS.map((x) => Math.min(gy(x, STAIR_Z1), gy(x, STAIR_Z1 - 0.4)) - 0.3);
+    if (B.far) {                                                                 // version lointaine : plan incliné (nez des marches)
+      const fF = gF.map((y) => y - 0.1);                                         // à 0,1 m sous le giron final : au ras du sol au pied
+      for (let i = 0; i < 4; i++) {
+        face(t, [XS[i], PY, STAIR_Z0], [XS[i + 1], PY, STAIR_Z0], [XS[i + 1], fF[i + 1], STAIR_Z1], [XS[i], fF[i], STAIR_Z1], 0, 1, 0);
+        face(t, [XS[i], fF[i], STAIR_Z1], [XS[i + 1], fF[i + 1], STAIR_Z1], [XS[i + 1], last[i + 1], STAIR_Z1], [XS[i], last[i], STAIR_Z1], 0, 0, 1);
+      }
+      for (const [i, s] of [[0, -1], [4, 1]]) face(t, [XS[i], PY, STAIR_Z0], [XS[i], fF[i], STAIR_Z1], [XS[i], SB, STAIR_Z1], [XS[i], SB, STAIR_Z0], s, 0, 0);
+    } else for (let k = 1; k <= nS; k++) {
+      for (let i = 0; i < 4; i++) {
+        face(t, [XS[i], lvl(i, k), zk(k - 1)], [XS[i + 1], lvl(i + 1, k), zk(k - 1)], [XS[i + 1], lvl(i + 1, k), zk(k)], [XS[i], lvl(i, k), zk(k)], 0, 1, 0);   // giron
+        face(t, [XS[i], lvl(i, k - 1), zk(k - 1)], [XS[i + 1], lvl(i + 1, k - 1), zk(k - 1)], [XS[i + 1], lvl(i + 1, k), zk(k - 1)], [XS[i], lvl(i, k), zk(k - 1)], 0, 0, 1);   // contremarche
+        if (k === nS) face(t, [XS[i], lvl(i, k), zk(k)], [XS[i + 1], lvl(i + 1, k), zk(k)], [XS[i + 1], last[i + 1], zk(k)], [XS[i], last[i], zk(k)], 0, 0, 1);
+      }
+      for (const [i, s] of [[0, -1], [4, 1]]) face(t, [XS[i], lvl(i, k), zk(k - 1)], [XS[i], lvl(i, k), zk(k)], [XS[i], SB, zk(k)], [XS[i], SB, zk(k - 1)], s, 0, 0);
+    }
+    B.tris(P.stoneL, t, 0, 0, 0, 0, { jit: 0.03 });
+  }
+  // échiffres : murs latéraux aux angles du podium, dessus 1 m au-dessus des marches de rive, pied qui suit le sol
+  for (const [sx, i] of [[-1, 0], [1, 4]]) {
+    const x = sx * EX;
+    prism(WD, x - 1.2, x + 1.2, STAIR_Z0 - 0.1, STAIR_Z1 + 0.3, (xx, z) => gy(xx, z) - 0.4, (xx, z) => (z < STAIR_Z1 ? PY + 1 : gF[i] + 1), { jit: 0.03 });
+  }
+  m.collide.box(0, (PZ0 + PZ1) / 2, PX + 0.4, (PZ1 - PZ0) / 2 + 0.4, 0, PB); m.collide.box(0, (STAIR_Z0 + 49.6) / 2, PX + 0.4, (49.6 - STAIR_Z0) / 2, 0, SB, PY + 1);
   const lantern = (x, y, z, r, h) => {
     B.cyl(W, r * 1.25, r * 1.25, h * 0.12, x, y, z, 12); B.cyl(P.shadow, r * 0.7, r * 0.7, h * 0.5, x, y + h * 0.12, z, 10);
     if (B.hi) for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4; B.cyl(W, r * 0.14, r * 0.14, h * 0.5, x + Math.sin(a) * r * 0.95, y + h * 0.12, z + Math.cos(a) * r * 0.95, 6); }
@@ -99,7 +222,7 @@ export function buildSacreCoeur(m) {
   });
   m.collide.circle(0, -9.5, 13.6); m.collide.box(0, -27, 5.8, 5.8);
   // ---- square Louise-Michel : gradins, escaliers et rampes épousant la pente, funiculaire à l'ouest ----
-  const gy = (x, z) => m.ground(x, z);
+  // (gy : défini en tête de la construction)
   // Bande au sol entre deux points, découpée en tronçons de 12 m au plus. Chaque tronçon est une boîte DÉFORMÉE : ses
   // huit sommets sont posés sur le relief (dessus à gy + lift + h, dessous à gy - 0,5 sous chacun des quatre coins), donc
   // le dessus épouse la pente au lieu d'être plat (ancien défaut : dalles flottant jusqu'à |Δgy| au-dessus du sol).
@@ -184,15 +307,92 @@ export function buildSacreCoeur(m) {
     }
     B.tris(P.stoneL, TOP, 0, 0, 0, 0, { jit: 0.02, up: true }); B.tris(P.stoneL, S, 0, 0, 0, 0, { jit: 0.02 });
   };
-  strip(P.pave, 0, 50, 0, 215, 14);                                            // escalier central
+  // Vraie butte (pente moyenne de l'axe > STEEP_SLOPE, ≈ 25 % sur la grille IGN, 33 % autour du milieu du square) :
+  // tout ce qui doit être horizontal l'est, par gradins qui suivent la pente.
+  //  - Paliers latéraux : deux bandes parallèles de 1,3 m (au lieu d'une dalle de 5 m qui dominait le sol de 2 m à son
+  //    bord aval), chacune en tronçons horizontaux sur lesquels le sol varie de 0,22 m au plus, séparés par des marches ; dessus à 4 cm
+  //    au-dessus du sol le plus haut du tronçon. Le moteur ne porte le joueur sur une dalle que 2 m au-dessus du relief
+  //    (world/roofs.js) : sur ces gradins il marche sur le relief, à 0,3 m au plus sous le dessus en moyenne (voir notes).
+  //  - Fontaine : cascade de huit bassins plats de 3 m (eau horizontale dans chacun, nappes entre bassins) au milieu de
+  //    l'escalier central, qui reste drapé et praticable de part et d'autre (ancienne vasque de 16 m : tambour de 6 m de
+  //    haut en aval, qui barrait l'axe).
+  //  - L'escalier central, les rampes, les murets et les voies du funiculaire restent drapés : ce sont des pentes.
+  // Sur une pente douce (ancienne butte analytique, tests purs), le dessin à fleur de sol ci-dessus est conservé.
+  const STEEP = squareSlope(gy) > STEEP_SLOPE;
+  // une emprise (rectangle local tourné de ry) touche-t-elle une rue ou son trottoir (à 0,3 m près) ?
+  const onStreet = (cx, cz, hw, hd, ry) => {
+    const c = Math.cos(ry), sn = Math.sin(ry), nv = Math.max(1, Math.ceil(hd));
+    for (const u of [-hw, 0, hw]) for (let j = -nv; j <= nv; j++) { const v = (hd * j) / nv; if (inStreet(cx + u * c + v * sn, cz - u * sn + v * c, 0.3)) return true; }
+    return false;
+  };
+  // dalle horizontale en gradins de (x0, z0) à (x1, z1), largeur w, décalée de `off` en travers (vers l'aval, +z) :
+  // tronçons d'au plus maxDrop de dénivelé du sol (12 m au plus), dessus à h au-dessus du sol le plus haut de
+  // l'emprise ; faces latérales et bouts jusqu'à 0,3 m sous le sol à chaque coin (pas de dessous : il est sous le sol).
+  // Un tronçon qui touche une rue ou son trottoir n'est pas dessiné (la terrasse s'arrête au bord du trottoir).
+  const flat = (mat, x0, z0, x1, z1, w, h, maxDrop, off = 0, back = true) => {
+    const L = Math.hypot(x1 - x0, z1 - z0), ux = (x1 - x0) / L, uz = (z1 - z0) / L, ry = Math.atan2(ux, uz);
+    const nx = ux > 0 ? -uz : uz, nz = Math.abs(ux);                            // travers, vers l'aval
+    x0 += nx * off; z0 += nz * off; x1 += nx * off; z1 += nz * off;
+    const t = [], px = nx * w / 2, pz = nz * w / 2;
+    // découpe adaptée au relief : un tronçon s'arrête dès que le sol varie de plus de maxDrop le long de son bord amont
+    // ou de son bord aval (marches plus fréquentes là où la pente en long est forte)
+    const pf = (sc) => { const cx = x0 + ux * sc, cz = z0 + uz * sc; return [gy(cx - px, cz - pz), gy(cx + px, cz + pz)]; };
+    const cuts = [0]; let r = null;                                             // r : [min, max] du sol le long de chaque bord
+    for (let sc = 0; sc <= L; sc += 0.5) {
+      const [a, b] = pf(sc), r2 = r ? [Math.min(r[0], a), Math.max(r[1], a), Math.min(r[2], b), Math.max(r[3], b)] : [a, a, b, b];
+      if (sc - cuts[cuts.length - 1] > 0.6 && (Math.max(r2[1] - r2[0], r2[3] - r2[2]) > maxDrop || sc - cuts[cuts.length - 1] > 12)) { cuts.push(sc - 0.25); r = [a, a, b, b]; } else r = r2;
+    }
+    if (L - cuts[cuts.length - 1] < 0.6 && cuts.length > 1) cuts.pop(); cuts.push(L);
+    const n = cuts.length - 1, ys = [];
+    for (let i = 0; i < n; i++) { const d = cuts[i + 1] - cuts[i], sc = (cuts[i] + cuts[i + 1]) / 2, cx = x0 + ux * sc, cz = z0 + uz * sc; ys.push(onStreet(cx, cz, w / 2, d / 2, ry) ? null : span(cx, cz, w / 2, d / 2, ry).hi + h); }
+    for (let i = 0; i < n; i++) {
+      const y = ys[i]; if (y === null) continue;
+      const sa = cuts[i] - 0.01, sb = cuts[i + 1] + 0.01, cx = x0 + ux * (sa + sb) / 2, cz = z0 + uz * (sa + sb) / 2, ax = x0 + ux * sa, az = z0 + uz * sa, bx = x0 + ux * sb, bz = z0 + uz * sb;
+      const c = [[ax - px, az - pz], [bx - px, bz - pz], [bx + px, bz + pz], [ax + px, az + pz]], top = c.map(([x, z]) => [x, y, z]), bot = c.map(([x, z]) => [x, Math.min(gy(x, z) - 0.3, y - 0.1), z]);
+      face(t, top[0], top[1], top[2], top[3], 0, 1, 0);
+      // côtés en long (côté amont omis pour la bande aval : caché dans la bande amont, plus haute) ; bouts seulement là
+      // où le voisin est plus bas (sinon cachés dans le voisin)
+      for (const k of back ? [0, 2] : [2]) { const q = (k + 1) % 4; face(t, bot[k], bot[q], top[q], top[k], (c[k][0] + c[q][0]) / 2 - cx, 0, (c[k][1] + c[q][1]) / 2 - cz); }
+      for (const [k, j] of [[1, i + 1], [3, i - 1]]) { if (j >= 0 && j < n && ys[j] !== null && ys[j] > y) continue; const q = (k + 1) % 4; face(t, bot[k], bot[q], top[q], top[k], (c[k][0] + c[q][0]) / 2 - cx, 0, (c[k][1] + c[q][1]) / 2 - cz); }
+    }
+    if (t.length) B.tris(mat, t, 0, 0, 0, 0, { jit: 0.03 });
+  };
+  // cascade : bassins plats de CZ0 à CZ1 (largeur 2 × CW) ; eau à 0,15 m au-dessus du sol le plus haut de chaque bassin,
+  // pierre fondée 0,3 m sous le plus bas (aucun vide), rebords latéraux et seuil aval ; collision bornée par bassin
+  // (du pied au rebord + 0,6 m) : on longe la cascade par l'escalier, à 3,8 m de l'axe.
+  const CZ0 = 116, CZ1 = 140, CN = 8, CW = 3.2;
+  const cascade = () => {
+    const bs = [], wat = [], W = B.hi ? new Water() : null;
+    for (let k = 0; k < CN; k++) {
+      const za = CZ0 + ((CZ1 - CZ0) * k) / CN, zb = CZ0 + ((CZ1 - CZ0) * (k + 1)) / CN, zc = (za + zb) / 2, hd = (zb - za) / 2;
+      const sp = span(0, zc, CW, hd), wy = sp.hi + 0.15, b = sp.lo - 0.3;
+      bs.push({ za, zb, wy });
+      B.box(P.stoneL, 2 * CW, wy - 0.04 - b, zb - za, 0, b, zc, 0, { jit: 0.02 });
+      wat.push(-CW + 0.4, wy, za + (k ? 0.02 : 0.4), CW - 0.4, wy, za + (k ? 0.02 : 0.4), CW - 0.4, wy, zb - 0.3, -CW + 0.4, wy, za + (k ? 0.02 : 0.4), CW - 0.4, wy, zb - 0.3, -CW + 0.4, wy, zb - 0.3);
+      if (B.hi) {
+        for (const sx of [-1, 1]) B.box(P.stoneL, 0.4, 0.29, zb - za, sx * (CW - 0.2), wy - 0.04, zc, 0, { jit: 0.02 });
+        B.box(P.stoneL, 2 * CW - 0.8, 0.12, 0.3, 0, wy - 0.04, zb - 0.15, 0, { jit: 0.02 });                 // seuil aval (l'eau déborde)
+        if (!k) B.box(P.stoneL, 2 * CW - 0.8, 0.29, 0.4, 0, wy - 0.04, za + 0.2, 0, { jit: 0.02 });         // rebord amont
+        else W.sheet(-CW + 0.5, za + 0.03, CW - 0.5, za + 0.03, bs[k - 1].wy + 0.08, wy + 0.02, 6);       // nappe du bassin amont
+      }
+      m.collide.box(0, zc, CW, hd, 0, b, wy + 0.6);
+    }
+    B.tris(P.water, wat, 0, 0, 0, 0, { jit: 0, up: true });
+    if (W) m.add(W.mesh(m.kit, 'sacrecoeur:eau'));
+  };
+  strip(P.pave, 0, 50, 0, 215, 14);                                            // escalier central (cascade posée dessus)
   for (const z of [78, 112, 146, 180]) {                                       // terrasses : murets, balustres, paliers
     // murets : bloquants partout où ils sont dessinés ; raccourcis au bord des trottoirs et à 2,8 m du bout côté rampe
-    for (const sx of [-1, 1]) { strip(P.stoneD, sx * 9, z, sx * 62, z + 4, 1.1, 0.75, 0.02, { clearEnd: 2.8 }); strip(P.pave, sx * 9, z + 5, sx * 60, z + 9, 5); }
-    strip(P.stoneL, -7, z - 2.2, 7, z - 2.2, 2.2, 0.22);
+    for (const sx of [-1, 1]) {
+      strip(P.stoneD, sx * 9, z, sx * 62, z + 4, 1.1, 0.75, 0.02, { clearEnd: 2.8 });
+      if (STEEP) for (const off of [-1.85, -0.55]) flat(P.pave, sx * 9, z + 5, sx * 60, z + 9, 1.3, 0.04, B.far ? 0.4 : 0.22, off, off < -1);
+      else strip(P.pave, sx * 9, z + 5, sx * 60, z + 9, 5);
+    }
+    if (STEEP) flat(P.stoneL, -7, z - 2.2, 7, z - 2.2, 1.4, 0.22, B.far ? 0.6 : 0.22); else strip(P.stoneL, -7, z - 2.2, 7, z - 2.2, 2.2, 0.22);
     if (B.hi) for (const sx of [-1, 1]) { B.cyl(P.stoneL, 0.5, 0.6, 1.5, sx * 8.2, gy(sx * 8.2, z) , z, 8); B.sphere(P.stoneL, 0.55, sx * 8.2, gy(sx * 8.2, z) + 1.9, z, 8); }
   }
   for (const sx of [-1, 1]) { strip(P.pave, sx * 62, 66, sx * 66, 205, 4.5); strip(P.pave, sx * 20, 58, sx * 62, 66, 4.5); }   // rampes latérales
-  basin(0, 128);
+  if (STEEP) cascade(); else basin(0, 128);
   // funiculaire : deux voies, deux cabines, gares haute et basse. Les voies sont dessinées d'un seul tenant ; chaque
   // cabine (bloquante) est garée au plus près de sa position nominale, hors des rues et de leurs trottoirs (au besoin
   // à quai, sous l'auvent d'une gare : la voie croise la rue Saint-Éleuthère et son large trottoir).
@@ -200,12 +400,23 @@ export function buildSacreCoeur(m) {
   // rails à fleur de ballast (dessus à gy + 0,12, ballast à gy + 0,10), sans collision (anciennes poutres de 0,45 m)
   for (const dx of [-2.2, 2.2]) for (const r of [-0.72, 0.72]) strip(P.ironD, FX + dx + r, 52, FX + dx + r, 196, 0.14, 0.06, 0.06);
   strip(P.paveD, FX, 52, FX, 196, 9.5, 0.08, 0.02);
+  // cabine inclinée comme la voie : chaque coin à 0,5 m au-dessus du sol sous lui (côtés verticaux)
   const cabin = (dx, z0) => {
     const x = FX + dx, clear = (z) => z > 41 + 3.3 && z < 207 - 3.3 && [-1.5, 0, 1.5].every((ox) => [-3.3, -1.1, 1.1, 3.3].every((oz) => !inStreet(x + ox, z + oz, 0.4)));
     let z = z0; for (let d = 0; d <= 144; d += 0.5) { if (clear(z0 + d)) { z = z0 + d; break; } if (clear(z0 - d)) { z = z0 - d; break; } }
-    const y = gy(x, z) + 0.5; B.box(P.stoneW, 2.6, 2.7, 6.2, x, y, z); B.box(P.glass, 2.66, 1.1, 5.6, x, y + 1.2, z, 0, { jit: 0 }); B.box({ ...P.glass, c: [0.05, 0.25, 0.5], r: 0.5 }, 2.66, 0.5, 6.24, x, y + 0.3, z, 0, { jit: 0 }); m.collide.box(x, z, 1.5, 3.3);
+    const on = (y0) => (xx, zz) => gy(xx, zz) + y0, sp = span(x, z, 1.3, 3.1);
+    prism(P.stoneW, x - 1.3, x + 1.3, z - 3.1, z + 3.1, on(0.5), on(3.2), { jit: 0.05 });
+    prism(P.glass, x - 1.33, x + 1.33, z - 2.8, z + 2.8, on(1.7), on(2.8), { jit: 0 });
+    prism({ ...P.glass, c: [0.05, 0.25, 0.5], r: 0.5 }, x - 1.33, x + 1.33, z - 3.12, z + 3.12, on(0.8), on(1.3), { jit: 0 });
+    m.collide.box(x, z, 1.5, 3.3, 0, sp.lo - 0.3, sp.hi + 3.3);
   };
   cabin(-2.2, 84); cabin(2.2, 158);
-  for (const [z, d] of [[45, 12], [203, 12]]) { const y = gy(FX, z); B.box(P.steel, 11, 0.4, d, FX, y + 5, z); for (const sx of [-1, 1]) for (const sz of [-1, 1]) { B.cyl(P.steel, 0.2, 0.2, 5, FX + sx * 5, y, z + sz * (d / 2 - 0.6), 6); m.collide.circle(FX + sx * 5, z + sz * (d / 2 - 0.6), 0.4); } B.box(P.glass, 10.6, 2.4, 0.15, FX, y + 2.4, z + (z < 100 ? -d / 2 + 0.3 : d / 2 - 0.3), 0, { jit: 0 }); }
+  // gares : auvent à 5 m au-dessus du sol de l'axe, poteaux depuis le sol sous chacun, paroi vitrée côté amont
+  for (const [z, d] of [[45, 12], [203, 12]]) {
+    const y = gy(FX, z); B.box(P.steel, 11, 0.4, d, FX, y + 5, z);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) { const px = FX + sx * 5, pz = z + sz * (d / 2 - 0.6), gp = gy(px, pz) - 0.2; B.cyl(P.steel, 0.2, 0.2, y + 5 - gp, px, gp, pz, 6); m.collide.circle(px, pz, 0.4, gp, y + 5.4); }
+    const zp = z - d / 2 + 0.3, gp = Math.max(...[-5, 0, 5].map((dx) => gy(FX + dx, zp))) + 0.3;
+    B.box(P.glass, 10.6, y + 4.9 - gp, 0.15, FX, gp, zp, 0, { jit: 0 });
+  }
   return { height: 86 };
 }

@@ -98,6 +98,9 @@ export function createRoadNet(ctx, profile) {
     if (r._ele) { se0[s] = r._ele[k]; se1[s] = r._ele[k + 1]; }
     eachCell(s, (c) => { cellStart[c + 1]++; });
   }
+  // longueur et direction unitaire de chaque segment (rayCapsule, lineCapsule : mêmes valeurs, calculées une fois)
+  const sL = new Float64Array(nSeg), sux = new Float64Array(nSeg), suz = new Float64Array(nSeg);
+  for (let s = 0; s < nSeg; s++) { const ux0 = sbx[s] - sax[s], uz0 = sbz[s] - saz[s], L = Math.hypot(ux0, uz0); sL[s] = L; if (L > 1e-6) { sux[s] = ux0 / L; suz[s] = uz0 / L; } }
   for (let c = 0; c < gw * gh; c++) cellStart[c + 1] += cellStart[c];
   const cellItems = new Int32Array(cellStart[gw * gh]);
   { const fill = cellStart.slice(0, gw * gh); for (let s = 0; s < nSeg; s++) eachCell(s, (c) => { cellItems[fill[c]++] = s; }); }
@@ -416,7 +419,7 @@ export function createRoadNet(ctx, profile) {
   }
   /** Entrée du rayon (x, z) + t·(dx, dz), t ≤ tMax, dans la capsule de rayon R du segment s (Infinity si aucune). */
   function rayCapsule(s, x, z, dx, dz, R, tMax) {
-    const ax = sax[s], az = saz[s], bx = sbx[s], bz = sbz[s], ux0 = bx - ax, uz0 = bz - az, L = Math.hypot(ux0, uz0);
+    const ax = sax[s], az = saz[s], bx = sbx[s], bz = sbz[s], L = sL[s];
     let tin = Infinity;
     // disques des extrémités
     for (let k = 0; k < 2; k++) {
@@ -427,7 +430,7 @@ export function createRoadNet(ctx, profile) {
     }
     // rectangle du segment (dalles en u et en v)
     if (L > 1e-6) {
-      const ux = ux0 / L, uz = uz0 / L, pu = (x - ax) * ux + (z - az) * uz, pv = (x - ax) * -uz + (z - az) * ux, du = dx * ux + dz * uz, dv = dx * -uz + dz * ux;
+      const ux = sux[s], uz = suz[s], pu = (x - ax) * ux + (z - az) * uz, pv = (x - ax) * -uz + (z - az) * ux, du = dx * ux + dz * uz, dv = dx * -uz + dz * ux;
       let lo = 0, hi = tMax;
       if (Math.abs(dv) < 1e-9) { if (pv < -R || pv > R) hi = -1; } else { let t1 = (-R - pv) / dv, t2 = (R - pv) / dv; if (t1 > t2) { const q = t1; t1 = t2; t2 = q; } if (t1 > lo) lo = t1; if (t2 < hi) hi = t2; }
       if (Math.abs(du) < 1e-9) { if (pu < 0 || pu > L) hi = -1; } else { let t1 = -pu / du, t2 = (L - pu) / du; if (t1 > t2) { const q = t1; t1 = t2; t2 = q; } if (t1 > lo) lo = t1; if (t2 < hi) hi = t2; }
@@ -514,9 +517,9 @@ export function createRoadNet(ctx, profile) {
       const sq = Math.sqrt(disc), u0 = (-bb - sq) / D2, u1 = (-bb + sq) / D2;
       if (u0 < lo) lo = u0; if (u1 > hi) hi = u1;
     }
-    const ux0 = bx - ax, uz0 = bz - az, L = Math.hypot(ux0, uz0);
+    const L = sL[s];
     if (L > 1e-6) {
-      const ux = ux0 / L, uz = uz0 / L;
+      const ux = sux[s], uz = suz[s];
       const pu = (px - ax) * ux + (pz - az) * uz, pv = -(px - ax) * uz + (pz - az) * ux, du = Dx * ux + Dz * uz, dv = -Dx * uz + Dz * ux;
       let a0 = -Infinity, a1 = Infinity;
       if (Math.abs(dv) < 1e-12) { if (pv <= -rho || pv >= rho) a1 = -Infinity; } else { let t1 = (-rho - pv) / dv, t2 = (rho - pv) / dv; if (t1 > t2) { const t = t1; t1 = t2; t2 = t; } a0 = t1; a1 = t2; }

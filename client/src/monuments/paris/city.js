@@ -1,7 +1,7 @@
 // Repères urbains : colonne Vendôme, Flamme de la Liberté, statues équestres (Henri IV, Louis XIV, Jeanne d'Arc),
 // Moulin Rouge (ailes tournantes, lumineuses la nuit), gares Saint-Lazare et du Nord.
 import * as THREE from 'three';
-import { P, mat, wing, pavilion, arcadeShape, rng } from '../kit.js';
+import { P, mat, wing, pavilion, arcadeShape, rng, fitGround, fitLevel, perron } from '../kit.js';
 
 // statue équestre : cheval + cavalier, longueur ≈ 2,6 s, hauteur ≈ 3 s ; pieds à y, regarde vers +Z
 function equestrian(B, mt, x, y, z, s, ry = 0, rear = false) {
@@ -72,6 +72,7 @@ function buildJeanneDArc(m) {
 // ---------- Moulin Rouge ----------
 function buildMoulinRouge(m) {
   const { B, kit, far } = m, red = mat(0xb5121b, 0.5, 0.1, 0, 1.5), redD = mat(0x7d0f15, 0.6, 0, 0, 0.9), lamp = mat(0xfff0b8, 0.4, 0, 0, 2);
+  if (fitGround(m).fit) B.foot(redD, 13, 7);    // relief (pente de Montmartre) : soubassement jusqu'au trottoir en contrebas
   B.box(redD, 26, 9, 14, 0, 0, 0); B.box(mat(0x2a2326, 0.8, 0, 0, 0.3), 26, 5, 14, 0, 9, 0); B.box(red, 26.6, 0.7, 14.6, 0, 8.6, 0, 0, { jit: 0 });
   B.box(red, 18, 3.4, 0.5, 2, 9.8, 7.2, 0, { jit: 0 }); B.box(lamp, 15, 1.5, 0.2, 2, 10.75, 7.5, 0, { jit: 0 });                               // enseigne « MOULIN ROUGE »
   B.box(P.shadow, 8, 4.4, 0.3, 2, 0, 7.05, 0, { jit: 0 }); B.box(lamp, 9, 0.5, 1.6, 2, 4.6, 7.9, 0, { jit: 0 });
@@ -94,36 +95,76 @@ function buildMoulinRouge(m) {
 function moulinMat(kit) { return kit._moulin || (kit._moulin = new THREE.MeshStandardMaterial({ color: 0xc0141d, roughness: 0.5, emissive: 0xff2a20, emissiveIntensity: 0.15, side: THREE.DoubleSide })); }
 
 // ---------- gares : bâtiment de façade + halles métalliques ----------
+// Relief (fitGround) : chaque travée de halle est posée au point haut de son sol (moins 0,3 m) ; ses poteaux, son
+// mur du fond et les murs latéraux descendent jusqu'au sol en contrebas (le faisceau des voies monte vers l'arrière).
+// Rend les niveaux des travées.
 function sheds(m, x0, x1, z0, z1, n, h, rise) {
-  const { B } = m, w = (x1 - x0) / n, L = z0 - z1, zc = (z0 + z1) / 2, glass = mat(0x9db6c0, 0.12, 0.4, 0, 2);
+  const { B } = m, w = (x1 - x0) / n, L = z0 - z1, zc = (z0 + z1) / 2, glass = mat(0x9db6c0, 0.12, 0.4, 0, 2), fit = B.fit;
+  const lv = []; for (let i = 0; i < n; i++) lv.push(fit ? fitLevel(B, x0 + (i + 0.5) * w, zc, w / 2, L / 2) : 0);
+  const K = B.far ? 2 : 6;
   for (let i = 0; i < n; i++) {
-    const x = x0 + (i + 0.5) * w;
-    B.gable(P.steel, P.zinc, w, rise, L, x, h, zc); B.box(glass, w * 0.34, 0.12, L - 4, x - w * 0.2, h + rise * 0.6 + 0.1, zc, 0, { jit: 0 });
-    if (B.hi) { B.tris(glass, [x + w * 0.04, h + rise * 0.93, z0 - 2, x + w * 0.37, h + rise * 0.27, z0 - 2, x + w * 0.37, h + rise * 0.27, z1 + 2, x + w * 0.04, h + rise * 0.93, z0 - 2, x + w * 0.37, h + rise * 0.27, z1 + 2, x + w * 0.04, h + rise * 0.93, z1 + 2], 0, 0.05, 0, 0, { up: true, jit: 0 }); }
-    for (const xx of i ? [x - w / 2] : [x - w / 2]) for (let k = 0; k <= (B.far ? 2 : 6); k++) B.cyl(P.steel, 0.3, 0.35, h, xx, 0, z0 - k * L / (B.far ? 2 : 6), 6);
+    const x = x0 + (i + 0.5) * w, y = lv[i];
+    B.gable(P.steel, P.zinc, w, rise, L, x, y + h, zc); B.box(glass, w * 0.34, 0.12, L - 4, x - w * 0.2, y + h + rise * 0.6 + 0.1, zc, 0, { jit: 0 });
+    if (B.hi) { B.tris(glass, [x + w * 0.04, h + rise * 0.93, z0 - 2, x + w * 0.37, h + rise * 0.27, z0 - 2, x + w * 0.37, h + rise * 0.27, z1 + 2, x + w * 0.04, h + rise * 0.93, z0 - 2, x + w * 0.37, h + rise * 0.27, z1 + 2, x + w * 0.04, h + rise * 0.93, z1 + 2], 0, y + 0.05, 0, 0, { up: true, jit: 0 }); }
+    const xx = x - w / 2, top = i ? Math.max(y, lv[i - 1]) : y;                 // poteau commun à deux travées : sous la plus haute
+    for (let k = 0; k <= K; k++) { const zk = z0 - k * L / K, g = fit ? Math.min(B.gnd(xx, zk), top) - 0.2 : 0; B.cyl(P.steel, 0.3, 0.35, top + h - g, xx, g, zk, 6); }
+    // mur du fond de la travée
+    B.box(P.stoneD, w + (i === n - 1 ? 0 : 0.02), h, 1, x, y, z1); if (fit) B.group(x, y, z1, 0, () => B.foot(P.stoneD, w / 2, 0.5, 0.05, B.far ? { sides: [2] } : {}));
   }
-  B.box(P.stoneD, x1 - x0, h, 1, (x0 + x1) / 2, 0, z1); B.box(P.stoneD, 1, h, L, x0, 0, zc); B.box(P.stoneD, 1, h, L, x1, 0, zc);
+  // murs latéraux (jupe sur les quatre faces : l'intérieur se voit par l'ouverture avant de la halle)
+  for (const [xs, y] of [[x0, lv[0]], [x1, lv[n - 1]]]) { B.box(P.stoneD, 1, h, L, xs, y, zc); if (fit) B.group(xs, y, zc, 0, () => B.foot(P.stoneD, 0.5, L / 2)); }
   m.collide.box((x0 + x1) / 2, zc, (x1 - x0) / 2 + 0.6, L / 2 + 0.6);
+  return lv;
 }
 function buildSaintLazare(m) {
-  const { B } = m, ZF = 48, F = [{ h: 7.5, arch: true, w: 3.2, wh: 5.6, sill: 0.4, lit: 0.7 }, { h: 6, w: 2.2, wh: 4 }, { h: 5, w: 2, wh: 3 }];
+  const B = fitGround(m), ZF = 48, F = [{ h: 7.5, arch: true, w: 3.2, wh: 5.6, sill: 0.4, lit: 0.7 }, { h: 6, w: 2.2, wh: 4 }, { h: 5, w: 2, wh: 3 }];
   wing(m, 0, ZF - 10, 0, { len: 176, dep: 20, floors: F, bay: 5.2, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true });
-  for (const x of [-80, 0, 80]) { pavilion(B, x, ZF - 10, 0, { w: x ? 22 : 30, d: 24, h: x ? 22 : 24, roofH: 9 }); m.collide.box(x, ZF - 10, x ? 11.6 : 15.6, 12.6); }
-  B.group(0, 0, ZF + 2.02, 0, () => { B.add(new THREE.CircleGeometry(2.2, 18), { ...P.stoneW, t: 0, g: 2 }, 0, 21, 0.9, 0, { jit: 0 }); B.add(new THREE.RingGeometry(2.1, 2.5, 18), P.ironD, 0, 21, 0.92, 0, { jit: 0 }); });
+  let yc = 0;
+  for (const x of [-80, 0, 80]) { const y = pavilion(B, x, ZF - 10, 0, { w: x ? 22 : 30, d: 24, h: x ? 22 : 24, roofH: 9 }); if (!x) yc = y; m.collide.box(x, ZF - 10, x ? 11.6 : 15.6, 12.6); }
+  B.group(0, yc, ZF + 2.02, 0, () => { B.add(new THREE.CircleGeometry(2.2, 18), { ...P.stoneW, t: 0, g: 2 }, 0, 21, 0.9, 0, { jit: 0 }); B.add(new THREE.RingGeometry(2.1, 2.5, 18), P.ironD, 0, 21, 0.92, 0, { jit: 0 }); });
   sheds(m, -86, 86, ZF - 20, -92, 6, 13, 9);
-  // cour de Rome / cour du Havre : les deux sculptures d'Arman (horloges et valises empilées)
-  for (const [x, c] of [[-52, P.bronze], [52, P.bronze]]) { for (let i = 0; i < (B.far ? 1 : 10); i++) B.cyl(c, 0.55, 0.55, 0.5, x + ((i * 7) % 5 - 2) * 0.12, i * 0.5, ZF + 16, 8); if (B.far) B.cyl(c, 0.6, 0.6, 5, x, 0, ZF + 16, 6); m.collide.circle(x, ZF + 16, 0.9, -10, 6); }
+  // cour de Rome / cour du Havre : les deux sculptures d'Arman (horloges et valises empilées), posées sur leur sol
+  for (const [x, c] of [[-52, P.bronze], [52, P.bronze]]) {
+    const z = ZF + 16, g = Math.min(B.gnd(x - 0.6, z), B.gnd(x + 0.6, z), B.gnd(x, z - 0.6), B.gnd(x, z + 0.6)) - 0.05;
+    for (let i = 0; i < (B.far ? 1 : 10); i++) B.cyl(c, 0.55, 0.55, 0.5, x + ((i * 7) % 5 - 2) * 0.12, g + i * 0.5, z, 8);
+    if (B.far) B.cyl(c, 0.6, 0.6, 5, x, g, z, 6);
+    m.collide.circle(x, z, 0.9, g - 1, g + 6);
+  }
   return { height: 34 };
 }
+// socle (w × d centré en x, z du groupe courant) de son dessus y jusqu'au sol (point bas − 0,1 m) : rien sous le sol
+const socle = (B, x, z, w, d, y) => { const g = Math.min(0, B.gnd(x - w / 2, z - d / 2), B.gnd(x + w / 2, z - d / 2), B.gnd(x - w / 2, z + d / 2), B.gnd(x + w / 2, z + d / 2)) - 0.1; B.box(P.stoneL, w, y - g, d, x, g, z); };
+// pavillon à arcades de la Gare du Nord (extrusion de largeur 2·hw, profondeur d), posé sur son sol : jupe dessous,
+// perron devant chaque arche (le seuil reste au niveau du pavillon, les marches descendent jusqu'au parvis)
+function arcadeBlock(m, x, z, hw, d, H, arches, fn) {
+  const { B } = m;
+  let L = 0; B.group(x, 0, z, 0, () => { L = fitLevel(B, 0, 0, hw, d / 2); });
+  B.group(x, L, z, 0, () => {
+    B.extrude(P.stone, arcadeShape(-hw, hw, H, arches), d, 0, 0, -d / 2);
+    if (B.fit) {
+      B.foot(P.stoneD, hw, d / 2);
+      for (const a of arches) {
+        perron(B, P.stoneL, a.w + 0.6, a.x, d / 2, 0, { maxRise: 0.17, run: 0.38 });
+        // de près : sol du passage sous l'arche quand le terrain descend sous lui, en deux dalles (devant et derrière la
+        // verrière, posée au milieu de l'épaisseur), chacune jusqu'au point bas de son sol
+        if (B.hi) for (const sz of [1, -1]) { const g = B.gndRange(a.x, sz * d / 4, a.w / 2, d / 4, 3).min - 0.1; if (g < 0) B.box(P.stoneL, a.w, -g, d / 2, a.x, g, sz * d / 4, 0, { jit: 0.02 }); }
+      }
+    }
+    fn();
+  });
+  return L;
+}
 function buildGareDuNord(m) {
-  const { B } = m, S = P.stone, ZF = 58;
+  const B = fitGround(m), S = P.stone, ZF = 58, glassD = mat(0x31424d, 0.12, 0.35, 0, 2);
   // pavillon central : grande verrière en plein cintre, pilastres ioniques jumelés, statues des villes
-  B.group(0, 0, ZF - 6, 0, () => {
-    B.extrude(S, arcadeShape(-35, 35, 33, [{ x: 0, w: 30, h: 29 }]), 12, 0, 0, -6);
-    B.box(mat(0x31424d, 0.12, 0.35, 0, 2), 29.6, 14, 0.3, 0, 0, 0, 0, { jit: 0 }); B.add(new THREE.CircleGeometry(14.8, 28, 0, Math.PI), mat(0x31424d, 0.12, 0.35, 0, 2), 0, 14, 0.15, 0, { jit: 0 });
+  arcadeBlock(m, 0, ZF - 6, 35, 12, 33, [{ x: 0, w: 30, h: 29 }], () => {
+    // verrière ; au loin (sans le sol du passage sous l'arche) elle descend jusqu'au point bas du terrain sous elle
+    const gv = B.fit && B.far ? Math.min(0, B.gndRange(0, 0, 14.8, 0.15, 3).min - 0.1) : 0;
+    B.box(glassD, 29.6, 14 - gv, 0.3, 0, gv, 0, 0, { jit: 0 }); B.add(new THREE.CircleGeometry(14.8, 28, 0, Math.PI), glassD, 0, 14, 0.15, 0, { jit: 0 });
     if (B.hi) { for (let i = 1; i < 8; i++) B.box(P.steel, 0.3, 27, 0.3, -15 + i * 3.75, 0, 0.3, 0, { jit: 0 }); for (const y of [7, 14, 20]) B.box(P.steel, 29, 0.3, 0.3, 0, y, 0.3, 0, { jit: 0 }); }
     B.box(P.stoneL, 72, 1.4, 13, 0, 33, 0); B.gable(S, P.zinc, 44, 7, 12, 0, 34.4, 0); B.box(P.stoneL, 72, 0.6, 13, 0, 9.6, 0.2);
     for (const x of [-32, -28.5, -20.5, -17, 17, 20.5, 28.5, 32]) B.column(x, 0.5, 6.6, 0.9, 31, 'ion');
+    for (const sx of [-1, 1]) socle(B, sx * 25.3, 6.8, 19.4, 1.6, 0.5);                // socle des colonnes, jusqu'au parvis
     for (const x of [-30.2, -18.7, 18.7, 30.2]) { B.box(S, 5.4, 2.2, 2.4, x, 34.4, 5.4); B.statue(P.deco, x, 36.6, 5.4, 4.6); }
     for (const [x, y] of [[0, 41.4], [-9, 39.9], [9, 39.9], [-18, 37.2], [18, 37.2]]) { B.box(S, 2.2, 1.6, 2.2, x, y, 4.6); B.statue(P.deco, x, y + 1.6, 4.6, x ? 4.4 : 5.4); }   // Paris et les capitales
     B.add(new THREE.CircleGeometry(1.8, 16), { ...P.stoneW, t: 0, g: 2 }, 0, 30.8, 6.06, 0, { jit: 0 });
@@ -131,9 +172,12 @@ function buildGareDuNord(m) {
   m.collide.box(0, ZF - 6, 35.4, 6.4);
   // pavillons latéraux à arcades et ailes
   for (const sx of [-1, 1]) {
-    B.group(sx * 62, 0, ZF - 6, 0, () => { B.extrude(S, arcadeShape(-27, 27, 22, [-18, -6, 6, 18].map((x) => ({ x, w: 8.4, h: 16 }))), 11, 0, 0, -5.5); B.box(P.stoneL, 55, 1.2, 12, 0, 22, 0); B.box(S, 54, 2.4, 10, 0, 23.2, 0);
-      for (const x of [-18, -6, 6, 18]) { B.group(x, 0, 0, 0, () => B.win(0, 0.2, 0, 8.2, 11.6, { arch: true, mat: mat(0x31424d, 0.12, 0.35, 0, 2), frame: false, farMin: 0 })); }
-      for (const x of [-24, -12, 0, 12, 24]) { B.column(x, 0.5, 6.1, 0.7, 20.5, 'ion'); if (B.hi) B.statue(P.deco, x, 25.6, 4.6, 3.4); } });
+    arcadeBlock(m, sx * 62, ZF - 6, 27, 11, 22, [-18, -6, 6, 18].map((x) => ({ x, w: 8.4, h: 16 })), () => {
+      B.box(P.stoneL, 55, 1.2, 12, 0, 22, 0); B.box(S, 54, 2.4, 10, 0, 23.2, 0);
+      for (const x of [-18, -6, 6, 18]) { B.group(x, 0, 0, 0, () => B.win(0, 0.2, 0, 8.2, 11.6, { arch: true, mat: glassD, frame: false, farMin: 0 })); }
+      for (const x of [-24, -12, 0, 12, 24]) { B.column(x, 0.5, 6.1, 0.7, 20.5, 'ion'); if (B.hi) { socle(B, x, 6.1, 1.8, 1.8, 0.5); B.statue(P.deco, x, 25.6, 4.6, 3.4); } }
+      if (B.far) socle(B, 0, 6.1, 49.8, 1.8, 0.5);                                      // au loin : un seul socle continu
+    });
     m.collide.box(sx * 62, ZF - 6, 27.4, 6);
     pavilion(B, sx * 96, ZF - 11, 0, { w: 14, d: 20, h: 22, roofH: 8, roofMat: P.zinc }); m.collide.box(sx * 96, ZF - 11, 7.6, 10.6);
   }

@@ -24,7 +24,7 @@ export const CITIES = {
       buildings: '/shared/world/buildings.json',
       buildingsMeta: '/shared/world/buildings-meta.json',
       pois: '/shared/world/pois.json',
-      terrain: null, // relief analytique (butte Montmartre), voir shared/terrain.js
+      terrain: '/shared/world/paris/terrain.json', // grille d'altitudes IGN (tools/osm/v5/terrain.mjs --city paris)
     },
   },
   toulouse: {

@@ -9,8 +9,70 @@
 // derrière les vitres (interior mapping) sont calculés analytiquement dans le fragment shader : intersection
 // rayon/boîte exacte, sans marche de rayon, donc stable en mouvement ; le relief s'efface avec la taille du pixel.
 
+// ------------------------------------------------------------------ rez-de-chaussée sur le relief
+// Le fragment lit le relief sous la façade dans une texture (uHgt : baseHeightAt rééchantillonné, voir createBuildings)
+// et le compare à la base (rez-de-chaussée, voir footing() dans buildings.js) — seulement pour les emprises en pente
+// (bit 16 de iC.x) : sur terrain plat, aucune lecture de texture. Chaque travée de boutique (largeur L / nS) prend le
+// sol à son milieu, g (au plus la tolérance d'assise au-dessus de la base côté amont, jusqu'à plusieurs mètres en
+// dessous côté aval) :
+//  - mode 0, g > −SHOP_DROP : la travée descend (ou monte) jusqu'au sol : vitrine, porte, soubassement suivent le
+//    trottoir ; côté amont (g > 0), pas de store si son bord passe sous AWNING_CLEAR au-dessus du trottoir, pas de
+//    devanture s'il reste moins de SHOP_CLEAR sous l'enseigne (porte ou fenêtres), et la porte reste sous l'enseigne ;
+//  - mode 1, −LOWER_LEVEL < g ≤ −SHOP_DROP : soubassement en pierre à bossages avec soupiraux entre le sol et la base,
+//    rez-de-chaussée sans boutique au-dessus ; les portes cochères descendent jusqu'au sol ;
+//  - mode 2, g ≤ −LOWER_LEVEL : la façade continue sous la base. Les étages bas ont la hauteur d'étage du bâtiment
+//    (lowStorey, mêmes lignes sur toute la façade) ; le niveau de rue occupe ce qui reste entre le sol et la ligne
+//    d'étage au-dessus, entre LOW_MIN et LOW_MIN + un étage (bayLayout). Boutique seulement s'il fait au moins LOW_SHOP,
+//    store seulement à partir de LOW_AWNING, devanture plafonnée à SHOP_CAP (au-dessus : mur et entablement) ; sinon
+//    portes et fenêtres barreaudées. Le rez-de-chaussée d'origine (de la base au 1er étage) devient un étage à fenêtres.
+// Aucune vitrine ni porte n'est donc perchée au-dessus du trottoir, ni écrasée, ni étirée sur plusieurs étages.
+export const SHOP_DROP = 1.2, LOWER_LEVEL = 3.0, AWNING_CLEAR = 2.05;
+export const LOW_MIN = 3.0, LOW_MIN_HOUSE = 2.6, LOW_SHOP = 3.6, LOW_AWNING = 4.3, SHOP_CAP = 4.6, SHOP_CLEAR = 1.7;
+/** Mode de la travée selon le sol g à son pied, relatif à la base (miroir JS du shader, pour les audits et tests). */
+export const bayMode = (g) => (g > -SHOP_DROP ? 0 : g > -LOWER_LEVEL ? 1 : 2);
+/** Nombre de travées de boutique d'une face de longueur L (miroir de mzLayout : maisons 4,2 m, autres 5,4 m). */
+export const shopBays = (L, styleRaw = 0) => (styleRaw > 5.5 && (styleRaw < 6.5 || styleRaw > 8.5) ? Math.max(1, Math.floor(L / 4.2 + 0.5)) : Math.max(1, Math.floor(L / 5.4 + 0.5)));
+/** Hauteur de façade (égout) d'un bâtiment de hauteur h (données, sans le toit des styles ≥ 5) : miroir de mzRoof / mzRoofT. */
+export function heOf(h, styleRaw) {
+  if (styleRaw > 4.5) return h; // styles ≥ 5 : h est déjà la hauteur à l'égout
+  let mh = h > 11 ? 3.1 : h > 7 ? 1.7 : 0.5, rh = h > 11 ? 1.3 : 0.6;
+  if (styleRaw > 2.5) { mh = 1; rh = 0.2; }
+  return h - mh - rh;
+}
+/** Rez-de-chaussée et étages (miroir de mzLayout) pour une façade de hauteur he. */
+export function layoutOf(he, styleRaw) {
+  let rdc = he < 9 ? 3.3 : 4.4, nF = Math.max(1, Math.floor((he - rdc) / 3.05 + 0.5)), fH = (he - rdc) / nF;
+  if (styleRaw > 5.5) { rdc = he < 4.6 ? he + 0.02 : 2.9; nF = Math.max(1, Math.floor((he - rdc) / 2.8 + 0.5)); fH = Math.max((he - rdc) / nF, 0.05); }
+  return { rdc, nF, fH };
+}
+/** Hauteur du rez-de-chaussée dessiné d'un bâtiment de hauteur h (données) et de style styleRaw. */
+export const rdcOf = (h, styleRaw) => layoutOf(heOf(h, styleRaw), styleRaw).rdc;
+/** Hauteur des étages bas (mode 2) : celle des étages du bâtiment, bornée. */
+export const lowStorey = (fH) => Math.min(3.4, Math.max(2.7, fH));
+/**
+ * Travée de rez-de-chaussée au sol g (relatif à la base), étages de hauteur fH : miroir JS du shader.
+ * Rend { mode, k (étages bas), fl (leur hauteur), ls (hauteur du niveau de rue), shop, awning, shopTop (haut de devanture) }.
+ */
+export function bayLayout(g, fH, styleRaw = 0, rdc = 4.4) {
+  const mode = bayMode(g), house = styleRaw > 5.5;
+  if (mode === 0) { const shop = !house && (g <= 0 || rdc - 1.25 - g >= SHOP_CLEAR); return { mode, k: 0, fl: 0, ls: rdc - g, shop, awning: shop && (g <= 0 || rdc - 1.9 - g >= AWNING_CLEAR), shopTop: shop ? rdc - g : 0 }; }
+  if (mode === 1) return { mode, k: 0, fl: 0, ls: rdc - g, shop: false, awning: false, shopTop: 0 };
+  const fl = lowStorey(fH), D = -g, k = Math.max(0, Math.floor((D - (house ? LOW_MIN_HOUSE : LOW_MIN)) / fl)), ls = D - k * fl;
+  const shop = !house && ls >= LOW_SHOP, shopTop = Math.min(ls, SHOP_CAP);
+  return { mode, k, fl, ls, shop, awning: shop && shopTop >= LOW_AWNING, shopTop: shop ? shopTop : 0 };
+}
+
 // ------------------------------------------------------------------ commun vertex + fragment
 export const COMMON = `
+#define MZ_SHOP_DROP ${SHOP_DROP.toFixed(2)}
+#define MZ_LOWER ${LOWER_LEVEL.toFixed(2)}
+#define MZ_AW_CLEAR ${AWNING_CLEAR.toFixed(2)}
+#define MZ_LOW_MIN ${LOW_MIN.toFixed(2)}
+#define MZ_LOW_MIN_H ${LOW_MIN_HOUSE.toFixed(2)}
+#define MZ_LOW_SHOP ${LOW_SHOP.toFixed(2)}
+#define MZ_LOW_AW ${LOW_AWNING.toFixed(2)}
+#define MZ_SHOP_CAP ${SHOP_CAP.toFixed(2)}
+#define MZ_SHOP_CLEAR ${SHOP_CLEAR.toFixed(2)}
 void mzRoof(float h, float style, out float mh, out float rh) {
   mh = h > 11.0 ? 3.1 : (h > 7.0 ? 1.7 : 0.5);
   rh = h > 11.0 ? 1.3 : 0.6;
@@ -51,7 +113,7 @@ vec3 mzShop(float si, float seed, float L) { float sh = mzH21(vec2(si + 1.0, see
 export const VERT_PARS = COMMON + `
 attribute vec4 iA;   // cx, base, cz, rot
 attribute vec4 iB;   // w, d, h, graine
-attribute vec4 iC;   // masque de faces mitoyennes, style, enfouissement, -
+attribute vec4 iC;   // masque de faces mitoyennes (bits 0-3) + 16 si emprise en pente, style, profondeur du bas des murs sous la base, type de toit
 attribute vec2 aFn;  // normale de face (repère local)
 attribute float aPart;
 attribute float aSlot;
@@ -59,6 +121,7 @@ attribute vec3 aNrm; // normale des pièces de détail (tangente, haut, sortant)
 varying vec2 vFUv;
 varying vec3 vWP;
 varying float vSub;
+flat varying float vSl; // emprise en pente (bit 16 de iC.x)
 flat varying vec4 vFB;
 flat varying vec4 vFC;
 flat varying vec4 vFD;
@@ -149,6 +212,7 @@ void mzBuilding() {
   bP = vec3(iA.x + p.x * cr + p.z * sr, iA.y + p.y, iA.z - p.x * sr + p.z * cr);
   bN = vec3(n.x * cr + n.z * sr, n.y, -n.x * sr + n.z * cr);
   vWP = bP;
+  vSl = iC.x > 15.5 ? 1.0 : 0.0;
   vFB = vec4(L, he, iB.w, aPart);
   vFC = vec4(mh, w, d, h);
   vFD = vec4(blind, styleRaw, lodF, styleRaw > 4.5 ? rtp + 10.0 * gEnd : 0.0);
@@ -160,19 +224,33 @@ export const FRAG_PARS = COMMON + `
 varying vec2 vFUv;
 varying vec3 vWP;
 varying float vSub;
+flat varying float vSl;
 flat varying vec4 vFB;
 flat varying vec4 vFC;
 flat varying vec4 vFD;
 flat varying vec4 vFT;
 uniform float uNight;
+uniform sampler2D uHgt; // relief (baseHeightAt) sous les immeubles, filtré par le GPU
+uniform vec4 uHgtR;     // origine (x, z) − demi-pas, 1 / étendue (x, z)
 uniform vec3 uSky;
 uniform vec3 uSunDir;
 uniform float uSunK;
 float fH11(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+// sol au pied de la face à l'abscisse u, relatif à la base (murs et pièces de façade : vFUv.y = hauteur au-dessus de la base)
+// (à n'appeler que si vSl > 0.5 : textureLod, pas de dérivées, utilisable dans un branchement)
+float fGnd(float u) { vec2 xz = vWP.xz + vFT.xy * (u - vFUv.x); return textureLod(uHgt, (xz - uHgtR.xy) * uHgtR.zw, 0.0).r - (vWP.y - vFUv.y); }
 float fH21(vec2 p) { return mzH21(p); }
 float fNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(fH21(i), fH21(i + vec2(1.0, 0.0)), f.x), mix(fH21(i + vec2(0.0, 1.0)), fH21(i + vec2(1.0)), f.x), f.y); }
 float fBox(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
+// soubassement en pierre appareillée sous la base (assises de 42 cm, joints décalés, tablette de couronnement à la base)
+vec3 fPlinth(vec2 uv, vec3 stone, vec3 trim, float seed, float aw, float ah) {
+  float prow = floor(uv.y / 0.42), pjx = fract(uv.x / 1.2 + 0.5 * mod(prow, 2.0));
+  float pjt = max(fBox(fract(uv.y / 0.42), 0.0, 0.1, ah / 0.42), fBox(pjx, 0.0, 0.035, aw / 1.2)) * (1.0 - smoothstep(0.03, 0.12, max(aw, ah)));
+  vec3 pc = stone * (0.8 + 0.12 * fNoise(uv * vec2(1.7, 2.3) + seed)) * (1.0 - 0.38 * pjt);
+  pc = mix(pc, trim * 1.06, fBox(uv.y, -0.14, 0.06, ah));
+  return pc * (1.0 - 0.3 * fBox(uv.y, -0.2, -0.14, ah));
+}
 vec3 fS(vec3 c) { return c * c * (c * 0.305306011 + 0.682171111) + c * 0.012522878; }
 float fIGN(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 vec3 fPal(float t) { // teintes de devantures / stores
@@ -256,6 +334,7 @@ float fStyle = fStyleRaw > 4.5 ? (fStyleRaw < 5.5 ? 1.0 : ((fStyleRaw < 6.5 || f
 float fRt = mod(vFD.w, 10.0), fMat = floor(fract(fStyleRaw) * 20.0 + 0.5);
 float fHouse = (fStyleRaw > 5.5 && (fStyleRaw < 6.5 || fStyleRaw > 8.5)) ? 1.0 : 0.0;
 vec2 fuv = vFUv;
+float fG = (vSl > 0.5 && fuv.y < 14.0) ? fGnd(fuv.x) : 0.0; // sol sous ce point de la face (murs), relatif à la base
 float aw = fwidth(fuv.x) * 0.7 + 1e-4, ah = fwidth(fuv.y) * 0.7 + 1e-4;
 float fRough = 0.86, fGlass = 0.0, fOcc = 0.0, fUseNt = 0.0, fTilt = 0.0; vec3 fEmis = vec3(0.0); vec3 fCol; vec3 fNt = vec3(0.0, 0.0, 1.0); vec2 fBump = vec2(0.0);
 float t1 = fH11(fSeed), t2 = fH11(fSeed + 3.7), t3 = fH11(fSeed + 9.1);
@@ -299,13 +378,13 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
   fCol = stone * (0.88 + 0.14 * fNoise(fuv * vec2(0.2, 0.05) + fSeed * 3.0)) * (1.0 - 0.1 * rib * det);
   fCol *= 1.0 - 0.18 * smoothstep(0.5, 0.9, fNoise(vec2(fuv.x * 1.3 + fSeed, fuv.y * 0.05)));          // coulures
   float big = step(5.5, fHe);
-  fCol = mix(fCol, fS(vec3(0.60, 0.59, 0.56)), fBox(fuv.y, -9.0, 0.25 + 0.65 * big, ah) * 0.9);        // soubassement
+  fCol = mix(fCol, fS(vec3(0.60, 0.59, 0.56)), fBox(fuv.y - fG, -9.0, 0.25 + 0.65 * big, ah) * 0.9);        // soubassement
   fCol = mix(fCol, fS(fPal(t2 * 2.99 + 0.02)) * 0.7, fBox(fuv.y, fHe - 0.9, fHe + 3.0, ah) * step(0.55, t3) * big * (1.0 - plain)); // bandeau de couleur
-  float sw = fL / max(1.0, floor(fL / 13.0 + 0.5)), si = floor(fuv.x / sw), sx = fuv.x - (si + 0.5) * sw;
+  float sw = fL / max(1.0, floor(fL / 13.0 + 0.5)), si = floor(fuv.x / sw), sx = fuv.x - (si + 0.5) * sw, gD = vSl > 0.5 ? fGnd((si + 0.5) * sw) : 0.0;
   float dw = big > 0.5 ? 2.0 : min(1.25, fL * 0.5 - 0.3), dh = min(big > 0.5 ? 4.2 : 2.1, fHe - 0.3);
-  float door = fBox(sx, -dw, dw, aw) * fBox(fuv.y, 0.0, dh, ah) * step(0.45, fH21(vec2(si + fSeed * 3.0, fL))) * step(2.6, fL) * (1.0 - vFD.x);
-  fCol = mix(fCol, fS(vec3(0.80, 0.81, 0.82)) * (0.82 + 0.18 * step(0.5, fract(fuv.y / 0.5))) * (1.0 - 0.3 * fBox(fuv.y, dh - 0.12, dh, ah)), door);
-  fCol *= mix(0.72, 1.0, smoothstep(0.0, 1.4, fuv.y));
+  float door = fBox(sx, -dw, dw, aw) * fBox(fuv.y - gD, 0.0, dh, ah) * step(0.45, fH21(vec2(si + fSeed * 3.0, fL))) * step(2.6, fL) * (1.0 - vFD.x);
+  fCol = mix(fCol, fS(vec3(0.80, 0.81, 0.82)) * (0.82 + 0.18 * step(0.5, fract(fuv.y / 0.5))) * (1.0 - 0.3 * fBox(fuv.y - gD, dh - 0.12, dh, ah)), door);
+  fCol *= mix(0.72, 1.0, smoothstep(0.0, 1.4, fuv.y - fG));
   fRough = mix(plain > 0.5 ? 0.9 : 0.55, 0.5, door);
   fEmis += fCol * vec3(1.0, 0.68, 0.36) * uNight * 0.16 * (1.0 - smoothstep(0.5, 9.0, fuv.y));
 } else if (fPart < 1.5 && vFD.x > 0.5) {
@@ -319,7 +398,9 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
   fCol = mix(fCol, pl * 0.62, flue * 0.5 * step(4.0, fL));
   float repr = fBox(fuv.y, fHe * (0.25 + 0.3 * t2), fHe * (0.5 + 0.3 * t2), 0.15) * fBox(fuv.x, fL * 0.15 * t1, fL * (0.5 + 0.4 * t1), 0.15);
   fCol = mix(fCol, pl * vec3(1.06, 1.03, 0.97), repr * 0.5);
-  fCol *= mix(0.7, 1.0, smoothstep(-1.0, 2.5, fuv.y));
+  // découvert par la pente sous la base : soubassement en pierre appareillée (pas de mur aveugle enduit au-dessus du trottoir)
+  if (vSl > 0.5 && fuv.y < 0.06) fCol = fPlinth(fuv, stone, trim, fSeed, aw, ah);
+  fCol *= mix(0.7, 1.0, smoothstep(-1.0, 2.5, fuv.y - fG));
   fRough = 0.93;
 } else if (fPart < 0.5) {
   // ================= mur de façade
@@ -340,8 +421,17 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
     fCol *= 1.0 - 0.16 * joint * detail;
     fCol *= mix(1.0, 0.95 + 0.1 * fH21(vec2(floor(fuv.x / 0.95 + 0.5 * mod(row, 2.0)), row + fSeed)), detail);
   }
-  if (fuv.y > rdc) {
-    float fy = (fuv.y - rdc) / fH, fi = floor(fy), fv = (fy - fi) * fH;
+  // travée de boutique sous ce point et sol à son pied, relatif à la base (emprises en pente seulement) ; mode 2 :
+  // étages bas de hauteur lFl sous la base, niveau de rue entre le sol et lTop (voir bayLayout en tête de fichier)
+  float sw = fL / nS, si = floor(fuv.x / sw), sx = fuv.x - (si + 0.5) * sw;
+  float gB = (vSl > 0.5 && fuv.y < rdc) ? fGnd((si + 0.5) * sw) : 0.0, bMode = gB > -MZ_SHOP_DROP ? 0.0 : (gB > -MZ_LOWER ? 1.0 : 2.0);
+  float lFl = clamp(fH, 2.7, 3.4), lTop = bMode > 1.5 ? -max(0.0, floor((-gB - (fStyleRaw > 5.5 ? MZ_LOW_MIN_H : MZ_LOW_MIN)) / lFl)) * lFl : 0.0;
+  if (fuv.y > rdc || (bMode > 1.5 && fuv.y >= lTop)) {
+    // ================= étage : au-dessus du rez-de-chaussée, ou (mode 2) rez-de-chaussée d'origine et étages bas sous la base
+    float sH = fH, fi, fv;
+    if (fuv.y > rdc) { float fy = (fuv.y - rdc) / fH; fi = floor(fy); fv = (fy - fi) * fH; }
+    else if (fuv.y >= 0.0) { sH = rdc; fi = -1.0; fv = fuv.y; }
+    else { float j = floor(fuv.y / lFl); sH = lFl; fi = j - 1.0; fv = fuv.y - j * lFl; }
     float balc = mzBalc(fi, nF, fStyle), balcUp = mzBalc(fi + 1.0, nF, fStyle);
     float top = fi == nF - 1.0 ? 1.0 : 0.0;
     float orn = fStyle < 1.5 ? 1.0 : (fStyle < 2.5 ? 0.45 : 0.0); // richesse de la modénature
@@ -352,14 +442,14 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
     // bandeau d'étage (saillie de 6 cm : dessus clair, ombre portée dessous)
     float band = fBox(fv, -0.05, 0.2, ah) * orn;
     fCol = mix(fCol, trim * 1.07, band * 0.85);
-    fOcc = max(fOcc, orn * sunFace * fBox(fv, fH - 0.06 * sunUp - 0.02, fH, ah));
+    fOcc = max(fOcc, orn * sunFace * fBox(fv, sH - 0.06 * sunUp - 0.02, sH, ah));
     // corniche sommitale et dalle de balcon de l'étage supérieur : ombre portée analytique (saillie 0,4 / 0,62 m)
     float proj = max(0.62 * balcUp, 0.42 * top * step(fStyle, 3.5));
-    fOcc = max(fOcc, sunFace * step(0.01, proj) * smoothstep(fH - proj * sunUp - 0.06, fH - proj * sunUp + 0.06, fv));
-    fCol *= 1.0 - (0.12 + 0.2 * balcUp + 0.12 * top) * smoothstep(fH - 0.45 - 0.4 * balcUp, fH, fv); // occlusion ambiante sous saillie
-    fCol = mix(fCol, stone * (0.55 + 0.55 * smoothstep(fH - 0.42, fH - 0.1, fv)), top * fBox(fv, fH - 0.42, fH + 0.1, ah) * 0.85 * (1.0 - fLod) * step(fStyle, 3.5));
+    fOcc = max(fOcc, sunFace * step(0.01, proj) * smoothstep(sH - proj * sunUp - 0.06, sH - proj * sunUp + 0.06, fv));
+    fCol *= 1.0 - (0.12 + 0.2 * balcUp + 0.12 * top) * smoothstep(sH - 0.45 - 0.4 * balcUp, sH, fv); // occlusion ambiante sous saillie
+    fCol = mix(fCol, stone * (0.55 + 0.55 * smoothstep(sH - 0.42, sH - 0.1, fv)), top * fBox(fv, sH - 0.42, sH + 0.1, ah) * 0.85 * (1.0 - fLod) * step(fStyle, 3.5));
     // ---------- fenêtre
-    float wy0 = (fStyle > 2.5 ? 0.95 : 0.26) - 0.1 * balc, wy1 = fH - (fStyle > 2.5 ? 0.5 : 0.62);
+    float wy0 = (fStyle > 2.5 ? 0.95 : 0.26) - 0.1 * balc, wy1 = sH - (fStyle > 2.5 ? 0.5 : 0.62);
     float inW = fBox(bu, -ww, ww, aw) * fBox(fv, wy0, wy1, ah);
     float surround = fBox(bu, -ww - 0.17, ww + 0.17, aw) * fBox(fv, wy0 - 0.04, wy1 + 0.2, ah) * orn;
     fCol = mix(fCol, trim * 1.09, surround * 0.75);
@@ -397,7 +487,7 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       float sheer = step(0.62, wid3) * step(wid3, 0.9);                                // voilage
 #ifdef MZ_RELIEF
       if (relief > 0.01) {
-        float rk, rl; vec3 room = fRoom(vec2(wq.x, wq.y + 0.0), rt, bw * 0.5 - 0.08, fH - 0.3, 4.2, wid + bi * 0.37 + fi * 0.11, rk, rl);
+        float rk, rl; vec3 room = fRoom(vec2(wq.x, wq.y + 0.0), rt, bw * 0.5 - 0.08, sH - 0.3, 4.2, wid + bi * 0.37 + fi * 0.11, rk, rl);
         vec3 dayC = room * (0.05 + 0.2 * rk) * (0.6 + 0.4 * sunFace);
         glassC = mix(glassC, dayC, relief);
         wEm = lit * room * warm * (0.35 + 0.5 * rk + 2.2 * rl) * relief;
@@ -443,35 +533,45 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
     if (fStyle > 2.5 && fStyle < 3.5) { float mb = fBox(bu, -ww - 0.2, ww + 0.2, aw) * fBox(fv, 0.0, 0.92, ah) * step(0.5, fH11(fi + fSeed)); fCol = mix(fCol, stone * 1.12 * (1.0 - 0.25 * fBox(fv, 0.0, 0.1, ah)), mb); fGlass *= 1.0 - mb; fEmis *= 1.0 - mb; if (mb > 0.5) { fUseNt = 0.0; fOcc = 0.0; } }
     fCol *= 1.0 - 0.25 * balc * fBox(fv, 0.0, 0.12, ah) * (1.0 - fLod);
   } else {
-    // ================= rez-de-chaussée
-    float y = fuv.y;
-    float sw = fL / nS, si = floor(fuv.x / sw), sx = fuv.x - (si + 0.5) * sw;
+    // ================= rez-de-chaussée (modes 0, 1) ou niveau de rue (mode 2) : chaque travée part du sol à son pied
+    // mode 2 : niveau de rue dans son propre repère (sol à 0, entablement à rdcL = lTop − gB, devanture jusqu'à rdcS)
+    float lowLvl = bMode > 1.5 ? 1.0 : 0.0;
+    float y = lowLvl > 0.5 ? fuv.y - gB : fuv.y, rdcL = lowLvl > 0.5 ? lTop - gB : rdc, rdcS = lowLvl > 0.5 ? min(rdcL, MZ_SHOP_CAP) : rdc;
+    float yb = lowLvl > 0.5 ? 0.0 : gB; // pied de la travée dans ce repère (boutique, porte, soubassement)
+    float yg = y - yb;                  // hauteur au-dessus du pied de la travée
     vec3 shp = mzShop(si, fSeed, fL); float sh = shp.x, sh2 = shp.y, sh3 = shp.z;
     // maisons, barres : pas de boutique ; une porte (d'entrée ou de garage) au milieu d'une façade sur deux
     if (fStyleRaw > 5.5) sh = (si == floor(nS * 0.5) && fract(fSeed * 13.7 + fL * 0.37) < 0.5) ? 0.7 : 0.9;
+    // au-dessus d'un soubassement (mode 1) : pas de boutique (les portes descendent au sol)
+    if (bMode > 0.5 && bMode < 1.5 && sh < 0.66) sh = 0.9;
+    // niveau de rue trop bas pour une devanture, ou trottoir montant sous l'enseigne (moins de SHOP_CLEAR de hauteur libre) : porte ou fenêtres
+    if (sh < 0.66 && ((lowLvl > 0.5 && rdcL < MZ_LOW_SHOP) || (lowLvl < 0.5 && gB > 0.0 && rdc - 1.25 - gB < MZ_SHOP_CLEAR))) sh = fract(sh * 7.31) < 0.35 ? 0.7 : 0.9;
+    float fDoor = 0.0;
     // refends + soubassement (qui descend jusqu'au sol sur les pentes)
     float rfm = fBox(fract(y / 0.46), 0.0, 0.085, ah / 0.46) * (1.0 - smoothstep(0.05, 0.2, ah)) * step(fStyle, 2.5) * step(fStyleRaw, 5.5);
     fCol *= 1.0 - 0.22 * rfm;
-    fCol = mix(fCol, stone * 0.6, fBox(y, -9.0, 0.5, ah) * 0.7);
-    fCol *= 1.0 - 0.12 * fBox(y, 0.5, 0.56, ah);
+    fCol = mix(fCol, stone * 0.6, fBox(yg, -9.0, 0.5, ah) * 0.7);
+    fCol *= 1.0 - 0.12 * fBox(yg, 0.5, 0.56, ah);
     // entablement sous le 1er étage
     float entab = 1.0 - fHouse;
-    fCol = mix(fCol, trim * 1.05, fBox(y, rdc - 0.3, rdc + 0.1, ah) * 0.8 * entab);
-    fCol *= 1.0 - 0.3 * fBox(y, rdc - 0.42, rdc - 0.3, ah) * entab;
-    fOcc = max(fOcc, sunFace * fBox(y, rdc - 0.3 - 0.08 * sunUp, rdc - 0.3, ah) * entab);
+    fCol = mix(fCol, trim * 1.05, fBox(y, rdcL - 0.3, rdcL + 0.1, ah) * 0.8 * entab);
+    fCol *= 1.0 - 0.3 * fBox(y, rdcL - 0.42, rdcL - 0.3, ah) * entab;
+    fOcc = max(fOcc, sunFace * fBox(y, rdcL - 0.3 - 0.08 * sunUp, rdcL - 0.3, ah) * entab);
     float pil = 0.34;
-    float inShop = fBox(sx, -sw * 0.5 + pil, sw * 0.5 - pil, aw) * fBox(y, 0.0, rdc - 0.5, ah);
+    float inShop = fBox(sx, -sw * 0.5 + pil, sw * 0.5 - pil, aw) * fBox(y, yb, rdcS - 0.5, ah);
     if (fL < 3.4) inShop = 0.0;
     if (sh < 0.66) {
       // ---- boutique : devanture en applique, vitrine en retrait de 35 cm
       float pharma = step(0.9, sh2);
       vec3 sc = pharma > 0.5 ? vec3(0.75, 0.78, 0.76) : fPal(sh2 * 5.99 + fSeed);
       vec3 c = sc * (0.8 + 0.4 * fNoise(fuv * 3.0));
-      float signY0 = rdc - 1.25, glassTop = signY0 - 0.06;
+      float signY0 = rdcS - 1.25, glassTop = signY0 - 0.06;
+      // porte : sous l'enseigne même quand le trottoir monte au-dessus de la base (côté amont)
+      float dTop = yb > 0.0 ? min(2.25, max(1.95, signY0 - 0.08 - yb)) : 2.25;
       float hx = sw * 0.5 - pil - 0.12, dcx = (sh3 - 0.5) * sw * 0.5;
-      vec2 g0 = vec2(-hx, 0.55), g1 = vec2(hx, glassTop);
-      float gl = fBox(y, 0.55, glassTop, ah) * fBox(sx, -hx, hx, aw);
-      float doorM = fBox(sx - dcx, -0.5, 0.5, aw) * fBox(y, 0.06, 2.25, ah);
+      vec2 g0 = vec2(-hx, yb + 0.55), g1 = vec2(hx, glassTop);
+      float gl = fBox(y, yb + 0.55, glassTop, ah) * fBox(sx, -hx, hx, aw);
+      float doorM = fBox(sx - dcx, -0.5, 0.5, aw) * fBox(yg, 0.06, dTop, ah);
       vec2 sq = vec2(sx, y); float sSide = 0.0, sz = 0.0; vec3 snt = vec3(0.0, 0.0, 1.0); float sLit = 1.0;
 #ifdef MZ_RELIEF
       float D = 0.35 * relief;
@@ -485,22 +585,22 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
         vec2 dq = sq; vec3 room = vec3(0.05); float rk = 0.5, rl = 0.0;
 #ifdef MZ_RELIEF
         dq = sq + rt.xy / rt.z * 0.45 * relief;
-        if (relief > 0.01) room = fRoom(vec2(sq.x, sq.y), rt, sw * 0.5 - pil, rdc - 0.9, 6.0, sh3 + si * 0.3, rk, rl);
+        if (relief > 0.01) room = fRoom(vec2(sq.x, sq.y - yb), rt, sw * 0.5 - pil, rdcS - 0.9 - yb, 6.0, sh3 + si * 0.3, rk, rl);
 #endif
         vec2 cell = vec2(dq.x / 0.34 + si * 3.0, dq.y / 0.3), ci = floor(cell), cf = fract(cell);
-        float item = step(0.3, fH21(ci + fSeed)) * fBox(cf.x, 0.16, 0.84, aw / 0.34) * fBox(cf.y, 0.0, 0.3 + 0.6 * fH21(ci + 7.0), ah / 0.3) * fBox(dq.y, 0.62, 1.78, ah) * (1.0 - smoothstep(0.04, 0.14, aw));
+        float item = step(0.3, fH21(ci + fSeed)) * fBox(cf.x, 0.16, 0.84, aw / 0.34) * fBox(cf.y, 0.0, 0.3 + 0.6 * fH21(ci + 7.0), ah / 0.3) * fBox(dq.y - yb, 0.62, 1.78, ah) * (1.0 - smoothstep(0.04, 0.14, aw));
         vec3 itemC = 0.1 + 1.1 * fPal(fH21(ci + 3.0) * 5.99 + sh3 * 3.0) + 0.25 * fH21(ci + 11.0);
-        vec3 inside = mix(vec3(0.022, 0.022, 0.025) * (1.0 + 3.0 * smoothstep(2.6, 0.6, y)), room * (0.06 + 0.2 * rk), relief);
+        vec3 inside = mix(vec3(0.022, 0.022, 0.025) * (1.0 + 3.0 * smoothstep(2.6, 0.6, yg)), room * (0.06 + 0.2 * rk), relief);
         inside = mix(inside, itemC * 0.55, item);
-        inside = mix(inside, vec3(0.28, 0.24, 0.19), fBox(dq.y, 0.5, 0.62, ah) * 0.8);
+        inside = mix(inside, vec3(0.28, 0.24, 0.19), fBox(dq.y - yb, 0.5, 0.62, ah) * 0.8);
         float open = step(sh3, 0.8);
-        gEm = uNight * open * (mix(vec3(1.0, 0.8, 0.52), fPal(sh3 * 3.0 + bi) + 0.5, 0.25) * (0.1 + 0.3 * fNoise(vec2(sx * 1.7 + si * 3.0, y * 1.3))) * (1.0 - relief) + room * vec3(1.0, 0.82, 0.58) * (0.25 + 0.5 * rk + 1.6 * rl) * relief + 0.5 * item * itemC) * (0.5 + 0.5 * smoothstep(0.5, 1.6, y));
+        gEm = uNight * open * (mix(vec3(1.0, 0.8, 0.52), fPal(sh3 * 3.0 + bi) + 0.5, 0.25) * (0.1 + 0.3 * fNoise(vec2(sx * 1.7 + si * 3.0, y * 1.3))) * (1.0 - relief) + room * vec3(1.0, 0.82, 0.58) * (0.25 + 0.5 * rk + 1.6 * rl) * relief + 0.5 * item * itemC) * (0.5 + 0.5 * smoothstep(0.5, 1.6, yg));
         gc = mix(inside, c * 0.8, mull); gEm *= 1.0 - mull;
         gGlass = (1.0 - mull) * (1.0 - uNight * open * 0.7);
       }
       gc *= mix(1.0, 0.85, relief * step(0.5, sSide + 0.6));
       // porte vitrée (dans le plan de la devanture)
-      float dgl = fBox(abs(sx - dcx), -1.0, 0.42, aw) * fBox(y, 0.2, 2.15, ah);
+      float dgl = fBox(abs(sx - dcx), -1.0, 0.42, aw) * fBox(yg, 0.2, dTop - 0.1, ah);
       c = mix(c, gc, gl * (1.0 - doorM));
       c = mix(c, vec3(0.03, 0.035, 0.04), doorM * dgl);
       float gm = gl * (1.0 - doorM);
@@ -509,18 +609,19 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       fOcc = mix(fOcc, 1.0 - sLit, gm * inShop);
       if (sSide > 0.5 && gm * inShop > 0.5) { fNt = snt; fUseNt = 1.0; }
       // enseigne-bandeau, lettres, croix de pharmacie
-      float sgnB = fBox(y, signY0, rdc - 0.52, ah);
-      float letters = fBox(y, signY0 + 0.2, rdc - 0.74, ah) * fBox(abs(sx), -1.0, sw * (0.16 + 0.14 * sh2), aw) * step(0.42, fNoise(vec2(sx * 7.0 + si * 13.0, 0.5))) * (1.0 - smoothstep(0.04, 0.12, aw));
+      float sgnB = fBox(y, signY0, rdcS - 0.52, ah);
+      float letters = fBox(y, signY0 + 0.2, rdcS - 0.74, ah) * fBox(abs(sx), -1.0, sw * (0.16 + 0.14 * sh2), aw) * step(0.42, fNoise(vec2(sx * 7.0 + si * 13.0, 0.5))) * (1.0 - smoothstep(0.04, 0.12, aw));
       c = mix(c, sc * 0.85, sgnB);
       c = mix(c, mix(vec3(0.85, 0.7, 0.32), vec3(0.9), step(0.5, sh3)), letters * (1.0 - pharma));
-      vec2 cp = vec2(sx, y - (signY0 + rdc - 0.52) * 0.5);
+      vec2 cp = vec2(sx, y - (signY0 + rdcS - 0.52) * 0.5);
       float crossM = pharma * max(fBox(cp.x, -0.09, 0.09, aw) * fBox(cp.y, -0.27, 0.27, ah), fBox(cp.x, -0.27, 0.27, aw) * fBox(cp.y, -0.09, 0.09, ah));
       c = mix(c, vec3(0.03, 0.5, 0.16), crossM);
       fEmis += crossM * inShop * vec3(0.1, 1.0, 0.35) * (0.35 + 1.4 * uNight);
       // store banne peint (remplacé par le volume de près) + son ombre sur la vitrine
-      float hasAw = step(sh2, 0.6);
+      // pas de store au-dessus d'un trottoir qui monte (hauteur de passage) ni sur un niveau de rue bas
+      float hasAw = step(sh2, 0.6) * (gB > 0.0 && rdc - 1.9 - gB < MZ_AW_CLEAR ? 0.0 : 1.0) * (lowLvl > 0.5 ? step(MZ_LOW_AW, rdcS) : 1.0);
       float ay0 = signY0 - 0.75 + 0.07 * cos(sx * 12.0), ay1 = signY0 + 0.02;
-      float aw_ = hasAw * fBox(y, ay0, ay1, ah) * fBox(abs(sx), -1.0, sw * 0.5 - pil + 0.1, aw) * (1.0 - fLod);
+      float aw_ = hasAw * fBox(y, ay0, ay1, ah) * fBox(abs(sx), -1.0, sw * 0.5 - pil + 0.1, aw) * max(1.0 - fLod, lowLvl); // niveau bas : pas de store en volume
       vec3 ac = fPal(sh3 * 5.99 + 2.0) * 1.5 + 0.04;
       if (sh3 > 0.5) ac = mix(ac, vec3(0.82, 0.78, 0.68), step(0.5, fract(sx * 2.2)) * (1.0 - smoothstep(0.1, 0.3, aw)));
       ac *= 0.62 + 0.5 * smoothstep(ay0, ay1, y);
@@ -535,12 +636,14 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
     } else if (sh < 0.8) {
       // ---- porte cochère en retrait de 45 cm sous son arc
       vec3 dc = fPal(sh2 * 2.99 + 0.02) * 0.9;
-      float dh = min(rdc - 0.95, 3.5), dwid = min(1.35, sw * 0.5 - 0.6);
-      if (fStyleRaw > 5.5) { dh = min(rdc - 0.3, 2.15); dwid = min(sh2 < 0.5 ? 0.48 : 1.2, sw * 0.5 - 0.3); } // porte d'entrée ou de garage
+      float dh = min(rdcL - 0.95, 3.5), dwid = min(1.35, sw * 0.5 - 0.6);
+      if (yb > 0.0) dh = min(max(dh, yb + 2.1), rdcL - 0.35); // trottoir au-dessus de la base : la porte garde sa hauteur
+      if (fStyleRaw > 5.5) { dh = min(rdcL - 0.3 + (yb > 0.0 ? 0.4 : 0.0), yb + 2.15); dwid = min(sh2 < 0.5 ? 0.48 : 1.2, sw * 0.5 - 0.3); } // porte d'entrée ou de garage
       float arch = y - (dh - dwid) > 0.0 ? length(vec2(sx, y - (dh - dwid))) : abs(sx);
       if (fStyleRaw > 5.5) arch = abs(sx);
-      float din = (1.0 - smoothstep(dwid - aw, dwid + aw, arch)) * fBox(y, 0.0, dh + 0.1, ah);
-      float dsur = (1.0 - smoothstep(dwid + 0.22 - aw, dwid + 0.22 + aw, arch)) * fBox(y, 0.0, dh + 0.4, ah);
+      float din = (1.0 - smoothstep(dwid - aw, dwid + aw, arch)) * fBox(y, yb, dh + 0.1, ah);
+      float dsur = (1.0 - smoothstep(dwid + 0.22 - aw, dwid + 0.22 + aw, arch)) * fBox(y, yb, dh + 0.4, ah);
+      fDoor = max(din, dsur);
       fCol = mix(fCol, stone * 1.08, dsur * 0.8);
       vec2 dq = vec2(sx, y); float dLit = 1.0, jamb = 0.0;
 #ifdef MZ_RELIEF
@@ -548,15 +651,15 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       if (din > 0.001 && D > 0.002) {
         dq = vec2(sx, y) + rt.xy / rt.z * D;
         float a2 = dq.y - (dh - dwid) > 0.0 ? length(vec2(dq.x, dq.y - (dh - dwid))) : abs(dq.x);
-        jamb = step(dwid, a2) + step(dq.y, 0.0);
+        jamb = step(dwid, a2) + step(dq.y, yb);
         vec2 sp = dq + (st.z > 0.03 ? st.xy / st.z * D : vec2(0.0));
         float a3 = sp.y - (dh - dwid) > 0.0 ? length(vec2(sp.x, sp.y - (dh - dwid))) : abs(sp.x);
         dLit = 1.0 - smoothstep(dwid - 0.03, dwid + 0.03, a3);
       }
 #endif
-      float panel = fBox(abs(abs(dq.x) - dwid * 0.5), -1.0, dwid * 0.33, aw) * max(fBox(dq.y, 0.25, 1.05, ah), fBox(dq.y, 1.25, dh - dwid * 0.6, ah));
+      float panel = fBox(abs(abs(dq.x) - dwid * 0.5), -1.0, dwid * 0.33, aw) * max(fBox(dq.y - yb, 0.25, 1.05, ah), fBox(dq.y, yb + 1.25, dh - dwid * 0.6, ah));
       vec3 dcol = dc * (0.75 + 0.35 * panel) * (1.0 - 0.6 * fBox(abs(dq.x), -1.0, 0.02, aw));
-      dcol = mix(dcol, vec3(0.5, 0.4, 0.15), fBox(length(vec2(abs(dq.x) - 0.14, dq.y - 1.15)), -1.0, 0.045, aw) * (1.0 - smoothstep(0.02, 0.06, aw))); // boutons de laiton
+      dcol = mix(dcol, vec3(0.5, 0.4, 0.15), fBox(length(vec2(abs(dq.x) - 0.14, dq.y - yb - 1.15)), -1.0, 0.045, aw) * (1.0 - smoothstep(0.02, 0.06, aw))); // boutons de laiton
       dcol *= 1.0 - 0.4 * (1.0 - relief) * smoothstep(dh - 0.5, dh, y);
       if (jamb > 0.5) dcol = stone * 0.78;
       fCol = mix(fCol, dcol, din);
@@ -565,8 +668,8 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       fEmis = vec3(0.0);
     } else {
       // ---- mur à fenêtres (logements / bureaux au rez-de-chaussée), barreaudées
-      float y0 = 1.15, y1 = rdc - 1.0;
-      if (fStyleRaw > 5.5) { y0 = 0.95; y1 = min(2.15, rdc - 0.42); }
+      float y0 = max(1.15, yb + 0.8), y1 = rdcL - 1.0;
+      if (fStyleRaw > 5.5) { y0 = max(0.95, yb + 0.7); y1 = min(max(2.15, yb + 1.8), rdcL - 0.42); }
       float inW = fBox(bu, -ww, ww, aw) * fBox(y, y0, y1, ah);
       float surround = fBox(bu, -ww - 0.15, ww + 0.15, aw) * fBox(y, y0 - 0.1, y1 + 0.18, ah);
       fCol = mix(fCol, trim * 1.08, surround * 0.7);
@@ -583,7 +686,7 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       float wid = fH21(vec2(bi + fSeed * 3.0, 77.0));
       float frame = fFrame(wq.x, wq.y, ww, y0, y1, aw, ah);
       vec3 wc = wSide > 0.5 ? stone * 0.9 : mix(vec3(0.02, 0.025, 0.03), vec3(0.7, 0.69, 0.66), frame);
-      wc *= 1.0 - 0.4 * (1.0 - relief) * smoothstep(rdc - 1.3, rdc - 1.0, y);
+      wc *= 1.0 - 0.4 * (1.0 - relief) * smoothstep(rdcL - 1.3, rdcL - 1.0, y);
       float bars = fBox(fract(fuv.x * 9.0), 0.0, 0.2, aw * 9.0) * (1.0 - smoothstep(0.03, 0.1, aw)) * step(fStyleRaw, 5.5);
       wc = mix(wc, vec3(0.015), bars * 0.8);
       float em = inW * (1.0 - frame) * step(0.7, wid) * uNight * (1.0 - step(0.5, wSide));
@@ -593,6 +696,15 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       fRough = mix(fRough, wSide > 0.5 ? 0.86 : 0.15, inW * (1.0 - frame));
       fOcc = mix(fOcc, 1.0 - wLit, inW);
       if (wSide > 0.5 && inW > 0.5) { fNt = wnt; fUseNt = 1.0; }
+    }
+    // soubassement traité (mode 1) entre le sol et la base : pierre à bossages, tablette de couronnement, soupiraux barreaudés
+    if (bMode > 0.5 && bMode < 1.5 && fuv.y < 0.06 && fDoor < 0.5) {
+      float py = fuv.y;
+      vec3 pc = fPlinth(fuv, stone, trim, fSeed, aw, ah);
+      float soup = fBox(bu, -0.42, 0.42, aw) * fBox(py, -0.74, -0.32, ah) * step(fG + 0.3, -0.74);
+      float sbar = fBox(fract(bu / 0.12), 0.0, 0.25, aw / 0.12) * (1.0 - smoothstep(0.02, 0.06, aw));
+      pc = mix(pc, mix(vec3(0.018, 0.02, 0.022), vec3(0.05, 0.05, 0.055), sbar), soup);
+      fCol = pc; fGlass = 0.0; fEmis = vec3(0.0); fUseNt = 0.0; fOcc = 0.0; fRough = 0.9;
     }
   }
   // génoise : rangs de tuiles en encorbellement sous l'égout des toits de tuiles (Toulouse)
@@ -612,9 +724,9 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
   // la nuit : lueur chaude des réverbères sur le bas des façades (pas de PointLight)
   fEmis += fCol * vec3(1.0, 0.68, 0.36) * uNight * 0.2 * (1.0 - smoothstep(0.5, 11.0, fuv.y));
   // salissures en pied de façade, éclaboussures, assombrissement de rue étroite
-  float foot = smoothstep(0.0, 1.5, fuv.y);
-  fCol *= mix(0.62 + 0.2 * fNoise(vec2(fuv.x * 1.3, 0.0)), 1.0, foot) * mix(0.9, 1.0, smoothstep(0.0, 14.0, fuv.y));
-  fCol *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.18, fuv.y));
+  float foot = smoothstep(0.0, 1.5, fuv.y - fG);
+  fCol *= mix(0.62 + 0.2 * fNoise(vec2(fuv.x * 1.3, 0.0)), 1.0, foot) * mix(0.9, 1.0, smoothstep(0.0, 14.0, fuv.y - fG));
+  fCol *= 1.0 - 0.25 * (1.0 - smoothstep(0.0, 0.18, fuv.y - fG));
 } else if (fPart < 1.5) {
   // ================= brisis de mansarde (zinc / ardoise) + lucarnes peintes (au loin) — ou attique des toits-terrasses
   float mh = vFC.x, my = fuv.y - fHe;
@@ -736,6 +848,8 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
   vec3 shp = mzShop(si, fSeed, fL);
   float signY0 = rdc - 1.25;
   float lowEdge = signY0 - 0.5 - 0.11 + 0.035 * cos(sx * 21.0);
+  // soubassement, niveau bas, trottoir montant (hauteur de passage sous le store, devanture supprimée) : pas de store à ce niveau
+  if (vSl > 0.5) { float g = fGnd((si + 0.5) * sw); if (g <= -MZ_SHOP_DROP || (g > 0.0 && (rdc - 1.9 - g < MZ_AW_CLEAR || rdc - 1.25 - g < MZ_SHOP_CLEAR))) discard; }
   if (shp.x >= 0.66 || shp.y >= 0.6 || abs(sx) > sw * 0.5 - 0.3 || (vSub < 0.5 && fuv.y < lowEdge)) discard;
   vec3 ac = fPal(shp.z * 5.99 + 2.0) * 1.5 + 0.04;
   if (shp.z > 0.5) ac = mix(ac, vec3(0.82, 0.78, 0.68), step(0.5, fract(sx * 2.2)) * (1.0 - smoothstep(0.1, 0.3, aw)));

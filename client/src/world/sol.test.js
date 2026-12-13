@@ -5,11 +5,12 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as THREE from 'three';
+import { readFileSync, existsSync } from 'node:fs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 // ground.js importe '@shared/terrain.js' (carte d'import du navigateur) : même correspondance pour Node
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s.startsWith('@shared/')) return n(${JSON.stringify(pathToFileURL(ROOT).href)} + 'shared/' + s.slice(8), c); return n(s, c); }`));
-const { terrainLattice, edgeStops, subdivFor, channelBanks, TOL_FINE, TOL_COARSE, TOL_FAR, K_MAX, BANK_Y0 } = await import('./ground.js');
+const { terrainLattice, edgeStops, subdivFor, subdivRect, channelBanks, TOL_FINE, TOL_COARSE, TOL_FAR, K_MAX, BANK_Y0, FAR_DY, FAR_DEPTH, BLOCK_NEAR, BLOCK_FAR } = await import('./ground.js');
 const { createMasks, C_BASE, C_GRASS, C_GRAVEL, C_PAVE, C_ROADFAR, OV_SCALE, OV_ZERO } = await import('./masks.js');
 const { WATER_LEVEL, baseHeightAt } = await import('../../../shared/terrain.js');
 const { Y_GROUND } = await import('./streets.js');
@@ -39,10 +40,31 @@ function meshAt(L, x, z) {
 
 test('subdivFor : k = 1 sur une maille plane, écart |tw| / (4k²) ≤ tolérance, borné à K_MAX', () => {
   assert.equal(subdivFor(0, TOL_FINE), 1);
-  assert.equal(subdivFor(5, TOL_FAR), 1);
+  // sol lointain : maille la plus tordue de Montmartre (|tw| = 2,9 m) subdivisée, jamais plus de FAR_DEPTH ≤ 0,35 m sous le relief
+  assert.equal(subdivFor(0.5, TOL_FAR), 1);
+  assert.equal(subdivFor(2.9, TOL_FAR), 2);
+  for (const tw of [0.3, 1, 2.9, 8.2]) { const k = subdivFor(tw, TOL_FAR); assert.ok(Math.abs(tw) / (4 * k * k) - FAR_DY <= FAR_DEPTH + 1e-12 && FAR_DEPTH <= 0.35, `tw=${tw} k=${k}`); }
   for (const tw of [0.1, 0.5, 1, 3, 8.2, -6.6]) { const k = subdivFor(tw, TOL_FINE); assert.ok(Math.abs(tw) / (4 * k * k) <= TOL_FINE + 1e-12, `tw=${tw} k=${k}`); }
   assert.equal(subdivFor(1000, TOL_FINE), K_MAX);
   assert.ok(Math.abs(8.2) / (4 * subdivFor(8.2, TOL_FINE) ** 2) <= 0.05, 'maille la plus tordue de Toulouse : ≤ 5 cm');
+});
+
+test('subdivRect : kx × kz sous-mailles, écart |tw| / (4·kx·kz) < tolérance, jamais plus de triangles que k × k', () => {
+  assert.deepEqual(subdivRect(0, TOL_FINE), [1, 1]);
+  assert.deepEqual(subdivRect(5, Infinity), [1, 1]);
+  assert.deepEqual(subdivRect(0.17, TOL_FINE), [1, 1]);
+  assert.deepEqual(subdivRect(0.2, TOL_FINE), [2, 1]); // 4 triangles au lieu de 8 (k = 2)
+  assert.deepEqual(subdivRect(0.5, TOL_FINE), [3, 1]); // 6 au lieu de 8
+  assert.deepEqual(subdivRect(1, TOL_FINE), [3, 2]); // 12 au lieu de 18
+  assert.deepEqual(subdivRect(0.9, TOL_FINE), [3, 2]); // |tw| / (4·tol) = 5 tout juste (relief au pas de 0,1 m) : 6 sous-mailles, pas 5
+  assert.deepEqual(subdivRect(1000, TOL_FINE), [K_MAX, K_MAX]);
+  for (let tw = -12; tw <= 12; tw += 0.1) for (const tol of [TOL_FINE, TOL_FAR]) {
+    // k × k carrées tenant l'écart strictement sous la tolérance (comme subdivRect)
+    const [kx, kz] = subdivRect(tw, tol), k = Math.min(K_MAX, Math.floor(Math.sqrt(Math.abs(tw) / (4 * tol)) + 1e-9) + 1);
+    assert.ok(kx >= kz && kx <= K_MAX && kz >= 1, `tw=${tw} ${kx}×${kz}`);
+    assert.ok(Math.abs(tw) / (4 * kx * kz) < tol, `tw=${tw} tol=${tol} : ${kx}×${kz}`);
+    assert.ok(kx * kz <= k * k, `tw=${tw} : ${kx}×${kz} contre ${k}×${k}`);
+  }
 });
 
 test('terrainLattice : maillage jamais au-dessus du relief exact, écart ≤ tolérance, sol lointain toujours dessous', () => {
@@ -74,6 +96,140 @@ test('terrainLattice : sommets partagés, raccords en T uniquement sur des arêt
   // tuiles voisines donnent la même hauteur le long de leur bord commun
   const A = terrainLattice(G, bil, -40, -20, 125, TOL_FINE), B = terrainLattice(G, bil, 85, -20, 125, TOL_COARSE);
   for (let z = -19.5; z < 105; z += 1.3) { const a = meshAt(A, 85 - 1e-6, z), b = meshAt(B, 85 + 1e-6, z); assert.ok(Math.abs(a - b) < 1e-4, `fente au bord de tuile z=${z} : ${a} / ${b}`); }
+});
+
+test('terrainLattice en blocs plans : jamais au-dessus du relief, écart ≤ tolérance, sans fente entre tuiles, moins de triangles', () => {
+  // relief composé (le long de x) : plat, plan incliné, dôme, et bruit (blocs non plans => mailles subdivisées)
+  const G2 = { x0: -301.7, z0: -211.3, cell: 30, nx: 40, nz: 36 };
+  const D2 = []; for (let j = 0; j < G2.nz; j++) for (let i = 0; i < G2.nx; i++) {
+    const v = i < 5 ? 0 : i < 8 ? 0.3 * (i - 5) + 0.11 * j : i < 15 ? 8 - 0.002 * ((i - 11) ** 2 + (j - 10) ** 2) : ((i * 7 + j * 13) % 5) * 0.3 - (j % 3) * 0.2;
+    D2.push(Math.round(v * 100) / 100);
+  }
+  const H2 = (i, j) => D2[Math.min(G2.nz - 1, Math.max(0, j)) * G2.nx + Math.min(G2.nx - 1, Math.max(0, i))];
+  const bil2 = (x, z) => {
+    let fx = (x - G2.x0) / G2.cell, fz = (z - G2.z0) / G2.cell;
+    fx = Math.min(Math.max(fx, 0), G2.nx - 1.001); fz = Math.min(Math.max(fz, 0), G2.nz - 1.001);
+    const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j;
+    const a = H2(i, j) + (H2(i + 1, j) - H2(i, j)) * u, b = H2(i, j + 1) + (H2(i + 1, j + 1) - H2(i, j + 1)) * u;
+    return a + (b - a) * v;
+  };
+  const at = (L, x, z) => { // hauteur du maillage (sommets au relief exact) en (x, z)
+    for (let q = 0; q < L.idx.length; q += 3) {
+      const a = L.idx[q], b = L.idx[q + 1], c = L.idx[q + 2], ax = L.x[a], az = L.z[a], bx = L.x[b], bz = L.z[b], cx = L.x[c], cz = L.z[c];
+      const d = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz), l1 = ((bz - cz) * (x - cx) + (cx - bx) * (z - cz)) / d, l2 = ((cz - az) * (x - cx) + (ax - cx) * (z - cz)) / d, l3 = 1 - l1 - l2;
+      if (l1 >= -1e-7 && l2 >= -1e-7 && l3 >= -1e-7) return l1 * bil2(ax, az) + l2 * bil2(bx, bz) + l3 * bil2(cx, cz);
+    }
+    return NaN;
+  };
+  const up = (L) => { let n = 0; for (let q = 0; q < L.idx.length; q += 3) { const a = L.idx[q], b = L.idx[q + 1], c = L.idx[q + 2]; if ((L.z[b] - L.z[a]) * (L.x[c] - L.x[a]) - (L.x[b] - L.x[a]) * (L.z[c] - L.z[a]) > 0) n++; } return n; };
+  const ox = -250, oz = -170, size = 500; // tuile non alignée sur la grille (blocs rognés)
+  const ref = terrainLattice(G2, bil2, ox, oz, size, TOL_FINE), near = terrainLattice(G2, bil2, ox, oz, size, TOL_FINE, { block: BLOCK_NEAR });
+  const farRef = terrainLattice(G2, bil2, ox, oz, size, TOL_FAR), far = terrainLattice(G2, bil2, ox, oz, size, TOL_FAR, { block: BLOCK_FAR });
+  assert.equal(up(near), near.idx.length / 3, 'triangles orientés vers le haut'); assert.equal(up(far), far.idx.length / 3);
+  assert.ok(near.idx.length < 0.9 * ref.idx.length, `sol proche : ${near.idx.length / 3} triangles contre ${ref.idx.length / 3}`);
+  assert.ok(far.idx.length < 0.9 * farRef.idx.length, `sol lointain : ${far.idx.length / 3} triangles contre ${farRef.idx.length / 3}`);
+  let worst = 0, worstFar = 0;
+  for (let z = oz + 0.37; z < oz + size; z += 1.9) for (let x = ox + 0.21; x < ox + size; x += 2.3) {
+    const p = bil2(x, z), f = at(near, x, z), r = at(far, x, z);
+    assert.ok(!Number.isNaN(f) && !Number.isNaN(r), `trou en ${x},${z}`);
+    assert.ok(f <= p + 1e-9, `sol proche au-dessus du relief en ${x},${z} : ${f - p}`);
+    assert.ok(r <= p + 1e-9 && r + FAR_DY < f, `sol lointain au-dessus du sol proche en ${x},${z}`);
+    worst = Math.max(worst, p - f); worstFar = Math.max(worstFar, p - r - FAR_DY);
+  }
+  assert.ok(worst <= TOL_FINE + 1e-9, `écart ${worst}`);
+  assert.ok(worstFar <= FAR_DEPTH + 1e-9, `sol lointain ${worstFar} m sous le relief`);
+  // bords communs de deux tuiles voisines (blocs de part et d'autre) : même hauteur partout
+  const A = terrainLattice(G2, bil2, ox, oz, 250, TOL_FINE, { block: BLOCK_NEAR }), B = terrainLattice(G2, bil2, ox + 250, oz, 250, TOL_FINE, { block: BLOCK_NEAR });
+  const C = terrainLattice(G2, bil2, ox, oz + 250, 250, TOL_FINE, { block: BLOCK_NEAR });
+  for (let t = 0.3; t < 250; t += 0.7) {
+    const a = at(A, ox + 250 - 1e-6, oz + t), b = at(B, ox + 250 + 1e-6, oz + t); assert.ok(Math.abs(a - b) < 1e-4, `fente x=${ox + 250} z=${oz + t} : ${a} / ${b}`);
+    const c = at(A, ox + t, oz + 250 - 1e-6), d = at(C, ox + t, oz + 250 + 1e-6); assert.ok(Math.abs(c - d) < 1e-4, `fente z=${oz + 250} x=${ox + t} : ${c} / ${d}`);
+  }
+  // zone plate (i < 5) et plan incliné (nœuds 5 ≤ i ≤ 7) : un bloc plan = 2 triangles
+  assert.equal(terrainLattice(G2, bil2, -301.7, -211.3, 120, TOL_FINE, { block: BLOCK_NEAR }).idx.length / 3, 2);
+  assert.equal(terrainLattice(G2, bil2, -151.7, -211.3, 60, TOL_FINE, { block: BLOCK_NEAR }).idx.length / 3, 2);
+  // rampe à cheval sur deux blocs alignés (mailles 5 et 6, hors des blocs plans 4-5 / 6-7) : 1 rectangle de 2 × 4 mailles
+  // = 2 triangles au lieu de 16, le reste de la tuile (mailles tordues 4 et 7) inchangé
+  const one = terrainLattice(G2, bil2, -181.7, -211.3, 120, TOL_FINE), merged = terrainLattice(G2, bil2, -181.7, -211.3, 120, TOL_FINE, { block: BLOCK_NEAR });
+  assert.equal(merged.idx.length / 3, one.idx.length / 3 - 14);
+  for (let z = -211.3 + 0.4; z < -91.3; z += 1.7) for (let x = -181.7 + 0.3; x < -61.7; x += 1.9) {
+    const a = at(one, x, z), b = at(merged, x, z), p = bil2(x, z);
+    assert.ok(b <= p + 1e-9 && p - b <= TOL_FINE + 1e-9, `rectangle en ${x},${z}`);
+    if (x > -151.7 && x < -91.7) assert.ok(Math.abs(b - p) < 1e-9 && Math.abs(a - p) < 1e-9, `rampe plane exacte en ${x},${z}`);
+  }
+});
+
+test('terrainLattice : dernière rangée et dernière colonne de la grille (lecture bornée à n − 1,001) : écart ≤ tolérance', () => {
+  // pente forte vers le bord et torsion |tw| = 1,431 m par maille (|tw| / (4·tol) = 7,95 : 8 sous-mailles, 0,3 mm de marge) :
+  // sans la marge du bord, les nœuds lus à 0,999 de la dernière maille ajoutent jusqu'à 2,5 cm d'écart
+  const G3 = { x0: 10, z0: -50, cell: 30, nx: 6, nz: 5 };
+  const D3 = (i, j) => 20 * i + 15 * j + 1.431 * i * j;
+  const bil3 = (x, z) => { // = gridHeight de shared/terrain.js (bornage compris)
+    let fx = (x - G3.x0) / G3.cell, fz = (z - G3.z0) / G3.cell;
+    fx = Math.min(Math.max(fx, 0), G3.nx - 1.001); fz = Math.min(Math.max(fz, 0), G3.nz - 1.001);
+    const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j;
+    const a = D3(i, j) + (D3(i + 1, j) - D3(i, j)) * u, b = D3(i, j + 1) + (D3(i + 1, j + 1) - D3(i, j + 1)) * u;
+    return a + (b - a) * v;
+  };
+  const L = terrainLattice(G3, bil3, 0, -60, 250, TOL_FINE, { block: BLOCK_NEAR });
+  let worst = 0;
+  for (let q = 0; q < L.idx.length; q += 3) {
+    const a = L.idx[q], b = L.idx[q + 1], c = L.idx[q + 2];
+    for (let s = 0; s <= 8; s++) for (let t = 0; s + t <= 8; t++) {
+      const la = s / 8, lb = t / 8, lc = 1 - la - lb, x = L.x[a] * la + L.x[b] * lb + L.x[c] * lc, z = L.z[a] * la + L.z[b] * lb + L.z[c] * lc;
+      worst = Math.max(worst, bil3(x, z) - (bil3(L.x[a], L.z[a]) * la + bil3(L.x[b], L.z[b]) * lb + bil3(L.x[c], L.z[c]) * lc));
+    }
+  }
+  assert.ok(worst <= TOL_FINE + 1e-9, `écart au bord de la grille : ${worst}`);
+  assert.ok(worst > 0.04, 'le relief de test doit être tordu jusqu\'à la tolérance');
+});
+
+const PARIS_GRID = ROOT + 'shared/world/paris/terrain.json';
+test('grille réelle de Paris (IGN) : sol lointain à FAR_DEPTH ≤ 0,35 m au plus sous le relief sur la maille la plus tordue, toujours sous le sol proche', { skip: !existsSync(PARIS_GRID) && 'grille de Paris absente' }, () => {
+  const t = JSON.parse(readFileSync(PARIS_GRID, 'utf8'));
+  const hR = (x, z) => { // = gridHeight de shared/terrain.js, sans toucher à l'état global
+    let fx = (x - t.x0) / t.cell, fz = (z - t.z0) / t.cell;
+    fx = Math.min(Math.max(fx, 0), t.nx - 1.001); fz = Math.min(Math.max(fz, 0), t.nz - 1.001);
+    const i = fx | 0, j = fz | 0, u = fx - i, v = fz - j, d = t.data, k = j * t.nx + i;
+    const a = d[k] + (d[k + 1] - d[k]) * u, b = d[k + t.nx] + (d[k + t.nx + 1] - d[k + t.nx]) * u;
+    return (a + (b - a) * v) * (t.scale ?? 1);
+  };
+  const BARY = [[1 / 3, 1 / 3, 1 / 3], [0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.7, 0.15, 0.15], [0.15, 0.7, 0.15], [0.15, 0.15, 0.7]];
+  const dev = (L, dy) => { // écarts extrêmes maillage + dy − relief, échantillonnés dans chaque triangle
+    let lo = Infinity, hi = -Infinity, at = null;
+    for (let q = 0; q < L.idx.length; q += 3) {
+      const a = L.idx[q], b = L.idx[q + 1], c = L.idx[q + 2];
+      for (const [la, lb, lc] of BARY) {
+        const x = L.x[a] * la + L.x[b] * lb + L.x[c] * lc, z = L.z[a] * la + L.z[b] * lb + L.z[c] * lc;
+        const d = hR(L.x[a], L.z[a]) * la + hR(L.x[b], L.z[b]) * lb + hR(L.x[c], L.z[c]) * lc + dy - hR(x, z);
+        if (d < lo) { lo = d; at = [x, z]; } if (d > hi) hi = d;
+      }
+    }
+    return { lo, hi, at };
+  };
+  // maille la plus tordue de la grille (Montmartre : |tw| ≈ 2,9 m à la génération du relief), cherchée à chaque fois :
+  // le test suit une grille régénérée ou lissée ; tuiles (lointaine 2000 m, proche 500 m) qui la contiennent entière
+  let tw = 0, ci = 0, cj = 0;
+  for (let j = 0; j + 1 < t.nz; j++) for (let i = 0; i + 1 < t.nx; i++) {
+    const d = t.data, k = j * t.nx + i, w = Math.abs(d[k] + d[k + t.nx + 1] - d[k + 1] - d[k + t.nx]) * (t.scale ?? 1);
+    if (w > tw) { tw = w; ci = i; cj = j; }
+  }
+  const cx = t.x0 + ci * t.cell, cz = t.z0 + cj * t.cell;
+  const far = terrainLattice(t, hR, cx - 985, cz - 985, 2000, TOL_FAR, { block: BLOCK_FAR }), f = dev(far, FAR_DY);
+  assert.ok(f.lo >= -FAR_DEPTH - 1e-6 && FAR_DEPTH <= 0.35, `sol lointain ${(-f.lo).toFixed(3)} m sous le relief en ${f.at}`);
+  assert.ok(f.hi <= FAR_DY + 1e-6 && FAR_DY < -TOL_FINE, 'sol lointain sous le sol proche');
+  // ancien sol lointain (maille par maille, k = 1) : au centre de cette maille, |tw| / 4 + 0,14 sous le relief
+  const old = terrainLattice(t, hR, cx - 985, cz - 985, 2000, Infinity), o = dev(old, FAR_DY);
+  assert.ok(Math.abs(o.lo + tw / 4 - FAR_DY) < 1e-6, `référence : ${o.lo} pour |tw| = ${tw}`);
+  if (tw / 4 - FAR_DY > FAR_DEPTH) assert.ok(f.lo > o.lo, 'le sol lointain subdivisé corrige l\'ancien écart');
+  assert.ok(far.idx.length < old.idx.length, `sol lointain : ${far.idx.length / 3} triangles contre ${old.idx.length / 3} maille par maille`);
+  // tuile proche de cette maille : invariants conservés avec les blocs, les rectangles plans et les sous-mailles kx × kz
+  const near = terrainLattice(t, hR, cx - 235, cz - 235, 500, TOL_FINE, { block: BLOCK_NEAR }), n = dev(near, 0);
+  assert.ok(n.hi <= 1e-6 && n.lo >= -TOL_FINE - 1e-6, `sol proche : ${n.lo} .. ${n.hi}`);
+  // tuile proche du Sacré-Cœur
+  const sc = terrainLattice(t, hR, 1500, -2500, 500, TOL_FINE, { block: BLOCK_NEAR }), m = dev(sc, 0);
+  assert.ok(m.hi <= 1e-6 && m.lo >= -TOL_FINE - 1e-6, `sol proche (Sacré-Cœur) : ${m.lo} .. ${m.hi}`);
+  assert.ok(sc.idx.length <= terrainLattice(t, hR, 1500, -2500, 500, TOL_FINE).idx.length);
 });
 
 test('edgeStops (jupe) : bord coupé à chaque ligne de grille, écart au relief exact nul', () => {

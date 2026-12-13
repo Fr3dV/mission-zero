@@ -111,7 +111,8 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
     const key = gk(fx, fz); let near = false;
     for (let ix = -1; ix <= 1 && !near; ix++) for (let iz = -1; iz <= 1; iz++) { const a = used.get(gk(fx + ix * 13, fz + iz * 13)); if (a) for (const q of a) if ((q.fx - fx) ** 2 + (q.fz - fz) ** 2 < (q.width / 2 + width / 2 + 1.5) ** 2) { near = true; break; } }
     if (!ok || near) continue;
-    const t = { name: nomFictif(p.kind, h).slice(0, 26), kind: p.kind, fx, fz, nx, nz, dx, dz, width, rows, depth, y: heightAt(fx, fz) + (r._ped ? 0.01 : 0.11), style: Math.floor(h2 * AWN.length), id: terr.length, yaw: Math.atan2(-nx, -nz) /* face avant du mobilier vers la chaussée (-n) */ };
+    const off = r._ped ? 0.01 : 0.11; // dalle piétonne ou trottoir
+    const t = { name: nomFictif(p.kind, h).slice(0, 26), kind: p.kind, fx, fz, nx, nz, dx, dz, width, rows, depth, off, y: heightAt(fx, fz) + off, style: Math.floor(h2 * AWN.length), id: terr.length, yaw: Math.atan2(-nx, -nz) /* face avant du mobilier vers la chaussée (-n) */ };
     t.yaw = Math.atan2(nx, nz);
     terr.push(t); let a = used.get(key); if (!a) used.set(key, (a = [])); a.push(t);
   }
@@ -138,17 +139,20 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   const seats = [];
   for (const t of terr) {
     const { fx, fz, nx, nz, dx, dz, yaw } = t, tint = TINT[t.style];
+    // chaque objet est posé sur le sol À SON PIED (le trottoir suit la pente, le long de la façade comme vers la rue) ;
+    // seul le store, accroché à la façade, reste à la hauteur du point de façade (t.y)
+    const yAt = (x, z) => heightAt(x, z) + t.off;
     const cols = Math.max(1, Math.floor((t.width - 0.6) / 1.75));
     t.tables = [];
     for (let j = 0; j < t.rows; j++) for (let i = 0; i < cols; i++) {
       const s = (i - (cols - 1) / 2) * ((t.width - 0.9) / cols), d = 1.05 + j * 1.45;
-      const x = fx + dx * s - nx * d, z = fz + dz * s - nz * d, y = heightAt(x, z) + (t.y - heightAt(fx, fz));
+      const x = fx + dx * s - nx * d, z = fz + dz * s - nz * d, y = yAt(x, z);
       const ti = tables.length; tables.push(mk(x, y, z, yaw)); if (t.t0 === undefined) t.t0 = ti; t.t1 = ti + 1;
       const ch = [];
       for (const o of [-0.42, 0.42]) { // deux chaises côté façade, tournées vers la rue
-        const cx = x + dx * o + nx * 0.36, cz = z + dz * o + nz * 0.36;
-        ch.push(chairs.length); chairs.push(mk(cx, y, cz, yaw)); chairCol.push(tint);
-        seats.push({ x: cx, y, z: cz, yaw, t });
+        const cx = x + dx * o + nx * 0.36, cz = z + dz * o + nz * 0.36, cy = yAt(cx, cz);
+        ch.push(chairs.length); chairs.push(mk(cx, cy, cz, yaw)); chairCol.push(tint);
+        seats.push({ x: cx, y: cy, z: cz, yaw, t });
       }
       const data = { type: 'terrasse', x, y, z, ti, ch, broken: false };
       if (!low) collision.addCircle({ x, z, r: 0.5, bottom: y - 0.6, top: y + 0.78, tag: 'terrasse', data }); // sous la hauteur testée par les piétons : seuls les véhicules la touchent
@@ -156,13 +160,18 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
     }
     // bacs à buis : côté rue et aux deux bouts
     const dOut = t.depth + 0.25, nP = Math.max(2, Math.round(t.width / 1.45));
-    if (t.rows > 1 || t.style % 2 === 0) for (let i = 0; i < nP; i++) { if (i === Math.floor(nP / 2)) continue; const s = (i - (nP - 1) / 2) * (t.width / nP); planters.push(mk(fx + dx * s - nx * dOut, t.y, fz + dz * s - nz * dOut, yaw)); }
-    for (const e of [-1, 1]) if (t.rows > 1) planters.push(mk(fx + dx * e * (t.width / 2 + 0.1) - nx * (t.depth * 0.5), t.y, fz + dz * e * (t.width / 2 + 0.1) - nz * (t.depth * 0.5), yaw + Math.PI / 2));
+    const put = (L, x, z, yaw2) => L.push(mk(x, yAt(x, z), z, yaw2));
+    if (t.rows > 1 || t.style % 2 === 0) for (let i = 0; i < nP; i++) { if (i === Math.floor(nP / 2)) continue; const s = (i - (nP - 1) / 2) * (t.width / nP); put(planters, fx + dx * s - nx * dOut, fz + dz * s - nz * dOut, yaw); }
+    for (const e of [-1, 1]) if (t.rows > 1) put(planters, fx + dx * e * (t.width / 2 + 0.1) - nx * (t.depth * 0.5), fz + dz * e * (t.width / 2 + 0.1) - nz * (t.depth * 0.5), yaw + Math.PI / 2);
     // store banne (largeur × avancée) et guirlande sous son bord
     const out = Math.min(t.depth + 0.2, 3.6);
     awn.push(mk(fx - nx * 0.05, t.y, fz - nz * 0.05, yaw, t.width, 1, out)); awnCell.push(t.cell[0], t.cell[1]); awnRep.push(Math.max(1, Math.round(t.width / 2.4)));
-    for (let s = -t.width / 2 + 1; s < t.width / 2 - 0.2; s += 2) garlands.push(mk(fx + dx * s - nx * (out + 0.05), t.y, fz + dz * s - nz * (out + 0.05), yaw));
-    boards.push(mk(fx + dx * (t.width / 2 + 0.55) - nx * (t.depth * 0.8), t.y, fz + dz * (t.width / 2 + 0.55) - nz * (t.depth * 0.8), yaw + 0.5));
+    // guirlande : c'est son poteau qui touche le sol, à x local = −1 (X local de mk = (nz, −nx)), soit (−nz, +nx)
+    for (let s = -t.width / 2 + 1; s < t.width / 2 - 0.2; s += 2) {
+      const gx = fx + dx * s - nx * (out + 0.05), gz = fz + dz * s - nz * (out + 0.05);
+      garlands.push(mk(gx, yAt(gx - nz, gz + nx), gz, yaw));
+    }
+    put(boards, fx + dx * (t.width / 2 + 0.55) - nx * (t.depth * 0.8), fz + dz * (t.width / 2 + 0.55) - nz * (t.depth * 0.8), yaw + 0.5);
   }
   // matériau du mobilier : celui des accessoires (couleurs par sommet, ampoules allumées la nuit) + coupure à distance
   const mat = createPropMaterial(THREE, uniforms);

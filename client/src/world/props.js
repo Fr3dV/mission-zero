@@ -5,13 +5,18 @@ import { TILE, tileKeyI, hash2, bucketByTile } from './util.js';
 import { createGlowTexture } from './textures.js';
 import { Y_WALK } from './streets.js';
 
-/** Petit constructeur de géométrie (boîtes, cylindres) avec couleur et « lueur » par sommet. */
+/**
+ * Petit constructeur de géométrie (boîtes, cylindres) avec couleur et « lueur » par sommet.
+ * at(x, y, z, yaw, kx, kz) : origine, cap et, en option, un cisaillement vertical y += kx·x + kz·z (repère local) qui
+ * pose l'objet sur une pente en gardant ses montants verticaux (bancs, bouches de métro).
+ */
 export class Geo {
-  constructor() { this.p = []; this.n = []; this.c = []; this.g = []; this.ox = 0; this.oy = 0; this.oz = 0; this.cs = 1; this.sn = 0; }
-  at(x, y, z, yaw = 0) { this.ox = x; this.oy = y; this.oz = z; this.cs = Math.cos(yaw); this.sn = Math.sin(yaw); return this; }
+  constructor() { this.p = []; this.n = []; this.c = []; this.g = []; this.ox = 0; this.oy = 0; this.oz = 0; this.cs = 1; this.sn = 0; this.kx = 0; this.kz = 0; }
+  at(x, y, z, yaw = 0, kx = 0, kz = 0) { this.ox = x; this.oy = y; this.oz = z; this.cs = Math.cos(yaw); this.sn = Math.sin(yaw); this.kx = kx; this.kz = kz; return this; }
   _v(x, y, z, nx, ny, nz, col, glow) {
-    const { cs, sn } = this;
-    this.p.push(this.ox + x * cs + z * sn, this.oy + y, this.oz - x * sn + z * cs);
+    const { cs, sn, kx, kz } = this;
+    if (kx || kz) { nx -= kx * ny; nz -= kz * ny; const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l; } // normale : transposée inverse du cisaillement
+    this.p.push(this.ox + x * cs + z * sn, this.oy + y + kx * x + kz * z, this.oz - x * sn + z * cs);
     this.n.push(nx * cs + nz * sn, ny, -nx * sn + nz * cs);
     this.c.push(col[0], col[1], col[2]); this.g.push(glow);
   }
@@ -55,6 +60,24 @@ export class Geo {
 }
 
 const IRON = [0.035, 0.05, 0.042], GREEN = [0.04, 0.115, 0.07], LAMP = [1.0, 0.78, 0.46];
+
+/**
+ * Assise d'un mobilier d'emprise ±hw (X local) × ±hd (Z local), tourné de yaw (repère de Geo.at), sur le relief H :
+ * y0 = sol au centre, kx / kz = pentes du plan moyen (milieux des côtés), lo / hi = sol le plus bas / haut aux 4 coins,
+ * res = plus grand écart entre ce plan et le sol aux coins.
+ */
+export const FURN_TOL = 0.25; // écart maximal admis entre une extrémité de mobilier et le sol (m)
+export function furnitureFit(H, x, z, yaw, hw, hd) {
+  const cs = Math.cos(yaw), sn = Math.sin(yaw), at = (lx, lz) => H(x + lx * cs + lz * sn, z - lx * sn + lz * cs);
+  const y0 = at(0, 0), kx = (at(hw, 0) - at(-hw, 0)) / (2 * hw), kz = (at(0, hd) - at(0, -hd)) / (2 * hd);
+  let lo = Infinity, hi = -Infinity, res = 0;
+  for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const g = at(sx * hw, sz * hd);
+    if (g < lo) lo = g; if (g > hi) hi = g;
+    res = Math.max(res, Math.abs(g - (y0 + kx * sx * hw + kz * sz * hd)));
+  }
+  return { y0, kx, kz, lo, hi, res };
+}
 
 function lampGeometry(THREE) {
   const g = new Geo();
@@ -174,7 +197,8 @@ gl_Position = projectionMatrix * mvPosition;`);
     L.mesh = null;
     const addLamp = (x, y, z, yaw) => { L.push(x, y, z, yaw); col.push({ kind: 'circle', x, z, r: 0.2, bottom: y - 1, top: y + 5, tag: 'lamp', data: { type: 'lamp', tile: L, i: L.length / 4 - 1, x, z, y, tileRef: null } }); };
     const g = new Geo(); g.mesh = null;
-    const pd = (type, v0, x, z) => ({ type, geo: g, v0, v1: g.p.length / 3, x, z, y: g.oy, tileRef: null });
+    // données d'un mobilier fusionné : plage de sommets, origine et assise (cap, pentes du cisaillement) de Geo.at
+    const pd = (type, v0, x, z) => ({ type, geo: g, v0, v1: g.p.length / 3, x, z, y: g.oy, cs: g.cs, sn: g.sn, kx: g.kx, kz: g.kz, tileRef: null });
     const plaques = [];
     let steps = 0, nProps = 0;
     for (const [ri, sA, sB] of net.tilePieces.get(key) || []) {
@@ -241,11 +265,17 @@ gl_Position = projectionMatrix * mvPosition;`);
           const sg = hash2(ri * 7 + k, 29) < 0.5 ? 1 : -1, pick = hash2(ri * 11 + k, 31);
           net.pointAt(r, s, sg * (hw + r._sw - 1.3), o);
           if (Math.abs(o.e) > 0.3 || !free(o.x, o.z, 1.4) || net.edgeDistance(o.x, o.z) < 1.2 || net.inZone(o.x, o.z, 2)) continue;
-          const y = yw(o.x, o.z), v0 = g.p.length / 3;
-          g.at(o.x, y, o.z, Math.atan2(sg * o.dz, -sg * o.dx)); // face vers la chaussée
-          if (pick < 0.62 || (!F.morris && !F.kiosk)) { bench(g); col.push({ kind: 'circle', x: o.x, z: o.z, r: 0.7, bottom: y - 1, top: y + 1, tag: 'banc', data: pd('banc', v0, o.x, o.z) }); }
-          else if (pick < 0.9 || !F.kiosk || r._sw < 5) { if (!F.morris) continue; morris(g, (pick * 50) | 0); col.push({ kind: 'circle', x: o.x, z: o.z, r: 0.85, bottom: y - 1, top: y + 4.5, tag: 'morris', data: pd('morris', v0, o.x, o.z) }); }
-          else { kiosk(g); col.push({ kind: 'circle', x: o.x, z: o.z, r: 1.6, bottom: y - 1, top: y + 3.5, tag: 'kiosque', data: pd('kiosque', v0, o.x, o.z) }); }
+          const yaw = Math.atan2(sg * o.dz, -sg * o.dx), v0 = g.p.length / 3; // face vers la chaussée
+          const kind = pick < 0.62 || (!F.morris && !F.kiosk) ? 'banc' : pick < 0.9 || !F.kiosk || r._sw < 5 ? (F.morris ? 'morris' : null) : 'kiosque';
+          if (!kind) continue;
+          // sur la pente : le banc suit le trottoir (cisaillé, pieds verticaux) ; colonne et kiosque restent d'aplomb,
+          // posés au point haut de leur emprise, avec une jupe jusqu'au point bas. Emplacement refusé si l'écart est trop grand.
+          const fit = kind === 'banc' ? furnitureFit(baseHeightAt, o.x, o.z, yaw, 0.95, 0.25) : kind === 'morris' ? furnitureFit(baseHeightAt, o.x, o.z, yaw, 0.72, 0.72) : furnitureFit(baseHeightAt, o.x, o.z, yaw, 1.3, 1.0);
+          if (kind === 'banc' ? fit.res > FURN_TOL : fit.hi - fit.lo > 1.2) continue;
+          const y = (kind === 'banc' ? fit.y0 : fit.hi) + Y_WALK, skirt = fit.hi - fit.lo > 0.02 ? fit.hi - fit.lo + 0.03 : 0;
+          if (kind === 'banc') { g.at(o.x, y, o.z, yaw, fit.kx, fit.kz); bench(g); col.push({ kind: 'circle', x: o.x, z: o.z, r: 0.7, bottom: y - 1, top: y + 1, tag: 'banc', data: pd('banc', v0, o.x, o.z) }); }
+          else if (kind === 'morris') { g.at(o.x, y, o.z, yaw); if (skirt) g.cyl(0, 0, -skirt, 0, 0.72, 0.72, 12, GREEN); morris(g, (pick * 50) | 0); col.push({ kind: 'circle', x: o.x, z: o.z, r: 0.85, bottom: y - 1 - skirt, top: y + 4.5, tag: 'morris', data: pd('morris', v0, o.x, o.z) }); }
+          else { g.at(o.x, y, o.z, yaw); if (skirt) g.box(0, -skirt / 2, 0, 2.6, skirt, 2.0, [0.03, 0.085, 0.05]); kiosk(g); col.push({ kind: 'circle', x: o.x, z: o.z, r: 1.6, bottom: y - 1 - skirt, top: y + 3.5, tag: 'kiosque', data: pd('kiosque', v0, o.x, o.z) }); }
           nProps++;
         }
       }
@@ -261,9 +291,14 @@ gl_Position = projectionMatrix * mvPosition;`);
       for (let t = 0; t < (j.real ? 28 : 10); t++) {
         const a = hash2(k * 13 + t, 41) * Math.PI * 2, R = j.real ? 2 + t * 1.1 : j.hw + 9 + hash2(k * 17 + t, 43) * 8, px = x + Math.cos(a) * R, pz = z + Math.sin(a) * R;
         if (net.edgeDistance(px, pz) < (j.real ? 2.4 : 3.6) || !free(px, pz, j.real ? 2.6 : 3.5) || masks.isWater(px, pz) || (!j.real && masks.isPark(px, pz))) continue;
-        const yaw = hash2(k, 47) * Math.PI, y = yw(px, pz) - 0.1;
-        g.at(px, y, pz, yaw); metro(g, F.metro === 'totem');
-        col.push({ kind: 'box', x: px, z: pz, hw: 1.6, hd: 2.8, rot: yaw, bottom: y - 1, top: y + 1.2, tag: 'metro', data: { type: 'metro' } });
+        // la trémie et son entourage suivent le plan moyen du trottoir (cisaillement, montants verticaux) ; si le sol
+        // s'en écarte de plus de FURN_TOL à un coin (rupture de pente), on essaie l'emplacement suivant
+        const yaw = hash2(k, 47) * Math.PI, fit = furnitureFit(baseHeightAt, px, pz, yaw, 1.5, 2.7);
+        if (fit.res > FURN_TOL) continue;
+        const y = fit.y0 + Y_WALK - 0.1, v0 = g.p.length / 3;
+        g.at(px, y, pz, yaw, fit.kx, fit.kz); metro(g, F.metro === 'totem');
+        const lift = Math.abs(fit.kx) * 1.6 + Math.abs(fit.kz) * 2.8;
+        col.push({ kind: 'box', x: px, z: pz, hw: 1.6, hd: 2.8, rot: yaw, bottom: y - 1 - lift, top: y + 1.2 + lift, tag: 'metro', data: pd('metro', v0, px, pz) });
         nProps++;
         break;
       }
