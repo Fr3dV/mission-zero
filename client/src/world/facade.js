@@ -23,19 +23,26 @@
 // cause de l'égout (petits bâtiments : he < rdc). Au-dessus du niveau de rue : les étages de la grille, mêmes lignes,
 // mêmes linteaux et mêmes enseignes sur toute la façade.
 // Dans le niveau de rue :
-//  - devanture (boutique) : de sol à sol (elle suit le trottoir sous toute sa largeur), vitrine de gHi + 0,55 à
-//    l'enseigne (T − 1,25 : même ligne pour toutes les boutiques du même niveau), imposte sur la ligne de grille qui la
-//    traverse ; enseigne seulement si T − gHi ≥ SHOP_MIN, sinon (niveau de rue raccourci par la pente, ≥ SHOP_LOW)
+//  - devanture (boutique) : de sol à sol (elle suit le trottoir sous toute sa largeur), vitrine jusqu'à l'enseigne
+//    (T − 1,25 : même ligne pour toutes les boutiques du même niveau), imposte sur la ligne de grille qui la traverse ;
+//    bas de vitrine à gHi + 0,55, horizontal ; EN GRADINS là où la pente l'exige : le carreau (entre deux meneaux,
+//    SHOP_CELL) dont le sol le plus bas est à plus de SHOP_PANEL sous ce bas descend avec le trottoir (panneau plein
+//    visible sous la vitre ≤ SHOP_PANEL), en restant au-dessus du sol le plus haut sous lui (0,55 m, moins si le carreau
+//    est très pentu, jamais moins de 0,3 m ; voir shopGlassBottom) ; enseigne seulement si T − gHi ≥ SHOP_MIN, sinon (niveau de rue raccourci par la pente, ≥ SHOP_LOW)
 //    devanture basse sans enseigne : porte de 1,95 m et vitrine sous l'entablement ; store seulement si son bord bas (rdc − AWN_LOW) reste à
 //    AWNING_CLEAR au-dessus du sol le plus haut sous le store, au pied du mur ET sous le lambrequin (AWN_OUT du mur, mêmes
 //    3 points : ≥ 2 m au-dessus du trottoir même quand la rue monte en s'éloignant de la façade) ;
 //  - porte : du sol (son seuil suit le trottoir) à une hauteur fixe ;
 //  - fenêtres barreaudées : linteau sur la ligne de la bande (T − 1,0 pour le rez-de-chaussée, T − 0,62 / 0,5 sinon),
 //    allège d'au moins 0,7 m au-dessus de gHi ; si le sol descend loin sous l'allège : soupirail ou baie basse
-//    barreaudée au pied (linteau sur la ligne inférieure), dans un soubassement en pierre.
+//    barreaudée au pied (linteau sur la ligne inférieure), dans un soubassement en pierre — posée sur le sol de SA
+//    fenêtre (le plus haut sous la baie, lu à ses deux bords et au milieu) et non sur celui de la travée : jamais coupée
+//    ni enterrée côté amont ; supprimée si elle ne tient pas (moins de LOW_MIN) entre ce sol et l'allège.
 // Aucun socle aveugle (mur sans ouverture entre le trottoir et la première baie) de plus de LOW_OPEN (une allège) ; aucune
 // vitrine ni porte sous le trottoir, ni perchée, ni écrasée.
 export const STREET_MIN = 2.4, STREET_MIN_HOUSE = 2.3, SHOP_MIN = 3.3, SHOP_LOW = 2.4, AWN_LOW = 1.9, AWN_OUT = 0.99, Y_WALK_F = 0.11, AWNING_CLEAR = 2.0 + Y_WALK_F + 0.05, BAY_INSET = 0.3, LOW_OPEN = 1.45;
+/** Baie basse / soupirail : hauteur minimale (sinon pas d'ouverture) ; vitrines : pas des meneaux (carreaux en gradins) et panneau plein maximal sous la vitre. */
+export const LOW_MIN = 0.3, SHOP_CELL = 1.35, SHOP_PANEL = 1.1;
 /** Nombre de travées de boutique d'une face de longueur L (miroir de mzLayout : maisons 4,2 m, autres 5,4 m). */
 export const shopBays = (L, styleRaw = 0) => (styleRaw > 5.5 && (styleRaw < 6.5 || styleRaw > 8.5) ? Math.max(1, Math.floor(L / 4.2 + 0.5)) : Math.max(1, Math.floor(L / 5.4 + 0.5)));
 /** Hauteur de façade (égout) d'un bâtiment de hauteur h (données, sans le toit des styles ≥ 5) : miroir de mzRoof / mzRoofT. */
@@ -84,11 +91,15 @@ export const lintelOff = (top, rdc, styleRaw) => {
 /**
  * Plan d'une travée de rez-de-chaussée (miroir JS du shader, pour les audits et les tests). Hauteurs relatives à la base.
  * q = { gM, gLo, gHi (sol au milieu, le plus bas, le plus haut sous la travée), gOut (le plus haut sous le lambrequin du
- *       store, à AWN_OUT du mur ; gHi par défaut), rdc, fH, he, s (style brut), sh0, sh2 (aléas de boutique mzShop), nS, si, seed, L }.
+ *       store, à AWN_OUT du mur ; gHi par défaut), rdc, fH, he, s (style brut), sh0, sh2 (aléas de boutique mzShop), nS, si, seed, L,
+ *       win ([[le plus bas, le plus haut]…] sol sous chaque fenêtre de la travée, lu comme le shader à ses deux bords et
+ *       au milieu ; [[gLo, gLo]] par défaut), cells ([[le plus bas, le plus haut]…] sol sous chaque carreau de vitrine,
+ *       voir shopCells ; [[gHi, gHi]] par défaut) }.
  * Rend { mode (0 : niveau de rue jusqu'à rdc, 1 : plus haut (amont), 2 : plus bas (aval)), T, kind ('shop' | 'door' |
- * 'win'), lowest (bas de la plus basse ouverture), shop, compact (devanture basse sans enseigne), shopFoot, glassBottom,
- * glassTop, doorTop, awnLow (bord bas du store en volume ou null), win ([ligne haute de bande, linteau]…), sign ([ligne,
- * enseigne]…), low (baie basse [bas, haut] ou null) }.
+ * 'win'), lowest (bas de la plus basse ouverture), shop, compact (devanture basse sans enseigne), shopFoot, glassBottom
+ * (sur un sol plat à gHi), glassCells (bas de la vitre de chaque carreau de q.cells), glassTop, doorTop, awnLow (bord bas
+ * du store en volume ou null), win ([ligne haute de bande, linteau]…), sign ([ligne, enseigne]…), low (la plus basse des
+ * baies basses [bas, haut] ou null), lows (baie basse de chaque fenêtre de q.win, [bas, haut] ou null) }.
  */
 export function bayPlan(q) {
   const { gLo, gHi: f, rdc, fH, s } = q, he = q.he ?? Infinity, low = s > 5.5, fr = Math.fround;
@@ -96,18 +107,26 @@ export function bayPlan(q) {
   let sh = q.sh0;
   if (low) sh = (q.si === Math.floor(q.nS * 0.5) && frac(fr(fr(q.seed * 13.7) + fr(q.L * 0.37))) < 0.5) ? 0.7 : 0.9;
   if (sh < 0.66 && T - f < SHOP_LOW) sh = frac(fr(sh * fr(7.31))) < 0.35 ? 0.7 : 0.9;
-  const P = { mode, T, kind: sh < 0.66 ? 'shop' : sh < 0.8 ? 'door' : 'win', lowest: Infinity, shop: false, compact: false, shopFoot: 0, glassBottom: undefined, glassTop: undefined, doorTop: undefined, awnLow: null, win: [], sign: [], low: null };
+  const P = { mode, T, kind: sh < 0.66 ? 'shop' : sh < 0.8 ? 'door' : 'win', lowest: Infinity, shop: false, compact: false, shopFoot: 0, glassBottom: undefined, glassCells: [], glassTop: undefined, doorTop: undefined, awnLow: null, win: [], sign: [], low: null, lows: [] };
   if (P.kind === 'shop') {
     const compact = T - f < SHOP_MIN, signY0 = compact ? T - 0.45 : T - 1.25, glassTop = compact ? T - 0.62 : signY0 - 0.06;
-    P.shop = true; P.compact = compact; P.shopFoot = f; P.lowest = gLo; P.glassTop = glassTop; P.glassBottom = Math.max(f + 0.55, glassTop - 4.4);
+    P.shop = true; P.compact = compact; P.shopFoot = f; P.lowest = gLo; P.glassTop = glassTop; P.glassBottom = shopGlassBottom(glassTop, f, f, f);
+    P.glassCells = (q.cells || [[f, f]]).map(([lo, hi]) => shopGlassBottom(glassTop, f, hi, lo));
     P.doorTop = f + Math.min(2.25, Math.max(1.95, (compact ? T - 0.45 : signY0 - 0.08) - f));
     if (!compact) P.sign.push([T, signY0]);
     if (q.sh2 < 0.6 && mode === 0 && !low && rdc - AWN_LOW - Math.max(f, q.gOut ?? f) >= AWNING_CLEAR) P.awnLow = rdc - 1.895;
   } else if (P.kind === 'door') P.lowest = gLo;
   else {
-    const wl = winLevels(T, f, gLo, rdc, fH, s);
-    P.win.push([T, wl.y1]); P.lowest = wl.y0;
-    if (wl.l1 > wl.l0) { P.low = [wl.l0, wl.l1]; P.lowest = wl.l0; if (wl.onGrid) P.win.push([lineBelow(T, rdc, fH), wl.l1]); }
+    let grid = false;
+    for (const [wLo, wHi] of q.win || [[gLo, gLo]]) {
+      const wl = winLevels(T, f, gLo, rdc, fH, s, wLo, wHi);
+      if (!P.win.length) { P.win.push([T, wl.y1]); P.lowest = wl.y0; }
+      if (wl.l1 > wl.l0) {
+        P.lows.push([wl.l0, wl.l1]);
+        if (wl.l0 < P.lowest) { P.lowest = wl.l0; P.low = [wl.l0, wl.l1]; }
+        if (wl.onGrid && !grid) { grid = true; P.win.push([lineBelow(T, rdc, fH), wl.l1]); }
+      } else P.lows.push(null);
+    }
   }
   // bandes d'étages entre le niveau de rue et rdc (aval) : linteaux de la grille
   if (mode === 2) { const l = lowStorey(fH); for (let y = T + l; y <= 1e-6; y += l) P.win.push([y, y - lintelOff(y, rdc, s)]); P.win.push([rdc, rdc - lintelOff(rdc, rdc, s)]); }
@@ -116,19 +135,38 @@ export function bayPlan(q) {
 function frac(v) { return Math.fround(v - Math.floor(v)); }
 /**
  * Fenêtres barreaudées du niveau de rue (miroir du shader) : allège y0, linteau y1 ; baie basse [l0, l1] au pied si le
- * sol descend à plus de LOW_OPEN sous l'allège (soupirail si elle est courte), linteau sur la ligne inférieure (onGrid).
+ * sol (sous la travée, gLo, ou sous la fenêtre, wLo) descend à plus de LOW_OPEN sous l'allège (soupirail si elle est
+ * courte), linteau sur la ligne inférieure (onGrid). La baie basse est posée à 0,3 m au-dessus du sol le plus HAUT sous
+ * SA fenêtre (wHi) : jamais coupée ni enterrée côté amont ; l0 = l1 = 0 (pas d'ouverture) si elle ne tient pas (LOW_MIN)
+ * entre ce sol et l'allège. wLo, wHi : gLo par défaut (sol uniforme sous la travée).
  */
-export function winLevels(T, f, gLo, rdc, fH, s) {
+export function winLevels(T, f, gLo, rdc, fH, s, wLo = gLo, wHi = gLo) {
   const low = s > 5.5, y1 = T - lintelOff(T, rdc, s);
   const y0 = Math.abs(T - rdc) < 1e-3 ? (low ? Math.max(0.95, f + 0.7) : Math.max(1.15, f + 0.8)) : Math.max(y1 - (low ? 1.2 : 2.25), f + 1.0);
   let l0 = 0, l1 = 0, onGrid = false;
-  if (y0 - gLo > LOW_OPEN) {
+  if (y0 - Math.min(gLo, wLo) > LOW_OPEN) {
     const lb = lineBelow(T, rdc, fH), top = lb - lintelOff(lb, rdc, s);
-    l0 = gLo + 0.3;
-    if (Math.min(top, y0 - 0.7) - l0 >= 0.42) { l1 = Math.min(top, y0 - 0.7); onGrid = l1 === top; l0 = Math.max(l0, l1 - 2.4); }
-    else l1 = Math.min(l0 + 0.42, y0 - 0.7);
+    let a = wHi + 0.3, b = 0;
+    if (Math.min(top, y0 - 0.7) - a >= 0.42) { b = Math.min(top, y0 - 0.7); onGrid = b === top; a = Math.max(a, b - 2.4); }
+    else b = Math.min(a + 0.42, y0 - 0.7);
+    if (b - a >= LOW_MIN) { l0 = a; l1 = b; } else onGrid = false;
   }
   return { y0, y1, l0, l1, onGrid };
+}
+/**
+ * Bas de la vitre d'un carreau de vitrine (miroir de mzGlass) : glassTop = haut de la vitrine, f = sol le plus haut sous
+ * la travée, cHi / cLo = sol le plus haut / le plus bas sous le carreau. Celui de la travée (f + 0,55, vitrine d'au plus
+ * 4,4 m), abaissé à SHOP_PANEL au-dessus du sol le plus bas sous le carreau (gradin), sans descendre à moins de 0,55 m
+ * au-dessus du sol le plus haut sous lui (0,3 m sur un carreau très pentu, où le panneau reste ≤ SHOP_PANEL).
+ */
+export function shopGlassBottom(glassTop, f, cHi, cLo) {
+  return Math.max(cHi + Math.max(0.3, Math.min(0.55, SHOP_PANEL - (cHi - cLo))), Math.min(Math.max(f + 0.55, glassTop - 4.4), cLo + SHOP_PANEL));
+}
+/** Carreaux de la vitrine d'une travée de largeur sw (repère de la travée, 0 = bord gauche) : [[début, fin]…], meneaux tous les SHOP_CELL, vitre de 0,46 m (pilastre + dormant) à sw − 0,46. */
+export function shopCells(sw) {
+  const a = 0.34 + 0.12, b = sw - 0.34 - 0.12, R = [];
+  for (let k = 0; k * SHOP_CELL < b; k++) { const c0 = Math.min(Math.max(k * SHOP_CELL, a), b), c1 = Math.min(Math.max((k + 1) * SHOP_CELL, a), b); if (c1 > c0) R.push([c0, c1]); }
+  return R;
 }
 
 // ------------------------------------------------------------------ commun vertex + fragment
@@ -142,6 +180,9 @@ export const COMMON = `
 #define MZ_SHOP_LOW ${SHOP_LOW.toFixed(2)}
 #define MZ_INSET ${BAY_INSET.toFixed(2)}
 #define MZ_LOW_OPEN ${LOW_OPEN.toFixed(2)}
+#define MZ_LBAY_MIN ${LOW_MIN.toFixed(2)}
+#define MZ_SHOP_CELL ${SHOP_CELL.toFixed(2)}
+#define MZ_SHOP_PANEL ${SHOP_PANEL.toFixed(2)}
 // haut du niveau de rue (ligne de la grille d'étages) d'une travée dont le sol le plus haut est f (miroir de streetTop)
 float mzTop(float f, float rdc, float fH, float he, float styleRaw) {
   float m = styleRaw > 5.5 ? MZ_STREET_MIN_H : MZ_STREET_MIN;
@@ -163,19 +204,24 @@ float mzLint(float top, float rdc, float styleRaw, float style) {
   return abs(top - rdc) < 1e-3 ? (styleRaw > 5.5 ? max(rdc - 2.15, 0.42) : 1.0) : (style > 2.5 ? 0.5 : 0.62);
 }
 // fenêtres barreaudées du niveau de rue [T] : (allège y0, linteau y1, bas l0 et haut l1 de la baie basse ou du soupirail
-// au pied, l1 = l0 = 0 sans) (miroir de winLevels)
-vec4 mzWin(float T, float f, float gLo, float rdc, float fH, float styleRaw, float style) {
+// au pied, posée sur le sol le plus haut sous SA fenêtre (wHi), l1 = l0 = 0 sans) (miroir de winLevels)
+vec4 mzWin(float T, float f, float gLo, float wLo, float wHi, float rdc, float fH, float styleRaw, float style) {
   float y1 = T - mzLint(T, rdc, styleRaw, style), y0;
   if (abs(T - rdc) < 1e-3) y0 = styleRaw > 5.5 ? max(0.95, f + 0.7) : max(1.15, f + 0.8);
   else y0 = max(y1 - (styleRaw > 5.5 ? 1.2 : 2.25), f + 1.0);
   float l0 = 0.0, l1 = 0.0;
-  if (y0 - gLo > MZ_LOW_OPEN) {
+  if (y0 - min(gLo, wLo) > MZ_LOW_OPEN) {
     float lb = mzBelow(T, rdc, fH), lt = lb - mzLint(lb, rdc, styleRaw, style);
-    l0 = gLo + 0.3;
-    if (min(lt, y0 - 0.7) - l0 >= 0.42) { l1 = min(lt, y0 - 0.7); l0 = max(l0, l1 - 2.4); }
-    else l1 = min(l0 + 0.42, y0 - 0.7);
+    float a = wHi + 0.3, b = 0.0;
+    if (min(lt, y0 - 0.7) - a >= 0.42) { b = min(lt, y0 - 0.7); a = max(a, b - 2.4); }
+    else b = min(a + 0.42, y0 - 0.7);
+    if (b - a >= MZ_LBAY_MIN) { l0 = a; l1 = b; }
   }
   return vec4(y0, y1, l0, l1);
+}
+// bas de la vitre d'un carreau de vitrine (sol le plus haut f sous la travée, cHi / cLo sous le carreau) (miroir de shopGlassBottom)
+float mzGlass(float glassTop, float f, float cHi, float cLo) {
+  return max(cHi + max(0.3, min(0.55, MZ_SHOP_PANEL - (cHi - cLo))), min(max(f + 0.55, glassTop - 4.4), cLo + MZ_SHOP_PANEL));
 }
 void mzRoof(float h, float style, out float mh, out float rh) {
   mh = h > 11.0 ? 3.1 : (h > 7.0 ? 1.7 : 0.5);
@@ -334,7 +380,7 @@ flat varying vec4 vFC;
 flat varying vec4 vFD;
 flat varying vec4 vFT;
 uniform float uNight;
-uniform sampler2D uHgt; // relief (baseHeightAt) sous les immeubles, filtré par le GPU
+uniform sampler2D uHgt; // relief (baseHeightAt) sous les immeubles, filtré par le GPU : r + g (demi-flottant arrondi + reste)
 uniform vec4 uHgtR;     // origine (x, z) − demi-pas, 1 / étendue (x, z)
 uniform vec3 uSky;
 uniform vec3 uSunDir;
@@ -343,7 +389,7 @@ float fH11(float n) { return fract(sin(n * 127.1) * 43758.5453); }
 // sol au pied de la face à l'abscisse u, relatif à la base (murs et pièces de façade : vFUv.y = hauteur au-dessus de la base)
 // (à n'appeler que si vSl > 0.5 : textureLod, pas de dérivées, utilisable dans un branchement)
 // sol (relatif à la base) à l'abscisse u de la face, k mètres plus loin du mur que ce fragment
-float fGndN(float u, float k) { vec2 xz = vWP.xz + vFT.xy * (u - vFUv.x) + vFT.zw * k; return textureLod(uHgt, (xz - uHgtR.xy) * uHgtR.zw, 0.0).r - (vWP.y - vFUv.y); }
+float fGndN(float u, float k) { vec2 xz = vWP.xz + vFT.xy * (u - vFUv.x) + vFT.zw * k; vec2 hv = textureLod(uHgt, (xz - uHgtR.xy) * uHgtR.zw, 0.0).rg; return (hv.r - (vWP.y - vFUv.y)) + hv.g; }
 float fGnd(float u) { return fGndN(u, 0.0); }
 float fH21(vec2 p) { return mzH21(p); }
 float fNoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -681,7 +727,16 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
       // devanture basse (niveau de rue raccourci par la pente, T − f < MZ_SHOP_MIN) : pas d'enseigne, vitrine et porte
       // sous l'entablement (miroir : bayPlan)
       float cmp = step(T - f, MZ_SHOP_MIN - 1e-4);
-      float signY0 = cmp > 0.5 ? T - 0.45 : T - 1.25, glassTop = cmp > 0.5 ? T - 0.62 : signY0 - 0.06, gBot = max(f + 0.55, glassTop - 4.4);
+      float signY0 = cmp > 0.5 ? T - 0.45 : T - 1.25, glassTop = cmp > 0.5 ? T - 0.62 : signY0 - 0.06;
+      // vitrine en gradins : bas de la vitre propre au carreau (entre deux meneaux) sous ce point, sur le sol sous ce carreau
+      float cHi = f, cLo = f;
+      if (vSl > 0.5) {
+        float ck = floor((sx + sw * 0.5) / MZ_SHOP_CELL), cA = clamp(ck * MZ_SHOP_CELL, pil + 0.12, sw - pil - 0.12), cB = clamp(ck * MZ_SHOP_CELL + MZ_SHOP_CELL, pil + 0.12, sw - pil - 0.12);
+        float c0 = fGnd(si * sw + cA), c1 = fGnd(si * sw + (cA + cB) * 0.5), c2 = fGnd(si * sw + cB);
+        cHi = max(c0, max(c1, c2)); cLo = min(c0, min(c1, c2));
+      }
+      float gBot = mzGlass(glassTop, f, cHi, cLo);
+      float fl = min(f, gBot - 0.55); // plancher de l'étalage derrière ce carreau (sous celui de la boutique quand la vitre descend en gradin)
       // porte : seuil sur le trottoir, sous l'enseigne même quand le trottoir monte
       float dTop = f + min(2.25, max(1.95, (cmp > 0.5 ? T - 0.45 : signY0 - 0.08) - f));
       float hx = sw * 0.5 - pil - 0.12, dcx = (sh3 - 0.5) * sw * 0.5;
@@ -703,16 +758,16 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
         vec2 dq = sq; vec3 room = vec3(0.05); float rk = 0.5, rl = 0.0;
 #ifdef MZ_RELIEF
         dq = sq + rt.xy / rt.z * 0.45 * relief;
-        if (relief > 0.01) room = fRoom(vec2(sq.x, sq.y - f), rt, sw * 0.5 - pil, T - 0.9 - f, 6.0, sh3 + si * 0.3, rk, rl);
+        if (relief > 0.01) room = fRoom(vec2(sq.x, sq.y - fl), rt, sw * 0.5 - pil, T - 0.9 - fl, 6.0, sh3 + si * 0.3, rk, rl);
 #endif
         vec2 cell = vec2(dq.x / 0.34 + si * 3.0, dq.y / 0.3), ci = floor(cell), cf = fract(cell);
-        float item = step(0.3, fH21(ci + fSeed)) * fBox(cf.x, 0.16, 0.84, aw / 0.34) * fBox(cf.y, 0.0, 0.3 + 0.6 * fH21(ci + 7.0), ah / 0.3) * fBox(dq.y - f, 0.62, 1.78, ah) * (1.0 - smoothstep(0.04, 0.14, aw));
+        float item = step(0.3, fH21(ci + fSeed)) * fBox(cf.x, 0.16, 0.84, aw / 0.34) * fBox(cf.y, 0.0, 0.3 + 0.6 * fH21(ci + 7.0), ah / 0.3) * fBox(dq.y - fl, 0.62, 1.78, ah) * (1.0 - smoothstep(0.04, 0.14, aw));
         vec3 itemC = 0.1 + 1.1 * fPal(fH21(ci + 3.0) * 5.99 + sh3 * 3.0) + 0.25 * fH21(ci + 11.0);
-        vec3 inside = mix(vec3(0.022, 0.022, 0.025) * (1.0 + 3.0 * smoothstep(2.6, 0.6, y - f)), room * (0.06 + 0.2 * rk), relief);
+        vec3 inside = mix(vec3(0.022, 0.022, 0.025) * (1.0 + 3.0 * smoothstep(2.6, 0.6, y - fl)), room * (0.06 + 0.2 * rk), relief);
         inside = mix(inside, itemC * 0.55, item);
-        inside = mix(inside, vec3(0.28, 0.24, 0.19), fBox(dq.y - f, 0.5, 0.62, ah) * 0.8);
+        inside = mix(inside, vec3(0.28, 0.24, 0.19), fBox(dq.y - fl, 0.5, 0.62, ah) * 0.8);
         float open = step(sh3, 0.8);
-        gEm = uNight * open * (mix(vec3(1.0, 0.8, 0.52), fPal(sh3 * 3.0 + bi) + 0.5, 0.25) * (0.1 + 0.3 * fNoise(vec2(sx * 1.7 + si * 3.0, y * 1.3))) * (1.0 - relief) + room * vec3(1.0, 0.82, 0.58) * (0.25 + 0.5 * rk + 1.6 * rl) * relief + 0.5 * item * itemC) * (0.5 + 0.5 * smoothstep(0.5, 1.6, y - f));
+        gEm = uNight * open * (mix(vec3(1.0, 0.8, 0.52), fPal(sh3 * 3.0 + bi) + 0.5, 0.25) * (0.1 + 0.3 * fNoise(vec2(sx * 1.7 + si * 3.0, y * 1.3))) * (1.0 - relief) + room * vec3(1.0, 0.82, 0.58) * (0.25 + 0.5 * rk + 1.6 * rl) * relief + 0.5 * item * itemC) * (0.5 + 0.5 * smoothstep(0.5, 1.6, y - fl));
         gc = mix(inside, c * 0.8, mull); gEm *= 1.0 - mull;
         gGlass = (1.0 - mull) * (1.0 - uNight * open * 0.7);
       }
@@ -790,7 +845,10 @@ if (fStyleRaw > 7.5 && fStyleRaw < 8.5 && fPart < 1.5) {
     } else {
       // ---- mur à fenêtres (logements / bureaux au rez-de-chaussée), barreaudées ; linteau sur la ligne de la bande
       // (miroir : winLevels), baie basse ou soupirail au pied quand le trottoir descend loin sous l'allège
-      vec4 wv = mzWin(T, f, gLo, rdc, fH, fStyleRaw, fStyle);
+      // sol sous CETTE fenêtre (bords de la baie et milieu) : la baie basse se pose dessus
+      float wLo = gLo, wHi = gLo;
+      if (vSl > 0.5) { float wc = (bi + 0.5) * bw, w0 = fGnd(wc - ww), w1 = fGnd(wc), w2 = fGnd(wc + ww); wLo = min(w0, min(w1, w2)); wHi = max(w0, max(w1, w2)); }
+      vec4 wv = mzWin(T, f, gLo, wLo, wHi, rdc, fH, fStyleRaw, fStyle);
       float y0 = wv.x, y1 = wv.y, l0 = wv.z, l1 = wv.w;
       float inW = fBox(bu, -ww, ww, aw) * fBox(y, y0, y1, ah);
       float surround = fBox(bu, -ww - 0.15, ww + 0.15, aw) * fBox(y, y0 - 0.1, y1 + 0.18, ah);

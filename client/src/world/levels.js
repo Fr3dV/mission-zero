@@ -28,10 +28,17 @@ export function createLevels(ctx, net) {
   const q = [], qw = []; // qw : demi-largeur, distance du début du quad au bout libre de la route (début), idem (fin)
   const voidQuads = [], voidRuns = new Map(); // voidRuns : indice de route -> [s0, s1, …] évidés
   const pa = { _k: 0 }, pb = { _k: 0 }, pc = { _k: 0 };
+  // nœuds à pastille (carrefours, voir streets.js junctionPatch) : position -> demi-largeur max des bras
+  const JN = new Map(); for (const e of net.junctions || []) JN.set(e.p[0] + ',' + e.p[1], e);
   for (const r of net.roads) {
     if (!r._ele) continue;
     const W = deckHalf(r);
     const fine = !!r._eadj; // profil corrigé (bretelle maintenue au niveau de la chaussée qu'elle quitte) : pas plus fin
+    // abscisses des pastilles de carrefour sur la route : une rampe qui remonte au ras du relief JUSTE avant un carrefour
+    // garde son évidement jusqu'au-delà de la pastille (Toulouse, avenue de la Garonnette : bas-côté et pastille 4,7 cm
+    // sous le sol, à 0,6 m du bout de l'évidement)
+    const jS = []; for (let k = 0; k < r.points.length; k++) { const e = JN.get(r.points[k][0] + ',' + r.points[k][1]); if (e) jS.push(r._cum[k], e.maxHw); }
+    const toJ = (sEnd, dir, g) => { let ext = 0; for (let i = 0; i < jS.length; i += 2) { const d = (jS[i] - sEnd) * dir; if (d > -g && d < g + 2) ext = Math.max(ext, d + Math.max(g, jS[i + 1] * 1.5 + 0.5)); } return ext; };
     for (let k = 0; k < r.points.length - 1; k++) {
       const s0 = r._cum[k], s1 = r._cum[k + 1], L = s1 - s0, n = Math.max(1, Math.ceil(L / (fine ? 4 : 14)));
       if (net.segFlat(r, k)) continue; // segment resté au sol : c'est une chaussée ordinaire (net.groundCover)
@@ -52,11 +59,19 @@ export function createLevels(ctx, net) {
           // bouts intérieurs (la chaussée continue plus bas que VOID_MIN) prolongés d'une demi-largeur : pas de coin de sol
           // resté plein à l'extérieur d'un virage de la rampe entre deux quads
           const l = Math.hypot(cbx - cax, cbz - caz) || 1, dx = (cbx - cax) / l, dz = (cbz - caz) / l, g = W + 0.45;
-          const e0 = t0 === 0 && ea < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6, e1 = t1 === 1 && eb < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6;
+          let e0 = t0 === 0 && ea < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6, e1 = t1 === 1 && eb < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6;
+          // bout de l'évidement (la rampe remonte au ras du relief) près d'une pastille de carrefour : jusqu'au-delà d'elle
+          // (sol seulement : les murets de la tranchée, voidRuns, s'arrêtent où ils s'arrêtaient)
+          const r0 = e0, r1 = e1;
+          if (jS.length) {
+            const L2 = Math.hypot(cbx - cax, cbz - caz) || 1;
+            if (t0 > 0 || ea >= -VOID_MIN) e0 = Math.max(e0, toJ(sa + (sb - sa) * t0, -1, g) * (L2 / (sb - sa || 1)));
+            if (t1 < 1 || eb >= -VOID_MIN) e1 = Math.max(e1, toJ(sa + (sb - sa) * t1, 1, g) * (L2 / (sb - sa || 1)));
+          }
           const x0 = cax + (cbx - cax) * t0 - dx * e0, z0 = caz + (cbz - caz) * t0 - dz * e0, x1 = cax + (cbx - cax) * t1 + dx * e1, z1 = caz + (cbz - caz) * t1 + dz * e1;
           voidQuads.push([[x0 + dz * g, z0 - dx * g], [x1 + dz * g, z1 - dx * g], [x1 - dz * g, z1 + dx * g], [x0 - dz * g, z0 + dx * g]]);
           let vr = voidRuns.get(r._i); if (!vr) voidRuns.set(r._i, (vr = []));
-          vr.push(sa + (sb - sa) * t0 - e0, sa + (sb - sa) * t1 + e1);
+          vr.push(sa + (sb - sa) * t0 - r0, sa + (sb - sa) * t1 + r1);
         }
       }
     }

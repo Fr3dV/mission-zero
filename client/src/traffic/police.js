@@ -44,6 +44,7 @@ import { createCharacter } from '../player/index.js';
 import { KIND_PEDESTRIAN } from './graph.js';
 import { ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { unitTypesFor, missingType, surplusIndex, speedFactor, lengthExtra, sirenKind, fallbackColor } from './fleet.js';
+import { bandLimits, junctionReach, PARK_END } from './cars.js';
 
 // ---------------------------------------------------------------- réglages (toute la loi de poursuite est ici)
 const TRACE_DT = 0.4;         // période d'échantillonnage de la trace (s)
@@ -81,6 +82,17 @@ const LEVEL = 3;              // écart vertical (m) au-delà duquel on n'est pa
 const JUMP = 150;             // téléportation du joueur (m) : trace effacée
 const MAXN = 640;             // nœuds explorés au plus par la recherche d'apparition
 const DRIVER = { color: '#1b2a4a', skin: '#e0ac7e', name: 'agent-zero' };
+// Voitures garées : à moins de PARKED_R m (plus 1 m par m/s) d'une voiture à l'arrêt sans conducteur (stationnement,
+// voiture abandonnée), une unité qui rejoue la trace ou coupe un angle se recale dans la bande roulante de la rue
+// (cars.bandLimits : à SWERVE_MARGIN de son bord, au-delà c'est la file des voitures garées), toute sa caisse et en
+// anticipant, et à STILL_GAP de chaque voiture garée (GAP_STEPS si le passage est plus étroit : le plus grand jeu
+// possible) ; recalage de BAND_K m par mètre parcouru au plus (BAND_FAST si elle en est déjà sortie, 1 m/s au moins) ;
+// virages pris à TURN_ALAT m/s² au plus ; voiture à l'arrêt qui barre le chemin (aucun recalage à BLOCK_GAP) : elle
+// s'arrête derrière (blockD) au lieu de la pousser. Loin de toute voiture garée, elle repasse exactement sur la trace.
+// (Rue Lepic, une unité qui rejoignait le joueur sur le trottoir poussait les voitures garées, et une patrouille une
+// voiture abandonnée sur 25 à 34 m.)
+const PARKED_R = 14, BAND_K = 0.6, BAND_FAST = 0.9, STILL_GAP = 0.35, BLOCK_GAP = 0.08, BLOCK_DECEL = 6, SHIFT_HYST = 0.12, TURN_ALAT = 4, TIGHT_SPAN = 1.5;
+const GAP_STEPS = [0.28, 0.22, 0.16, 0.1, 0.04]; // jeux essayés quand STILL_GAP ne tient pas (voir bandShift)
 
 export function createPolice(T) {
   const { ctx, G } = T;
@@ -168,6 +180,7 @@ export function createPolice(T) {
       head: -1, count: 0, i: 0, s: 0, x: 0, y: 0, z: 0, yaw: 0, dx: 0, dz: -1, speed: 0, d: 1e9, rem: 0,
       engaged: false, chase: false, slowT: 0, turnS: 0, inTurn: false, lostT: 0, stopT: 0, stopSent: false, retireT: 0,
       type: '', spdK: 1, ext: 0, // type d'unité, facteur de vitesse, supplément de distance (véhicule long)
+      hw: 0.9, hl: 2.3, shift: 0, chord: false, kS: 0, blockD: Infinity, // demi-largeur, demi-longueur ; recalage latéral courant (m, vers la droite du cap) dans la bande roulante
     };
   }
   function pathPush(u, x, y, z) {
@@ -427,6 +440,7 @@ export function createPolice(T) {
     u.type = type; u.spdK = speedFactor(type); u.ext = lengthExtra(v.spec && v.spec.length);
     u.speed = u.spdK * Math.max(APPROACH_MIN, Math.min(APPROACH_MAX, vP + APPROACH_PLUS)); // elle arrive lancée
     u.engaged = false; u.chase = false; u.slowT = 0; u.turnS = 0; u.inTurn = false; u.lostT = 0; u.stopT = 0; u.stopSent = false; u.retireT = 0;
+    u.hw = (v.spec && v.spec.width ? v.spec.width : 1.8) * 0.5; u.hl = (v.spec && v.spec.length ? v.spec.length : 4.6) * 0.5; u.shift = 0;
     u.d = Math.hypot(u.x - lx, u.y - ly, u.z - lz); u.rem = pathEnd(u) - u.s;
     seat(u);
     v.setTransform(u.x, u.z, u.yaw, u.speed, u.y);
@@ -449,9 +463,215 @@ export function createPolice(T) {
     if (!u.v) { pool.push(u); return; }
     if (!T.inView(u.x, u.z, u.y)) { removeUnit(u); return; }
     if (u.v.setBeacon) u.v.setBeacon(false);
-    u.v.setTransform(u.x, u.z, u.yaw, 0, u.y);
+    u.v.setTransform(u.x - u.dz * u.shift, u.z + u.dx * u.shift, u.yaw, 0, u.y);
     u.speed = 0; u.retireT = RETIRE_MAX;
     retiring.push(u);
+  }
+
+  // ---------------------------------------------------------------- cap d'une unité
+  let cDx = 0, cDz = -1;
+  /** Point du chemin de u à l'abscisse s (bornée au chemin ; au-delà du dernier point, vers le joueur) : écrit qx, qz. */
+  function pathPoint(u, s) {
+    const pS = u.pS, first = u.head - u.count + 1;
+    let i = u.i < first ? first : u.i;
+    while (i > first && pS[i & M] > s) i--;
+    locateFrom(u, i, s);
+  }
+  function locateFrom(u, i0, s) { const keep = u.i; u.i = i0; locate(u, s); u.i = keep; }
+  /** Direction de la corde du chemin entre s − d et s + d (s + d borné à end) : écrit cDx, cDz ; false si dégénérée. */
+  function chordAt(u, s, d, end) {
+    const sx = qx, sy = qy, sz = qz, sdx = qdx, sdz = qdz, si = qi; // (locate écrit ces sorties : on les rend telles quelles)
+    pathPoint(u, s - d); const ax = qx, az = qz;
+    pathPoint(u, Math.min(end, s + d)); const bx = qx, bz = qz;
+    qx = sx; qy = sy; qz = sz; qdx = sdx; qdz = sdz; qi = si;
+    const l = Math.hypot(bx - ax, bz - az);
+    if (l < 0.5) return false;
+    cDx = (bx - ax) / l; cDz = (bz - az) / l;
+    return true;
+  }
+
+  // ---------------------------------------------------------------- recalage dans la bande roulante (voitures garées)
+  /** Une voiture à l'arrêt sans conducteur (garée, abandonnée) à moins de PARKED_R m, au même niveau ? */
+  function parkedNear(x, y, z, R = PARKED_R) {
+    const list = ctx.vehicles.list;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      if (o.driver != null || o.remote) continue;
+      const dx = o.pos.x - x, dz = o.pos.z - z;
+      if (dx > R || dx < -R || dz > R || dz < -R || Math.abs(o.pos.y - y) > LEVEL) continue;
+      if (Math.abs(o.speed || 0) < 0.5 && dx * dx + dz * dz < R * R) return true;
+    }
+    return false;
+  }
+  const lim = [0, 0], tmpB = { h: -1, s: 0, d: 0, lat: 0 };
+  let pLo = 0, pHi = 0;
+  /**
+   * Recalage permis au point (x, z) d'une unité de cap (dx, dz) : écrit [pLo, pHi] (m, vers la droite du cap) pour que ce
+   * point reste dans bandLimits de la rue la plus proche ; false s'il n'y a pas de contrainte (hors chaussée, rue en
+   * travers, ou dans l'emprise d'un carrefour : à moins de PARK_END − 3 m d'un nœud, ou de junctionReach, pas de voiture garée).
+   */
+  function limAt(x, y, z, dx, dz, hw) {
+    if (!G.nearest(x, z, 10, tmpB, true, dx, dz, y - baseHeightAt(x, z))) return false;
+    const h = tmpB.h;
+    if (tmpB.d > G.hWidth[h] / 2 + 1.5) return false;
+    const e0 = Math.max(PARK_END - 3, junctionReach(G, hFrom[h], h)), e1 = Math.max(PARK_END - 3, junctionReach(G, hTo[h], h ^ 1));
+    if (tmpB.s < e0 || tmpB.s > hLen[h] - e1) return false;
+    const k = hUx[h] * dx + hUz[h] * dz; // (un recalage de 1 m à droite du cap déplace le point de k m à droite de h)
+    if (k < 0.3 && k > -0.3) return false;
+    bandLimits(G, h, hw, lim);
+    const lat = tmpB.lat;
+    if (k > 0) { pLo = (lim[0] - lat) / k; pHi = (lim[1] - lat) / k; } else { pLo = (lim[1] - lat) / k; pHi = (lim[0] - lat) / k; }
+    return true;
+  }
+  /**
+   * Recalage latéral u.shift (vers la droite du cap) : près d'une voiture garée, l'unité est ramenée dans la bande roulante
+   * (bandLimits) — contrainte ferme sur toute sa caisse (centre, avant et arrière dans son axe), anticipée devant sur le
+   * chemin (élargie de la moitié de ce que BAND_K permet encore de rattraper d'ici là), et à STILL_GAP de toute voiture à
+   * l'arrêt sans conducteur (pourtour de la caisse) ; le plus petit recalage qui les tient toutes, 0 loin de toute voiture
+   * garée (la trace telle quelle). Son cap suit le déplacement réel (trace + recalage).
+   * Avant : le centre seul, sans anticipation — un camion de police à 14 m/s passait à 0,1 m d'une voiture garée.
+   */
+  const BAN_N = 256, banLo = new Float32Array(BAN_N), banHi = new Float32Array(BAN_N);
+  let nBan = 0;
+  // pourtour de la caisse (en demi-longueurs, demi-largeurs) : flancs tous les quarts de longueur, avant et arrière
+  const RIM_A = [-1, -0.5, 0, 0.5, 1, -1, -0.5, 0, 0.5, 1, -1, 1], RIM_B = [-1, -1, -1, -1, -1, 1, 1, 1, 1, 1, 0, 0], RIM_N = RIM_A.length;
+  function banned(sh, pad = 0) {
+    for (let j = 0; j < nBan; j++) if (sh > banLo[j] - pad && sh < banHi[j] + pad) return true;
+    return false;
+  }
+  /**
+   * Intervalles de recalage interdits (banLo/banHi, nBan) pour la caisse de u centrée en (cx, cz), cap (vx, vz), recalée le
+   * long de (nx, nz) : ceux qui mettraient un point de son pourtour dans une voiture à l'arrêt sans conducteur élargie de
+   * gap (STILL_GAP), ou un coin de celle-ci dans la caisse élargie. Rétrécis de shrink de chaque côté (poses à venir) ;
+   * ahead : seulement celles dont le centre est devant le sien (l'arrêt n'en protège pas d'autres).
+   */
+  function banBody(u, cx, cz, vx, vz, nx, nz, shrink, gap = STILL_GAP, ahead = false) {
+    const list = ctx.vehicles.list, R = u.hl + 8;
+    const push = (t0, t1) => { t0 += shrink; t1 -= shrink; if (t0 < t1 && nBan < BAN_N) { banLo[nBan] = t0; banHi[nBan] = t1; nBan++; } };
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      if (o.driver != null || o.remote || o === u.v || Math.abs(o.speed || 0) >= 0.5) continue;
+      const dx = o.pos.x - cx, dz = o.pos.z - cz;
+      if (dx > R || dx < -R || dz > R || dz < -R || Math.abs(o.pos.y - u.y) > LEVEL) continue;
+      if (ahead && dx * vx + dz * vz < 0) continue;
+      const sp = o.spec, A = (sp && sp.length ? sp.length * 0.5 : 2.2) + gap, B = (sp && sp.width ? sp.width * 0.5 : 0.95) + gap;
+      const ofx = -Math.sin(o.yaw || 0), ofz = -Math.cos(o.yaw || 0), nf = nx * ofx + nz * ofz, nr = nx * -ofz + nz * ofx;
+      for (let k = 0; k < RIM_N; k++) {
+        const a = RIM_A[k] * u.hl, b = RIM_B[k] * u.hw, px = cx + vx * a - vz * b - o.pos.x, pz = cz + vz * a + vx * b - o.pos.z;
+        const pf = px * ofx + pz * ofz, pr = px * -ofz + pz * ofx;
+        // |pf + t·nf| ≤ A et |pr + t·nr| ≤ B
+        let t0 = -Infinity, t1 = Infinity;
+        if (Math.abs(nf) > 1e-6) { const x0 = (-A - pf) / nf, x1 = (A - pf) / nf; t0 = Math.max(t0, Math.min(x0, x1)); t1 = Math.min(t1, Math.max(x0, x1)); } else if (Math.abs(pf) > A) continue;
+        if (Math.abs(nr) > 1e-6) { const x0 = (-B - pr) / nr, x1 = (B - pr) / nr; t0 = Math.max(t0, Math.min(x0, x1)); t1 = Math.min(t1, Math.max(x0, x1)); } else if (Math.abs(pr) > B) continue;
+        push(t0, t1);
+      }
+      // et l'inverse : les coins de la voiture garée contre la caisse élargie (un coin entre deux points du pourtour)
+      const cA = u.hl + gap, cB = u.hw + gap, mf = nx * vx + nz * vz, mr = nx * -vz + nz * vx;
+      for (let k = 0; k < 4; k++) {
+        const a = (k & 1 ? 1 : -1) * (A - gap), b = (k & 2 ? 1 : -1) * (B - gap);
+        const px = o.pos.x + ofx * a - ofz * b - cx, pz = o.pos.z + ofz * a + ofx * b - cz;
+        const pf = px * vx + pz * vz, pr = px * -vz + pz * vx;
+        // |pf − t·mf| ≤ cA et |pr − t·mr| ≤ cB
+        let t0 = -Infinity, t1 = Infinity;
+        if (Math.abs(mf) > 1e-6) { const x0 = (pf - cA) / mf, x1 = (pf + cA) / mf; t0 = Math.max(t0, Math.min(x0, x1)); t1 = Math.min(t1, Math.max(x0, x1)); } else if (Math.abs(pf) > cA) continue;
+        if (Math.abs(mr) > 1e-6) { const x0 = (pr - cB) / mr, x1 = (pr + cB) / mr; t0 = Math.max(t0, Math.min(x0, x1)); t1 = Math.min(t1, Math.max(x0, x1)); } else if (Math.abs(pr) > cB) continue;
+        push(t0, t1);
+      }
+    }
+  }
+  /** Intervalles interdits pour la caisse de u (cap vx, vz) à sa pose et sur 2,4 m devant (voir banBody), jeu gap. */
+  function buildBans(u, vx, vz, end, gap) {
+    nBan = 0;
+    banBody(u, u.x, u.z, vx, vz, -u.dz, u.dx, 0, gap);
+    // (et plus loin sur le chemin — 0,35 s au moins —, cap de la corde : dans un virage, la caisse pivote plus vite que le
+    // recalage ne suit, l'arrière d'un camion balaie la voiture garée qu'il vient de dépasser — intervalles rétrécis du
+    // quart de ce qu'il rattrape d'ici là)
+    const sx0 = qx, sy0 = qy, sz0 = qz, sdx0 = qdx, sdz0 = qdz, si0 = qi, look = Math.max(2.4, u.speed * 0.35);
+    for (let d = 0.6; d <= look + 1e-6 && u.s + d < end; d += 0.6) {
+      pathPoint(u, u.s + d); const px = qx, pz = qz;
+      if (!chordAt(u, u.s + d, u.hl * 0.6, end)) continue;
+      const hx = cDx - cDz * u.kS, hz = cDz + cDx * u.kS, hn = Math.hypot(hx, hz); // (cap qu'elle aura : corde + recalage)
+      banBody(u, px, pz, hx / hn, hz / hn, -cDz, cDx, 0.25 * Math.max(1, BAND_K * u.speed) * d / Math.max(u.speed, 0.5), gap);
+    }
+    qx = sx0; qy = sy0; qz = sz0; qdx = sdx0; qdz = sdz0; qi = si0;
+  }
+  function bandShift(u, dt, end) {
+    let want = 0, fast = false;
+    u.blockD = Infinity;
+    if (parkedNear(u.x, u.y, u.z, PARKED_R + u.speed)) {
+      let lo = -Infinity, hi = Infinity;
+      // (coins et milieux des flancs de la caisse, dans son axe — inclinée sur la trace, ses coins débordent de son centre)
+      const vx = u.v ? -Math.sin(u.yaw) : u.dx, vz = u.v ? -Math.cos(u.yaw) : u.dz;
+      for (let a = -u.hl; a <= u.hl + 1e-6; a += u.hl) for (let b = -u.hw; b <= u.hw + 1e-6; b += 2 * u.hw) {
+        if (!limAt(u.x + vx * a - vz * b, u.y, u.z + vz * a + vx * b, u.dx, u.dz, 0)) continue;
+        if (pLo > lo) lo = pLo; if (pHi < hi) hi = pHi;
+      }
+      // (bande plus étroite que la caisse — camion de 2,5 m rue Lepic, coins pris dans deux rues au carrefour — : son milieu
+      // pour référence, mais ce sont alors les voitures garées elles-mêmes qui bornent le recalage, cLo..cHi)
+      const tight = lo > hi;
+      if (tight) lo = hi = (lo + hi) / 2;
+      // voitures à l'arrêt elles-mêmes (dans l'emprise d'un carrefour, où la bande n'est pas imposée, ou de travers) : pour
+      // chaque point du pourtour de la caisse, l'intervalle de recalage qui le mettrait dans une voiture garée (élargie de
+      // STILL_GAP) est interdit ; on retient la valeur permise la plus proche de ce que demande la bande
+      buildBans(u, vx, vz, end, STILL_GAP);
+      fast = u.shift < lo - 0.05 || u.shift > hi + 0.05 || banned(u.shift);
+      // devant, le long du chemin : on anticipe (cap du chemin à ce point)
+      const sx = qx, sy = qy, sz = qz, sdx = qdx, sdz = qdz, si = qi;
+      let aLo = lo, aHi = hi;
+      const look = Math.min(end - u.s, u.hl + 2 + u.speed * 1.2);
+      for (let d = u.hl + 2; d <= look; d += 2) {
+        pathPoint(u, u.s + d);
+        if (!limAt(qx, u.y, qz, u.dx, u.dz, u.hw)) continue;
+        const r = 0.5 * BAND_K * (d - u.hl); // (moitié de ce qui est rattrapable : il s'y prend tôt, sans à-coup)
+        if (pLo - r > aLo) aLo = pLo - r; if (pHi + r < aHi) aHi = pHi + r;
+      }
+      qx = sx; qy = sy; qz = sz; qdx = sdx; qdz = sdz; qi = si;
+      if (aLo <= aHi) { lo = aLo; hi = aHi; }
+      if (lo > -Infinity || hi < Infinity) want = lo > 0 ? lo : hi < 0 ? hi : 0;
+      if (nBan && banned(want)) {
+        // valeur permise la plus proche, dans la bande (bornes des intervalles interdits) ; à défaut (passage plus étroit
+        // que la caisse + 2 STILL_GAP : camion entre deux files garées), la même avec un jeu réduit pas à pas — le plus grand
+        // jeu possible des deux côtés, pas le plus près de la trace ; sans issue, elle ne bouge plus latéralement
+        const cLo = tight ? lo - TIGHT_SPAN : lo, cHi = tight ? hi + TIGHT_SPAN : hi;
+        let best = u.shift < cLo ? cLo : u.shift > cHi ? cHi : u.shift, bd = Infinity;
+        for (let pass = 0; pass < GAP_STEPS.length + 1 && bd === Infinity; pass++) {
+          if (pass) buildBans(u, vx, vz, end, GAP_STEPS[pass - 1]);
+          for (let j = 0; j < 2 * nBan; j++) {
+            const c = j & 1 ? banHi[j >> 1] + 0.01 : banLo[j >> 1] - 0.01;
+            if (c < cLo - 1e-6 || c > cHi + 1e-6 || banned(c)) continue;
+            const d = Math.abs(c - want);
+            if (d < bd) { bd = d; best = c; }
+          }
+        }
+        want = best;
+      } else if (nBan && Math.abs(want) < Math.abs(u.shift) - 1e-3 && !banned(u.shift) && banned(want, SHIFT_HYST)) want = u.shift;
+      // (retour vers la trace seulement s'il est libre à SHIFT_HYST près : sinon le recalage battait d'une image à l'autre —
+      // libre, il y retourne, le cap tourne, l'intervalle interdit grandit, il en ressort)
+      // voiture à l'arrêt qui barre le chemin (abandonnée en travers, rue garée des deux côtés) : aucun recalage dans la
+      // bande ne l'évite (à BLOCK_GAP près : là où STILL_GAP ne tient pas — camion dans un virage serré entre deux files —
+      // elle passe encore, au plus près) à la pose qu'elle aura à d m — distance d'arrêt u.blockD (drive s'arrête avant, au lieu de la
+      // pousser : avant, une patrouille poussait une citadine abandonnée sur 25 à 34 m rue Lepic)
+      const L = Math.min(end - u.s, 3 + u.speed * u.speed / (2 * BLOCK_DECEL)), bLo = Math.max(lo, -8), bHi = Math.min(hi, 8);
+      for (let d = 0.5; d <= L; d += 0.5) {
+        pathPoint(u, u.s + d); const px = qx, pz = qz;
+        const ok = chordAt(u, u.s + d, u.hl * 0.6, end), hx = ok ? cDx : qdx, hz = ok ? cDz : qdz;
+        nBan = 0;
+        banBody(u, px, pz, hx, hz, -hz, hx, 0, BLOCK_GAP, true);
+        if (!nBan) continue;
+        let free = !banned(bLo) || !banned(bHi);
+        for (let j = 0; !free && j < 2 * nBan; j++) {
+          const c = j & 1 ? banHi[j >> 1] + 0.01 : banLo[j >> 1] - 0.01;
+          if (c >= bLo && c <= bHi && !banned(c)) free = true;
+        }
+        if (!free) { u.blockD = d; break; }
+      }
+      qx = sx; qy = sy; qz = sz; qdx = sdx; qdz = sdz; qi = si;
+      nBan = 0;
+    }
+    // (vitesse latérale liée à l'avance — pente BAND_K, ou BAND_FAST si la caisse est déjà hors de la bande ou sur une
+    // voiture garée — avec un plancher de 1 m/s : au pas ou à l'arrêt, elle se dégage encore)
+    const m = Math.max(1, (fast ? BAND_FAST : BAND_K) * u.speed) * dt;
+    u.shift += want - u.shift > m ? m : want - u.shift < -m ? -m : want - u.shift;
   }
 
   // ---------------------------------------------------------------- conduite d'une unité
@@ -480,6 +700,20 @@ export function createPolice(T) {
       u.inTurn = true;
     } else u.inTurn = false;
     if (u.slowT > 0) { u.slowT -= dt; if (u.chase) vt = Math.max(vt * TURN_K, Math.min(vt, TURN_FLOOR)); }
+    // virage de la trace le long de voitures garées : accélération latérale bornée (TURN_ALAT), anticipée sur 16 m — avant,
+    // un camion prenait un pan coupé de 4,5 m de rayon à 13,5 m/s, son arrière balayait la voiture garée qu'il venait de
+    // dépasser plus vite que le recalage ne suivait (0,11 m d'un Cybertruck rue Lepic)
+    if (parkedNear(u.x, u.y, u.z, PARKED_R + u.speed)) {
+      let px = u.dx, pz = u.dz;
+      for (let d = 4; d <= 16 && u.s + d < end; d += 4) {
+        if (!chordAt(u, u.s + d, u.hl * 0.6, end)) continue;
+        const c = px * cDx + pz * cDz, a = Math.acos(c > 1 ? 1 : c < -1 ? -1 : c);
+        px = cDx; pz = cDz;
+        if (a < 0.02) continue;
+        const lim = Math.sqrt(TURN_ALAT * 4 / a + 2 * BLOCK_DECEL * (d - 4));
+        if (lim < vt) vt = lim;
+      }
+    }
     if (stallT > 0 && u.engaged) vt *= STALL_K;
     vt *= u.spdK; // gros camion : 70 % de l'allure des autres, en toutes circonstances
     if (vt > u.speed) { u.speed += ACCEL * u.spdK * dt; if (u.speed > vt) u.speed = vt; }
@@ -497,6 +731,8 @@ export function createPolice(T) {
       const gap = UNIT_GAP + ext + o.ext, g = Math.hypot(o.x - u.x, o.y - u.y, o.z - u.z), lim = g > gap ? o.speed + Math.sqrt(8 * (g - gap)) : o.speed * g / gap;
       if (lim < u.speed) { u.speed = lim; if (o.chase && u.engaged) u.chase = true; } // (tenue derrière une unité en poursuite, elle n'ira pas au contact : elle l'est aussi)
     }
+    // voiture à l'arrêt qui lui barre le chemin (bandShift) : elle s'arrête à 0,5 m de la pose où elle la toucherait
+    if (u.blockD < Infinity) { const lim = Math.sqrt(2 * BLOCK_DECEL * Math.max(0, u.blockD - 0.5)); if (lim < u.speed) u.speed = lim; }
     // avance le long du chemin
     let ns = u.s + u.speed * dt;
     if (ns > end) ns = end;
@@ -506,22 +742,40 @@ export function createPolice(T) {
       const fx = lx - qx, fy = ly - qy, fz = lz - qz;
       nd = Math.sqrt(fx * fx + fy * fy + fz * fz);
     }
+    let moved = false;
     if (level && nd < MIN_DIST + ext && nd < d) { u.speed = 0; nd = d; } // ce pas la rapprocherait trop : elle reste où elle est
     else {
       u.i = qi; u.s = ns; u.x = qx; u.z = qz; u.dx = qdx; u.dz = qdz;
+      const qy0 = qy;
+      // cap : corde du chemin de part et d'autre (essieux sur la ligne), pas le segment courant : un long véhicule ne pivote
+      // plus sur son centre à chaque sommet de la trace ou d'un pan coupé (l'avant balayait la file des voitures garées)
+      u.chord = chordAt(u, ns, u.hl * 0.6, end);
+      if (u.chord) { u.dx = cDx; u.dz = cDz; }
       // hauteur : celle de la trace, recalée sur la surface du module ville si elle est toute proche
-      let y = ctx.heightAt(qx, qz, qy + 0.4);
-      if (!(y - qy < 0.6 && qy - y < 0.6)) y = qy;
+      let y = ctx.heightAt(qx, qz, qy0 + 0.4);
+      if (!(y - qy0 < 0.6 && qy0 - y < 0.6)) y = qy0;
       u.y += (y - u.y) * Math.min(1, dt * 12);
-      if (u.speed > 0.3) {
-        let da = Math.atan2(-qdx, -qdz) - u.yaw;
-        da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2;
-        u.yaw += da * Math.min(1, dt * (2.5 + u.speed * 0.45)); // pas de pivot sur place
-      }
+      moved = u.speed > 0.3;
     }
     u.d = nd; u.rem = end - u.s;
-    const v = u.v;
-    v.setTransform(u.x, u.z, u.yaw, u.speed, u.y);
+    const v = u.v, sh0 = u.shift;
+    bandShift(u, dt, end);
+    if (moved) {
+      // cap : celui du déplacement réel (trace + recalage) — recalée dans la bande alors que la trace la coupe en biais, elle
+      // roule droit dans la rue au lieu de crabe en travers (ses coins balayaient la file des voitures garées)
+      let k = (u.shift - sh0) / Math.max(1e-3, u.speed * dt);
+      if (k > 0.2) k = 0.2; else if (k < -0.2) k = -0.2; // (au pas, le recalage n'est pas un braquage)
+      // (lissé sur le chemin parcouru, ~1 m : le recalage ne fait pas osciller la caisse, et au pas elle ne pivote plus
+      // à chaque petit glissement latéral)
+      u.kS += (k - u.kS) * Math.min(1, u.speed * dt);
+      const hx = u.dx - u.dz * u.kS, hz = u.dz + u.dx * u.kS;
+      // (sans retard quand le cap vient de la corde, déjà lisse : avant, ~0,4 rad de retard dans un virage à 10 m/s, l'avant
+      // balayait la voiture garée à 9 m du nœud ; sinon lissé, pas de pivot sur place)
+      let da = Math.atan2(-hx, -hz) - u.yaw;
+      da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2;
+      u.yaw += u.chord ? da : da * Math.min(1, dt * (2.5 + u.speed * 0.45));
+    }
+    v.setTransform(u.x - u.dz * u.shift, u.z + u.dx * u.shift, u.yaw, u.speed, u.y);
     v.pos.y = u.y;
     // contrôle : tout près d'un joueur quasi arrêté depuis 2 s (une émission par arrêt)
     if (level && nd < STOP_DIST + ext && vP < STOP_SPEED) {

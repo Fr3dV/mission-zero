@@ -288,6 +288,100 @@ test('relief : about de trottoir large (coupé par une chaussée) au-dessus du r
   } finally { setHeightmap(null); }
 });
 
+test('relief : rampe en remblai sur relief en dévers : trottoir et raccord côté déblai jamais sous relief + Y_RAC', () => {
+  // Toulouse, avenue Jacques Chirac (2571 ; 224) : tablier à +0,44 m sur l'axe, relief plus haut en travers ; le bord
+  // extérieur du trottoir (et le bord intérieur de son raccord) passait 6,4 cm sous le relief, 3 cm sous le maillage du sol
+  // relief en dévers : 20 % de pente en travers de l'avenue (nord-sud), tablier à +0,3 m sur l'axe (remblai) ; avant
+  // correction : bord du trottoir amont 20 cm sous le relief (4,8 cm à 15 %)
+  const G = reliefGrid('plat'); for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) G.data[j * G.nx + i] = 2000 + 60 * j + (i % 3) * 4;
+  setHeightmap(G);
+  try {
+    const roads = [{ name: 'Avenue J', kind: 'avenue', width: 6.5, sidewalk: 1.8, points: [[-300, 5], [-100, 5], [100, 5], [300, 5]], ele: [0, 0.3, 0.3, 0] }];
+    const ctx = { worldData: { roads, plazas: [], terrain: G }, params: new URLSearchParams('') };
+    const net = createRoadNet(ctx, PROFILE), levels = createLevels(ctx, net);
+    const streets = createStreets({ ...ctx, THREE: null }, net, { isWater: () => false, isRiver: () => false }, PROFILE, levels);
+    let n = 0, lo = Infinity;
+    for (const [P, layer] of trisOf(streets.debugRoad(0))) {
+      if (layer !== 1) continue; // L_SIDEWALK : corps et raccord
+      for (const p of P) { lo = Math.min(lo, p[1] - baseHeightAt(p[0], p[2])); n++; }
+    }
+    assert.ok(n > 100, `trottoir échantillonné (${n})`);
+    assert.ok(lo >= Y_RAC - 1e-4, `trottoir ou raccord ${lo.toFixed(3)} m sous le relief`);
+  } finally { setHeightmap(null); }
+});
+
+test('relief : route dénivelée au ras du sol sur une cuvette en travers : chaussée à 2 cm au plus du relief (haut et bas)', () => {
+  // Toulouse, Le Fil d'Ariane (-4436 ; -1221,6) : quads de 1,2 m sur toute la largeur (12,5 m), coupés en travers au
+  // seul critère du milieu de l'arête : bitume 13,4 cm au-dessus de la physique ; ici, pli en V le long de l'axe :
+  // 64 cm avant correction, puis 2,9 cm (arêtes en travers seules contrôlées : intérieur des quads, nœuds de la grille,
+  // 3,2 cm au Fil d'Ariane) ; écart exact de chaque quad tracé au relief : 2 cm
+  const G = reliefGrid('plat'); for (let j = 0; j < G.nz; j++) for (let i = 0; i < G.nx; i++) G.data[j * G.nx + i] = 2000 + 25 * Math.abs(j - 15) + (j === 15 ? -6 : 0) + 3 * i;
+  setHeightmap(G);
+  try {
+    const roads = [{ name: 'Le Fil', kind: 'trunk', width: 12.5, sidewalk: 0, points: [[-300, -4], [-150, -4], [150, 2], [300, 2]], ele: [0.6, 0, 0, 0.6] }];
+    const ctx = { worldData: { roads, plazas: [], terrain: G }, params: new URLSearchParams('') };
+    const net = createRoadNet(ctx, PROFILE), levels = createLevels(ctx, net);
+    const streets = createStreets({ ...ctx, THREE: null }, net, { isWater: () => false, isRiver: () => false }, PROFILE, levels);
+    assert.ok(net.roads[0]._ele);
+    let n = 0, hi = -Infinity, lo = Infinity;
+    for (const [P, layer, bias] of trisOf(streets.debugRoad(0))) {
+      if (layer !== 0 || bias >= 5 || Math.abs(P[0][0]) > 120) continue; // bitume, sur la partie au ras du sol
+      // (sommets au relief seulement : rampe exclue)
+      if (P.some((p) => Math.abs(p[1] - baseHeightAt(p[0], p[2]) - Y_ROAD) > 5e-3)) continue;
+      const N = 24;
+      for (let a = 0; a <= N; a++) for (let b = 0; a + b <= N; b++) {
+        const u = a / N, v = b / N, w = 1 - u - v, x = P[0][0] * w + P[1][0] * u + P[2][0] * v, z = P[0][2] * w + P[1][2] * u + P[2][2] * v, y = P[0][1] * w + P[1][1] * u + P[2][1] * v;
+        const d = y - baseHeightAt(x, z) - Y_ROAD; hi = Math.max(hi, d); lo = Math.min(lo, d); n++;
+      }
+    }
+    assert.ok(n > 1000, `chaussée échantillonnée (${n})`);
+    assert.ok(hi <= 0.02 + 1e-3 && lo >= -0.02 - 1e-3, `chaussée de ${lo.toFixed(3)} à ${hi.toFixed(3)} m de la physique`);
+  } finally { setHeightmap(null); }
+});
+
+test('relief : trottoir abaissé au ras du relief là où l\'escalier central du square Louise-Michel le traverse', () => {
+  // rue du Cardinal-Dubois (repère local du Sacré-Cœur, x ±6,8, z ~79) : physique = relief, trottoir dessiné 11 cm plus
+  // haut : les pieds s'y enfonçaient de 0,118 m au sortir des marches. Rue synthétique en travers du rectangle abaissé.
+  const G = reliefGrid('colline'); setHeightmap(G);
+  try {
+    const lm = { x: 40, z: -20, rot: 0.3 }, cs = Math.cos(lm.rot), sn = Math.sin(lm.rot);
+    const toWorld = (x, z) => [lm.x + x * cs + z * sn, lm.z - x * sn + z * cs];
+    const roads = [{ name: 'Rue du Cardinal-Dubois', kind: 'street', width: 7, sidewalk: 8, points: [toWorld(60, 90), toWorld(-60, 90)] }];
+    const ctx = { worldData: { roads, plazas: [], terrain: G }, params: new URLSearchParams(''), LANDMARK_BY_ID: { sacrecoeur: lm } };
+    const net = createRoadNet(ctx, PROFILE);
+    const streets = createStreets({ ...ctx, THREE: null }, net, { isWater: () => false, isRiver: () => false }, PROFILE, null);
+    const T = trisOf(streets.debugRoad(0));
+    const top = (x, z) => { const [X, Z] = toWorld(x, z); let best = -Infinity; for (const [P] of T) { const [a, b, c] = P, d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]); if (Math.abs(d) < 1e-12) continue; const l1 = ((b[2] - c[2]) * (X - c[0]) + (c[0] - b[0]) * (Z - c[2])) / d, l2 = ((c[2] - a[2]) * (X - c[0]) + (a[0] - c[0]) * (Z - c[2])) / d, l3 = 1 - l1 - l2; if (l1 < -1e-7 || l2 < -1e-7 || l3 < -1e-7) continue; best = Math.max(best, l1 * a[1] + l2 * b[1] + l3 * c[1]); } return best - baseHeightAt(X, Z); };
+    // dans le débouché de l'escalier (x ±6,8) : au plus 5 cm au-dessus de la physique, sur les deux trottoirs
+    for (const z of [79, 80, 82, 85, 95, 98, 101]) for (const x of [-6.8, -3, 0, 3, 6.8]) { const d = top(x, z); assert.ok(d > -0.03 && d <= 0.05, `(${x}, ${z}) : ${d.toFixed(3)}`); }
+    // ailleurs, trottoir surélevé ordinaire
+    for (const x of [-30, 30]) assert.ok(top(x, 81) > 0.07, `trottoir ordinaire en (${x}, 81) : ${top(x, 81).toFixed(3)}`);
+  } finally { setHeightmap(null); }
+});
+
+test('relief : rampe qui remonte au ras du relief juste avant un carrefour : sol évidé jusqu\'au-delà de la pastille', () => {
+  // Toulouse, avenue de la Garonnette (-240,6 ; 662,4) : évidement arrêté 0,6 m après le point à -2 cm, bas-côté et
+  // pastille du carrefour (le nœud est 0,4 m plus loin) jusqu'à 4,7 cm sous le maillage du sol
+  const G = reliefGrid('colline'); setHeightmap(G);
+  try {
+    const roads = [
+      { name: 'Rue G', kind: 'street', width: 3.5, sidewalk: 0, points: [[-120, 0], [-60, 0], [-3, 0], [0, 0], [60, 0]], ele: [-0.6, -0.4, -0.06, 0, 0] },
+      { name: 'Rue H', kind: 'street', width: 3.3, sidewalk: 2.3, points: [[0, 0], [0, 70]] },
+    ];
+    const ctx = { worldData: { roads, plazas: [], terrain: G }, params: new URLSearchParams('') };
+    const net = createRoadNet(ctx, PROFILE), levels = createLevels(ctx, net);
+    const e = (net.junctions || []).find((j) => Math.hypot(j.p[0], j.p[1]) < 1e-6);
+    assert.ok(e, 'carrefour au bout de la rampe');
+    const inQ = (Q, x, z) => { let sg = 0; for (let k = 0; k < Q.length; k++) { const [ax, az] = Q[k], [bx, bz] = Q[(k + 1) % Q.length], c = (bx - ax) * (z - az) - (bz - az) * (x - ax); if (c > 0) sg |= 1; else if (c < 0) sg |= 2; } return sg !== 3; };
+    const voided = (x, z) => levels.voidQuads.some((Q) => inQ(Q, x, z));
+    // la pastille (≈ 1,5 demi-largeur autour du nœud) et le bas-côté de la rampe jusqu'au nœud : sol évidé
+    for (const [x, z] of [[-1, 0], [0, 0], [1.5, 0], [-1, 2.2], [-1, -2.2], [1.5, 2.2], [1.5, -2.2]]) assert.ok(voided(x, z), `sol plein en (${x}, ${z})`);
+    // mais pas loin au-delà, et les murets de la tranchée (voidRuns) ne sont pas prolongés jusqu'au carrefour
+    assert.ok(!voided(12, 0));
+    const r = net.roads[0]; assert.ok(!levels.voidedAt(r._i, 120.8, 122), 'murets prolongés jusqu\'au carrefour');
+  } finally { setHeightmap(null); }
+});
+
 test('relief : rampe peu profonde (dès VOID_MIN) : sol évidé là où la chaussée passerait sous le maillage du sol', () => {
   const G = reliefGrid('colline'); setHeightmap(G);
   try {

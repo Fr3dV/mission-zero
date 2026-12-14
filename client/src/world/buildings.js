@@ -400,8 +400,11 @@ export function roofRise(rt, w, d) {
  * points par côté) en plus du centre c. Sur une pente, enfouissement amont (hi − base) et socle aval (base − lo)
  * se partagent le dénivelé de l'emprise : on ne peut réduire l'un qu'en allongeant l'autre.
  *  - base : niveau de la grille d'étages (0 = base, rdc = entablement…) = sol au centre (assise d'avant le relief),
- *    relevé seulement si le point le plus HAUT de l'emprise le dépasse de plus de tol : base = max(c, hi − tol), au
- *    plus hi. Le shader de façade traite les deux côtés de la même façon : chaque travée a son niveau de rue du
+ *    descendu jusqu'à lo + FOOT_PLINTH si le centre domine le point bas de plus (socle aval moindre, l'amont restant
+ *    dans les tolérances ci-dessous et le pied des faces à ouvertures enterré d'au plus FOOT_LOWER), relevé seulement si le point le plus HAUT de l'emprise le dépasse de plus de tol :
+ *    base = max(min(c, lo + FOOT_PLINTH), hi − tol), au plus hi. Seul le pied des faces À OUVERTURES (bits de open ; pas
+ *    ≤ 0,5 m) est borné par tol : sous les pignons mitoyens et à l'intérieur de l'emprise (aucun niveau de rue), le sol peut
+ *    monter jusqu'à tolAll (≥ tol) au-dessus de la base. Le shader de façade traite les deux côtés de la même façon : chaque travée a son niveau de rue du
  *    trottoir à la première ligne de la grille assez haute (streetTop dans facade.js) — étages bas sous la base côté
  *    aval —, sans socle aveugle ni façade coupée par le sol. tol (footTol) borne l'enfouissement amont : FOOT_UP
  *    (2,4 m), moins pour les petits bâtiments dont il doit laisser au moins FOOT_KEEP (2,6 m) hors du sol (au moins
@@ -413,16 +416,19 @@ export function roofRise(rt, w, d) {
  *  - g : sol aux 4 coins (−,−) (+,−) (+,+) (−,+) du repère local, relatif à base (audits).
  * H(x, z) : relief ; (c, s) : rotation (X local = (c, −s)). Écrit dans out et le retourne.
  */
-export const FOOT_TOL = 0.6, FOOT_UP = 2.4, FOOT_KEEP = 2.6, FOOT_MARGIN = 0.07;
+export const FOOT_TOL = 0.6, FOOT_UP = 2.4, FOOT_KEEP = 2.6, FOOT_MARGIN = 0.07, FOOT_PLINTH = 1.9, FOOT_LOWER = 2.0;
 /** Enfouissement amont toléré selon la hauteur de façade he (égout, voir heOf dans facade.js) et le style. */
 export function footTol(he, styleRaw = 0) {
   const t = Math.min(FOOT_UP, Math.max(FOOT_TOL, he - FOOT_KEEP));
-  // marge : le shader lit le sol dans une texture en demi-flottants (arrondi d'au plus 3 cm sous 128 m d'altitude, 6 cm sous 256 m)
+  // marge : le shader lit le sol en 3 points par travée (une crête entre deux points lui échappe) ; la texture de relief est
+  // exacte (demi-flottant + reste), la marge couvre encore l'arrondi d'un demi-flottant seul (6 cm sous 128 m) pour les audits
   return styleRaw > 5.5 ? t : Math.max(FOOT_TOL, Math.min(t, layoutOf(he, styleRaw).rdc - streetMin(styleRaw) - FOOT_MARGIN));
 }
+/** Enfouissement toléré là où il n'y a pas de niveau de rue (pignons mitoyens, intérieur de l'emprise) : celui des maisons (≥ footTol). */
+export const footTolBlind = (he) => Math.min(FOOT_UP, Math.max(FOOT_TOL, he - FOOT_KEEP));
 /** Socle aval maximal créé par le relèvement de la base : plus de plafond (la façade descend avec le trottoir, à Paris comme à Toulouse). */
 export const footPlinth = () => Infinity;
-export function footing(H, x, z, w, d, c, s, out = { base: 0, bottom: 0, hi: 0, lo: 0, sloped: false, g: [0, 0, 0, 0] }, tol = FOOT_TOL, plinthMax = Infinity) {
+export function footing(H, x, z, w, d, c, s, out = { base: 0, bottom: 0, hi: 0, lo: 0, hiO: 0, sloped: false, g: [0, 0, 0, 0] }, tol = FOOT_TOL, plinthMax = Infinity, open = 15, tolAll = tol) {
   const hw = w / 2, hd = d / 2, na = Math.max(2, Math.min(16, Math.ceil(w / 5))), nb = Math.max(2, Math.min(16, Math.ceil(d / 5)));
   const gc = H(x, z);
   let hi = gc, lo = gc;
@@ -431,9 +437,23 @@ export function footing(H, x, z, w, d, c, s, out = { base: 0, bottom: 0, hi: 0, 
     if (g > hi) hi = g; if (g < lo) lo = g;
     if ((a === 0 || a === na) && (b === 0 || b === nb)) out.g[a ? (b ? 2 : 1) : (b ? 3 : 0)] = g;
   }
-  const base = Math.min(hi, Math.max(gc, Math.min(hi - tol, lo + plinthMax)));
+  // sol le plus haut au pied des faces à ouvertures (pas ≤ 0,5 m, coins compris) : lui seul borne le niveau de rue amont
+  tolAll = Math.max(tol, tolAll);
+  let hiO = hi;
+  if (tolAll > tol || (open & 15) !== 15) {
+    hiO = -Infinity;
+    for (let f = 0; f < 4; f++) {
+      if (!(open & (1 << f))) continue;
+      const [nx, nz] = FACES[f], tx = nz, tz = -nx, half = Math.abs(nx) * hw + Math.abs(nz) * hd, L2 = Math.abs(tx) * hw + Math.abs(tz) * hd, m = Math.max(2, Math.ceil(4 * L2));
+      for (let k = 0; k <= m; k++) { const t = -L2 + (2 * L2 * k) / m, lx = nx * half + tx * t, lz = nz * half + tz * t, g = H(x + lx * c + lz * s, z - lx * s + lz * c); if (g > hiO) hiO = g; }
+    }
+    if (hiO > hi) hi = hiO;
+  }
+  // sous le centre : jusqu'à lo + FOOT_PLINTH, sans enterrer le pied des faces à ouvertures de plus de FOOT_LOWER
+  const low = Math.min(gc, Math.max(lo + FOOT_PLINTH, hiO - FOOT_LOWER));
+  const base = Math.min(hi, Math.max(low, Math.min(Math.max(hiO - tol, hi - tolAll), lo + plinthMax)));
   for (let k = 0; k < 4; k++) out.g[k] -= base;
-  out.base = base; out.bottom = lo - 1; out.hi = hi; out.lo = lo; out.sloped = hi - lo > 0.1;
+  out.base = base; out.bottom = lo - 1; out.hi = hi; out.lo = lo; out.hiO = hiO; out.sloped = hi - lo > 0.1;
   return out;
 }
 
@@ -540,14 +560,34 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
     const st = profile.buildingStyle(ctx, sb, hash2(Math.round(x * 7) + 11, Math.round(z * 7) - 5));
     STY[i] = st.style; SRT[i] = st.roof | 0;
   }
+  // faces mitoyennes : le mur est collé à un voisin → pignon aveugle (bit par face, ordre de FACES). Calculé une fois, les
+  // voisins triés d'abord (le rognage les déplace) : l'assise (faces à ouvertures) et le shader voient le même masque.
+  const FM = new Uint8Array(n).fill(255);
+  function faceMask(i) {
+    if (FM[i] !== 255) return FM[i];
+    const o = i * 6, x = RAW[o], z = RAW[o + 1], hw = (RAW[o + 2] * SC[i]) / 2, hd = (RAW[o + 3] * SC[i]) / 2, c = COS[i], s = SIN[i];
+    let blind = 0;
+    for (let f = 0; f < 4; f++) {
+      const [nx, nz] = FACES[f], tx = nz, tz = -nx;
+      const half = Math.abs(nx) * hw + Math.abs(nz) * hd, L2 = Math.abs(tx) * hw + Math.abs(tz) * hd;
+      let inside = 0;
+      for (const u of [-0.6, 0, 0.6]) {
+        const lx = nx * (half + 0.9) + tx * L2 * u, lz = nz * (half + 0.9) + tz * L2 * u, px = x + lx * c + lz * s, pz = z - lx * s + lz * c;
+        forEachAt(px, pz, sort);
+        if (inBuilding(px, pz, 0, i)) inside++;
+      }
+      if (inside >= 2) blind |= 1 << f;
+    }
+    return (FM[i] = blind);
+  }
   // assise sur le relief (footing), calculée une fois après le tri : base du rez-de-chaussée, bas des murs, pente
-  const FB = new Float32Array(n).fill(NaN), FLo = new Float32Array(n), FSl = new Uint8Array(n), fTmp = { base: 0, bottom: 0, hi: 0, lo: 0, sloped: false, g: [0, 0, 0, 0] };
-  /** Assise du bâtiment i (après sort(i) : le rognage modifie l'emprise). */
+  const FB = new Float32Array(n).fill(NaN), FLo = new Float32Array(n), FSl = new Uint8Array(n), fTmp = { base: 0, bottom: 0, hi: 0, lo: 0, hiO: 0, sloped: false, g: [0, 0, 0, 0] };
+  /** Assise du bâtiment i (après sort(i) : le rognage modifie l'emprise) ; niveau de rue borné au pied des seules faces à ouvertures. */
   function foot(i) {
     if (FB[i] === FB[i]) return;
     styleOf(i);
-    const o = i * 6, w = RAW[o + 2] * SC[i], d = RAW[o + 3] * SC[i], h = Math.min(Math.max(RAW[o + 5], 3.2), 90);
-    footing(baseHeightAt, RAW[o], RAW[o + 1], w, d, COS[i], SIN[i], fTmp, footTol(heOf(h, STY[i]), STY[i]), footPlinth(STY[i]));
+    const o = i * 6, w = RAW[o + 2] * SC[i], d = RAW[o + 3] * SC[i], h = Math.min(Math.max(RAW[o + 5], 3.2), 90), he = heOf(h, STY[i]);
+    footing(baseHeightAt, RAW[o], RAW[o + 1], w, d, COS[i], SIN[i], fTmp, footTol(he, STY[i]), footPlinth(STY[i]), ~faceMask(i) & 15, footTolBlind(he));
     FB[i] = fTmp.base; FLo[i] = fTmp.bottom; FSl[i] = fTmp.sloped ? 1 : 0;
   }
   // hauteur absolue du toit praticable (contrat v7) : base du rez-de-chaussée (footing) + hauteur du gabarit (+ demi-toit des styles ≥ 5) ; NaN = pas encore calculé
@@ -566,15 +606,21 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
   // relief sous les façades, pour le shader (pied de chaque travée de rez-de-chaussée) : baseHeightAt aux nœuds de la
   // grille d'altitudes de la ville (worldData.terrain) — le filtrage bilinéaire du GPU restitue alors exactement le
   // relief de shared/terrain.js, bords compris (même saturation) ; sans grille (repli analytique ou ville plate) :
-  // rééchantillonnage sur l'emprise des immeubles (pas ≥ 12 m, ~640 texels de côté). Demi-flottants (≤ 3 cm d'écart).
+  // rééchantillonnage sur l'emprise des immeubles (pas ≥ 12 m, ~640 texels de côté). Demi-flottants sur deux canaux :
+  // r = altitude arrondie au demi-flottant (pas de 3 cm entre 32 et 64 m, 6 cm entre 64 et 128 m), g = le reste (exact au
+  // 1/100 mm près) ; le filtrage bilinéaire étant linéaire, r + g filtrés = altitude filtrée, sans marches sur la ligne de
+  // sol peinte. data = r seul (audits d'avant), fine = g.
   const hgt = (() => {
-    const tg = worldData.terrain, grid = tg && tg.nx > 1 && tg.nz > 1 && tg.cell > 0;
+    const tg = worldData.terrain, grid = tg && tg.nx > 1 && tg.nz > 1 && tg.cell > 0, DU = THREE.DataUtils;
     const S = grid ? +tg.cell : Math.max(12, Math.max(bx1 - bx0, bz1 - bz0) / 640), x0 = grid ? +tg.x0 : bx0 - 80, z0 = grid ? +tg.z0 : bz0 - 80;
-    const nx = grid ? tg.nx | 0 : Math.ceil((bx1 + 80 - x0) / S) + 1, nz = grid ? tg.nz | 0 : Math.ceil((bz1 + 80 - z0) / S) + 1, data = new Uint16Array(nx * nz);
-    for (let j = 0; j < nz; j++) for (let k = 0; k < nx; k++) data[j * nx + k] = THREE.DataUtils.toHalfFloat(baseHeightAt(x0 + k * S, z0 + j * S));
-    const tex = new THREE.DataTexture(data, nx, nz, THREE.RedFormat, THREE.HalfFloatType);
+    const nx = grid ? tg.nx | 0 : Math.ceil((bx1 + 80 - x0) / S) + 1, nz = grid ? tg.nz | 0 : Math.ceil((bz1 + 80 - z0) / S) + 1, data = new Uint16Array(nx * nz), fine = new Uint16Array(nx * nz), rg = new Uint16Array(2 * nx * nz);
+    for (let j = 0; j < nz; j++) for (let c = 0; c < nx; c++) {
+      const i = j * nx + c, v = baseHeightAt(x0 + c * S, z0 + j * S), hv = DU.toHalfFloat(v);
+      data[i] = rg[2 * i] = hv; fine[i] = rg[2 * i + 1] = DU.toHalfFloat(v - DU.fromHalfFloat(hv));
+    }
+    const tex = new THREE.DataTexture(rg, nx, nz, THREE.RGFormat, THREE.HalfFloatType);
     tex.magFilter = tex.minFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping; tex.needsUpdate = true;
-    return { uHgt: { value: tex }, uHgtR: { value: new THREE.Vector4(x0 - S / 2, z0 - S / 2, 1 / (nx * S), 1 / (nz * S)) }, x0, z0, S, nx, nz, data };
+    return { uHgt: { value: tex }, uHgtR: { value: new THREE.Vector4(x0 - S / 2, z0 - S / 2, 1 / (nx * S), 1 / (nz * S)) }, x0, z0, S, nx, nz, data, fine };
   })();
   const { mat, depth } = createBuildingMaterial(THREE, uniforms, Q, false, hgt);
   const loaded = new Map(); // clé de tuile -> objet de tuile
@@ -594,15 +640,8 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
       const base = FB[i], lo = FLo[i];
       const seed = hash2(Math.round(x * 3), Math.round(z * 3)) * 100;
       const st = { style: STY[i], roof: SRT[i] };
-      // faces mitoyennes : le mur est collé à un voisin → pignon aveugle (bit par face, ordre de FACES)
-      let blind = 0;
-      for (let f = 0; f < 4; f++) {
-        const [nx, nz] = FACES[f], tx = nz, tz = -nx;
-        const half = Math.abs(nx) * hw + Math.abs(nz) * hd, L2 = Math.abs(tx) * hw + Math.abs(tz) * hd;
-        let inside = 0;
-        for (const u of [-0.6, 0, 0.6]) { const lx = nx * (half + 0.9) + tx * L2 * u, lz = nz * (half + 0.9) + tz * L2 * u; if (inBuilding(x + lx * c + lz * s, z - lx * s + lz * c, 0, i)) inside++; }
-        if (inside >= 2) blind |= 1 << f;
-      }
+      // faces mitoyennes : pignons aveugles (masque calculé avec l'assise, voir faceMask)
+      let blind = faceMask(i);
       if (FSl[i]) blind |= 16; // bit 4 : emprise en pente (le shader de façade lit alors le relief sous la façade)
       // styles ≥ 5 : la hauteur des données est celle de l'égout, le toit s'ajoute (même formule que mzRoofT dans facade.js)
       A.push(x, base, z, rot); Bv.push(w, d, st.style > 4.5 ? h + roofRise(st.roof | 0, w, d) : h, seed); C.push(blind, st.style, base - lo, st.roof | 0);
@@ -671,7 +710,7 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
     total: n, procedural, inBuilding, detail, loaded, buildTile, size: BT,
     forEachAt, sort, roofY, rect: { RAW, COS, SIN, SC, ST },
     /** Assise du bâtiment i (audits) : { base, bottom, sloped, style } ; null s'il est écarté. */
-    footingOf(i) { if (!sort(i)) return null; foot(i); return { base: FB[i], bottom: FLo[i], sloped: !!FSl[i], style: STY[i], roof: SRT[i] }; },
+    footingOf(i) { if (!sort(i)) return null; foot(i); return { base: FB[i], bottom: FLo[i], sloped: !!FSl[i], style: STY[i], roof: SRT[i], blind: faceMask(i) }; },
     hgt,
     has: (ix, iz) => !!tiles.range(ix, iz),
     dispose(t) { if (!t) return; scene.remove(t.mesh); t.mesh.geometry.dispose(); loaded.delete(t.key); nearDirty = true; },

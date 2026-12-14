@@ -72,6 +72,8 @@ export function createDrape(g, h) {
   // st.w : poids de l'écart vers le bas (tolérance haute / tolérance basse) ; coût = max(up, -dn·w) comparé à la
   // tolérance haute
   const st = { up: 0, dn: 0, diag: 0, lat: 0, w: 1 };
+  // vrai pendant le plan d'une plage épinglée (planSubs) : ses sommets d'arête épinglée ne sont pas sur le relief
+  let segFree = false;
   const cost = () => Math.max(st.up, -st.dn * st.w);
   // relief bilinéaire en coordonnées de grille (copie exacte de gridHeight, shared/terrain.js : bornage compris)
   const NX = g.nx | 0, NXm = NX - 1.001, NZm = (g.nz | 0) - 1.001, DATA = g.data, SC = g.scale ?? 1;
@@ -93,7 +95,9 @@ export function createDrape(g, h) {
     if (dX > 0) { ix = Math.floor(ax) + 1; sx = 1; } else if (dX < 0) { ix = Math.ceil(ax) - 1; sx = -1; }
     if (dZ > 0) { iz = Math.floor(az) + 1; sz = 1; } else if (dZ < 0) { iz = Math.ceil(az) - 1; sz = -1; }
     let tx = sx ? (ix - ax) / dX : 2, tz = sz ? (iz - az) / dZ : 2;
-    let t0 = 0, e0 = 0, up = st.up, dn = st.dn;
+    // bouts : sur le relief (écart nul), sauf sommets épinglés d'un plan partiel (segFree : bouts lus)
+    let t0 = 0, e0 = segFree ? h0 - H(ax, az) : 0, up = st.up, dn = st.dn;
+    if (e0 > up) up = e0; if (e0 < dn) dn = e0;
     for (let guard = 0; guard < 100000; guard++) {
       let t1 = tx < tz ? tx : tz;
       if (t1 >= 1) t1 = 1;
@@ -102,7 +106,7 @@ export function createDrape(g, h) {
       if (t1 - t0 >= 1e-9) {
         const tm = (t0 + t1) * 0.5;
         const em = h0 + dh * tm - H(ax + dX * tm, az + dZ * tm);
-        const e1 = t1 >= 1 ? 0 : h0 + dh * t1 - H(ax + dX * t1, az + dZ * t1);
+        const e1 = t1 >= 1 && !segFree ? 0 : h0 + dh * t1 - H(ax + dX * t1, az + dZ * t1);
         if (em > up) up = em; if (em < dn) dn = em; if (e1 > up) up = e1; if (e1 < dn) dn = e1;
         // parabole par (0, e0), (1/2, em), (1, e1) : extremum intérieur
         const A = 2 * (e0 + e1) - 4 * em, Bq = 4 * em - 3 * e0 - e1;
@@ -186,24 +190,96 @@ export function createDrape(g, h) {
   const grow = (a, n) => (a.length >= n ? a : new Float64Array(Math.max(n, a.length * 2)));
   let LO = new Float64Array(16), HI = new Float64Array(16), LOt = new Float64Array(16), HIt = new Float64Array(16);
   let HV = new Float64Array(256), HM = new Float64Array(256), CA = new Float64Array(256), PA = new Float64Array(64), LA = new Float64Array(32), LB = new Float64Array(32), BT = new Uint8Array(32), TW = new Uint8Array(32);
+  /**
+   * Plan d'une bande en PLANS PARTIELS consécutifs { K, dg, tw, OFF, hs, he, k } (subs) : le nombre de parts en travers
+   * n'est plus le même sur toute la bande. Plan à kMin parts d'abord ; seules les tranches dont l'écart EN TRAVERS dépasse
+   * tU (bouts de tranche gardés à tU / 2 près : voir plus bas) sont replanifiées avec plus de parts, par plages (une
+   * plage qui couvre l'essentiel de la bande : toute la bande, comme avant). Au raccord de deux plans partiels, l'arête
+   * commune est celle du plan grossier : les sommets du plan fin sur cette arête sont posés SUR elle (sommets épinglés,
+   * pas de fente en T) et le contrôle exact de ses tranches en tient compte. Une avenue large ne prend plus 8 parts sur
+   * toute sa longueur pour un seul pli de la grille.
+   */
   function plan(segs, linesFor, kMin, kMax, tU, w, tightAt, minLen = 0.5) {
-    let k = kMin;
-    for (let guard = 0; guard < 12; guard++) {
-      const OFF = linesFor(k), res = planK(segs, OFF, tU, w, tightAt, minLen, k >= kMax);
-      if (res.lat <= tU || k >= kMax) { res.k = k; res.runs = guard + 1; return res; }
-      // écart en travers ~ proportionnel à la largeur d'une part (pli de la grille au milieu)
-      k = Math.min(kMax, Math.max(k + 1, Math.ceil((k * res.lat) / tU)));
+    const subs = [];
+    planSubs(segs, linesFor, kMin, kMax, tU, w, tightAt, minLen, null, null, subs, 0);
+    let k = 0;
+    for (const p of subs) { if (p.k > k) k = p.k; p.l0 = p.l1 = p.li = null; }
+    return { subs, k };
+  }
+  /** Bornes [s0, s1] d'une liste de morceaux (format de plan) restreinte (cadres interpolés aux nouveaux bouts). */
+  function restrictSegs(S, s0, s1) {
+    const out = [];
+    for (let q = 0; q < S.length; q += 10) {
+      const a = S[q], b = S[q + 1], u = Math.max(a, s0), v = Math.min(b, s1); if (!(v - u > 1e-5)) continue;
+      if (u === a && v === b) { for (let j = 0; j < 10; j++) out.push(S[q + j]); continue; }
+      const fr = (t, j) => S[q + 2 + j] + (S[q + 6 + j] - S[q + 2 + j]) * ((t - a) / (b - a));
+      out.push(u, v, fr(u, 0), fr(u, 1), fr(u, 2), fr(u, 3), fr(v, 0), fr(v, 1), fr(v, 2), fr(v, 3));
     }
-    return null;
+    return out;
+  }
+  /** Tranches iA..iB - 1 du plan P (mêmes lignes). */
+  function cutPlan(P, iA, iB) {
+    const m = P.OFF.length, G = m - 1;
+    return { K: P.K.slice(iA, iB + 1), dg: P.dg.slice(iA * G, iB * G), tw: P.tw.slice(iA * G, iB * G), OFF: P.OFF, hs: P.hs.slice(3 * m * iA, 3 * m * iB), he: P.he.slice(3 * m * iA, 3 * m * iB), k: P.k, lat: P.lat };
+  }
+  /** Arête en travers du plan P (début de la tranche i si end = 0, fin sinon) : { OFF, h } (épinglage d'un plan plus fin). */
+  function edgeOf(P, i, end) { const m = P.OFF.length, H = end ? P.he : P.hs, h = new Float64Array(m); for (let j = 0; j < m; j++) h[j] = H[3 * (i * m + j) + 2]; return { OFF: P.OFF, h }; }
+  function planSubs(segs, linesFor, k, kMax, tU, w, tightAt, minLen, pin0, pin1, out, depth) {
+    for (let guard = 0; guard < 12; guard++) {
+      const OFF = linesFor(k);
+      kPin0 = pin0; kPin1 = pin1; kPinS0 = segs[0]; kPinS1 = segs[segs.length - 9]; segFree = !!(pin0 || pin1);
+      const res = planK(segs, OFF, tU, w, tightAt, minLen, k >= kMax);
+      kPin0 = kPin1 = null; segFree = false;
+      res.k = k;
+      if (res.lat <= tU || k >= kMax) { out.push(res); return; }
+      const NI = res.K.length - 1, L0 = res.l0, L1 = res.l1, LI = res.li, K = res.K;
+      // plages de tranches trop tordues en travers, étendues tant que leur arête de bout dépasse tU / 2 (sommets épinglés
+      // à moins de tU / 2 du relief), réunies si moins de 2 tranches ou 8 m les séparent
+      const runs = [];
+      for (let i = 0; i < NI; i++) {
+        if (Math.max(L0[i], L1[i], LI[i]) <= tU) continue;
+        let a = i, b = i; while (b + 1 < NI && Math.max(L0[b + 1], L1[b + 1], LI[b + 1]) > tU) b++;
+        while (a > 0 && L0[a] > tU * 0.5) a--;
+        while (b < NI - 1 && L1[b] > tU * 0.5) b++;
+        const last = runs[runs.length - 1];
+        if (last && (a - last[1] <= 2 || K[a] - K[last[1] + 1] < 8)) last[1] = Math.max(last[1], b); else runs.push([a, b]);
+        i = b;
+      }
+      let bad = 0, lat = 0; for (const [a, b] of runs) { bad += K[b + 1] - K[a]; for (let i = a; i <= b; i++) lat = Math.max(lat, L0[i], L1[i], LI[i]); }
+      // écart en travers ~ proportionnel à la largeur d'une part (pli de la grille au milieu)
+      const k2 = Math.min(kMax, Math.max(k + 1, Math.ceil((k * lat) / tU)));
+      if (depth >= 3 || bad > 0.6 * (K[NI] - K[0])) { k = Math.min(kMax, Math.max(k + 1, Math.ceil((k * res.lat) / tU))); continue; }
+      let i = 0;
+      for (const [a, b] of runs) {
+        if (a > i) out.push(cutPlan(res, i, a));
+        const p0 = a > 0 || pin0 ? edgeOf(res, a, 0) : null, p1 = b < NI - 1 || pin1 ? edgeOf(res, b, 1) : null;
+        planSubs(restrictSegs(segs, K[a], K[b + 1]), linesFor, k2, kMax, tU, w, tightAt, minLen, p0, p1, out, depth + 1);
+        i = b + 1;
+      }
+      if (i < NI) out.push(cutPlan(res, i, NI));
+      return;
+    }
   }
   // état du plan en cours (planK) et du morceau de polyligne en cours : fonctions sans fermetures recréées
-  let kOFF = null, kM = 0, kG = 0, kK = null, kDg = null, kTw = null, kHs = null, kHe = null, kLat = 0, kTU = 0, kW = 1, kTight = null, kMin = 0.5, kNoLat = false;
+  let kOFF = null, kM = 0, kG = 0, kK = null, kDg = null, kTw = null, kHs = null, kHe = null, kLat = 0, kTU = 0, kW = 1, kTight = null, kMin = 0.5, kNoLat = false, kL0 = null, kL1 = null, kLI = null;
+  // arêtes épinglées (bouts de la plage replanifiée) : { OFF, h } du plan grossier voisin, aux abscisses kPinS0 / kPinS1
+  let kPin0 = null, kPin1 = null, kPinS0 = 0, kPinS1 = 0;
+  // sommets sur le relief exact (les sommets « libres » à ±tolérance du relief ne retiraient que 2,5 % des triangles et
+  // doublaient la part de la surface à la limite de la tolérance) ; seules les arêtes épinglées d'un plan partiel n'y
+  // sont pas. SH : hauteurs du début de la tranche en cours, BH : celles de la coupe retenue, FT : hauteurs imposées au
+  // bout du tronçon (relief ou arête épinglée), kSetH : hauteurs posées par fillK.
+  let SH = new Float64Array(16), BH = new Float64Array(16), FT = new Float64Array(16), CH = new Float64Array(16), kSetH = null, fFin = -1;
+  const pinH = (pin, o) => { const O = pin.OFF, n = O.length; let g = 0; while (g < n - 2 && o > O[g + 1]) g++; const t = (o - O[g]) / (O[g + 1] - O[g] || 1); return pin.h[g] + (pin.h[g + 1] - pin.h[g]) * t; };
   const SPP = [], SPL = []; let kSP = 0;
   let qA = 0, qL = 1, qXa = 0, qZa = 0, qNxa = 0, qNza = 0, qDxs = 0, qDzs = 0, qDnx = 0, qDnz = 0, qN = 0, qC = null;
   // relief exact des lignes à l'abscisse s du morceau, écarts en travers de chaque part
   function fillK(s, P, Lt) {
     const m = kM, G = kG, OFF = kOFF, t = (s - qA) / qL, x = qXa + qDxs * t, z = qZa + qDzs * t, nx = qNxa + qDnx * t, nz = qNza + qDnz * t;
     for (let j = 0; j < m; j++) { const px = x + nx * OFF[j], pz = z + nz * OFF[j]; P[3 * j] = px; P[3 * j + 1] = pz; P[3 * j + 2] = H((px - X0) * I, (pz - Z0) * I); }
+    const pin = kPin0 && s === kPinS0 ? kPin0 : kPin1 && s === kPinS1 ? kPin1 : null;
+    if (pin) for (let j = 0; j < m; j++) P[3 * j + 2] = pinH(pin, OFF[j]);
+    else if (kSetH) for (let j = 0; j < m; j++) P[3 * j + 2] = kSetH[j];
+    kSetH = null;
     // (écart en travers : seulement s'il peut encore relancer avec plus de parts)
     if (!kNoLat) for (let g = 0, k3 = 0; g < G; g++, k3 += 3) { st.up = st.dn = 0; seg(P[k3], P[k3 + 1], P[k3 + 2], P[k3 + 3], P[k3 + 4], P[k3 + 5]); Lt[2 * g] = st.up; Lt[2 * g + 1] = st.dn; }
     else for (let g = 0; g < 2 * G; g++) Lt[g] = 0;
@@ -219,7 +295,12 @@ export function createDrape(g, h) {
       const lu = Math.max(L0[2 * g], L1[2 * g]), ld = Math.min(L0[2 * g + 1], L1[2 * g + 1]);
       const lc = Math.max(lu, -ld * w); if (lc > latC) latC = lc;
       // quad dans une seule maille et assez plat : diagonale A–C acceptée sans contrôle exact (il tiendrait aussi)
-      const bnd = cellBound(ax, az, bx, bz, cx, cz, dx, dz);
+      // (sommets libres : la borne s'applique au plan par les sommets exacts ; l'écart des sommets s'y ajoute)
+      let bnd = cellBound(ax, az, bx, bz, cx, cz, dx, dz);
+      if (segFree && bnd < Infinity) {
+        const ea = ha - H((ax - X0) * I, (az - Z0) * I), eb = hb - H((bx - X0) * I, (bz - Z0) * I), ec = hc - H((cx - X0) * I, (cz - Z0) * I), ed = hd - H((dx - X0) * I, (dz - Z0) * I);
+        bnd += Math.max(Math.abs(ea), Math.abs(eb), Math.abs(ec), Math.abs(ed));
+      }
       if (bnd * (tight ? 1 : Math.max(1, w)) <= tol) {
         BT[g] = 0; if (bnd > worst) worst = bnd;
         const t1 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax), t2 = (dx - ax) * (cz - az) - (dz - az) * (cx - ax);
@@ -268,6 +349,12 @@ export function createDrape(g, h) {
       return;
     }
     kK.push(sb); for (let g = 0; g < G; g++) { kDg.push(BT[g]); kTw.push(TW[g]); }
+    let e0 = 0, e1 = 0; for (let g = 0; g < G; g++) { e0 = Math.max(e0, L0[2 * g], -L0[2 * g + 1] * w); e1 = Math.max(e1, L1[2 * g], -L1[2 * g + 1] * w); }
+    kL0.push(e0); kL1.push(e1);
+    // tranche gardée au-delà de tU (trop courte pour d'autres coupes en long : nœud ou pli de la grille DANS le quad, loin
+    // de ses sommets ; jusqu'à 2,6 cm sur la chaussée à Paris, 13 cm à Toulouse le long d'une ligne de la grille) : écart
+    // compté comme écart en travers (kLI), la tranche est replanifiée avec plus de parts (quads plus étroits)
+    const li = worst > kTU ? worst : 0; kLI.push(li); if (li > kLat) kLat = li;
     for (let j = 0; j < 3 * m; j++) { kHs.push(P0[j]); kHe.push(P1[j]); }
   }
   // cône des pentes admissibles (par ligne) des cordes issues du candidat i0 : chaque point du profil (candidats, et
@@ -277,10 +364,36 @@ export function createDrape(g, h) {
   let fI0 = 0, fTD = 0, fTl = false;
   // borne le cône de la ligne j par le point v du profil (inv = 1 / (t - t0)) ; faux si le cône est vide
   function addK(j, inv, v) {
-    const h0 = HV[j * qN + fI0], tU = kTU, T = TOL_TIGHT;
+    const h0 = SH[j], tU = kTU, T = TOL_TIGHT;
     let q = (v - fTD - h0) * inv; if (q > LO[j]) LO[j] = q;
     q = (v + tU - h0) * inv; if (q < HI[j]) HI[j] = q;
     if (fTl) { q = (v - T - h0) * inv; if (q > LOt[j]) LOt[j] = q; q = (v + T - h0) * inv; if (q < HIt[j]) HIt[j] = q; }
+    return LO[j] <= HI[j];
+  }
+  // borne EXACTE du cône par l'intérieur d'un morceau du profil (parabole e(u) = e0 + (Bq + A·u)·u, u dans ]0, 1[, à la
+  // distance al + d·u du départ) : extremum de g(u) = (e(u) + c) / (al + d·u), aux racines de A·d·u² + 2·A·al·u + Bq·al - d·c
+  function bndP(A, Bq, e0, c, al, d, hi, ARR, j) {
+    const a2 = A * d, b2 = 2 * A * al, c2 = Bq * al - d * (e0 + c);
+    // départ sur le bord de la tolérance (sommet libre) : la pente de départ du profil borne aussi la corde
+    if (al < 1e-12 && Math.abs(e0 + c) < 1e-9) { const g = Bq / d; if (hi ? g < ARR[j] : g > ARR[j]) ARR[j] = g; }
+    let r1 = NaN, r2 = NaN;
+    if (Math.abs(a2) < 1e-14) { if (Math.abs(b2) > 1e-14) r1 = -c2 / b2; }
+    else { const D = b2 * b2 - 4 * a2 * c2; if (D >= 0) { const q = -0.5 * (b2 + (b2 >= 0 ? 1 : -1) * Math.sqrt(D)); r1 = q / a2; if (q !== 0) r2 = c2 / q; } }
+    // (les deux racines, sans tableau)
+    for (let w = 0; w < 2; w++) {
+      const u = w ? r2 : r1;
+      if (!(u > 0 && u < 1)) continue;
+      const den = al + d * u; if (!(den > 1e-12)) continue;
+      const g = (e0 + (Bq + A * u) * u + c) / den;
+      if (hi ? g < ARR[j] : g > ARR[j]) ARR[j] = g;
+    }
+  }
+  // (profil convexe, A > 0 : sous sa corde, seule la borne haute du cône peut se resserrer à l'intérieur du morceau ;
+  // concave : seule la basse. De l'autre côté, la borne intérieure est au moins celle d'un bout, déjà posée : même cône)
+  function addP(j, e0, em, e1, al, d) {
+    const A = 2 * (e0 + e1) - 4 * em, Bq = 4 * em - 3 * e0 - e1, h0 = SH[j];
+    if (A > 0) { bndP(A, Bq, e0, kTU - h0, al, d, true, HI, j); if (fTl) bndP(A, Bq, e0, TOL_TIGHT - h0, al, d, true, HIt, j); }
+    else if (A < 0) { bndP(A, Bq, e0, -fTD - h0, al, d, false, LO, j); if (fTl) bndP(A, Bq, e0, -TOL_TIGHT - h0, al, d, false, LOt, j); }
     return LO[j] <= HI[j];
   }
   function farK(i0, sa) {
@@ -290,16 +403,21 @@ export function createDrape(g, h) {
     let best = i0;
     for (let p = i0; p < n - 1; p++) {
       const ta = C[p], tb = C[p + 1], d = tb - ta;
-      const i1 = 1 / (ta + 0.25 * d - t0), i2 = 1 / (ta + 0.5 * d - t0), i3 = 1 / (ta + 0.75 * d - t0), ib = 1 / (tb - t0);
+      const ib = 1 / (tb - t0), al = ta - t0;
       let alive = true;
-      for (let j = 0; j < m && alive; j++) {
-        const e0 = HV[j * n + p], em = HM[j * n + p], e1 = HV[j * n + p + 1], A = 2 * (e0 + e1) - 4 * em, Bq = 4 * em - 3 * e0 - e1;
-        alive = addK(j, i1, e0 + (Bq + A * 0.25) * 0.25) && addK(j, i2, em) && addK(j, i3, e0 + (Bq + A * 0.75) * 0.75);
-      }
+      for (let j = 0; j < m && alive; j++) alive = addP(j, HV[j * n + p], HM[j * n + p], HV[j * n + p + 1], al, d);
       if (!alive) break;
       const tight = fTl && kTight(sa, qA + tb * qL), L0 = tight ? LOt : LO, H0 = tight ? HIt : HI;
       let ok = true;
-      for (let j = 0; j < m && ok; j++) { const sl = (HV[j * n + p + 1] - HV[j * n + i0]) * ib; ok = sl >= L0[j] && sl <= H0[j]; }
+      if (p + 1 === fFin) {
+        // bout du tronçon : hauteurs imposées
+        for (let j = 0; j < m && ok; j++) { const sl = (FT[j] - SH[j]) * ib; ok = sl >= L0[j] && sl <= H0[j]; }
+        if (ok) for (let j = 0; j < m; j++) BH[j] = FT[j];
+      } else {
+        // sommet sur le relief : la corde tient si sa pente est dans le cône
+        for (let j = 0; j < m && ok; j++) { const sl = (HV[j * n + p + 1] - SH[j]) * ib; ok = sl >= L0[j] && sl <= H0[j]; }
+        if (ok) for (let j = 0; j < m; j++) BH[j] = HV[j * n + p + 1];
+      }
       if (ok) best = p + 1;
       for (let j = 0; j < m && alive; j++) alive = addK(j, ib, HV[j * n + p + 1]);
       if (!alive) break;
@@ -308,8 +426,18 @@ export function createDrape(g, h) {
   }
   function planK(segs, OFF, tU, w, tightAt, minLen, noLat = false) {
     const m = OFF.length, G = m - 1;
-    kOFF = OFF; kM = m; kG = G; kK = []; kDg = []; kTw = []; kHs = []; kHe = []; kLat = 0; kTU = tU; kW = w; kTight = tightAt; kMin = minLen; kNoLat = noLat;
-    PA = grow(PA, 3 * m); PB = grow(PB, 3 * m); LO = grow(LO, m); HI = grow(HI, m); LOt = grow(LOt, m); HIt = grow(HIt, m); LA = grow(LA, 2 * G); LB = grow(LB, 2 * G); if (BT.length < G) { BT = new Uint8Array(2 * G); TW = new Uint8Array(2 * G); }
+    kOFF = OFF; kM = m; kG = G; kK = []; kDg = []; kTw = []; kHs = []; kHe = []; kL0 = []; kL1 = []; kLI = []; kLat = 0; kTU = tU; kW = w; kTight = tightAt; kMin = minLen; kNoLat = noLat;
+    PA = grow(PA, 3 * m); PB = grow(PB, 3 * m); SH = grow(SH, m); BH = grow(BH, m); FT = grow(FT, m); CH = grow(CH, m);
+    let qLast = -1; for (let q = 0; q < segs.length; q += 10) if (segs[q + 1] - segs[q] > 1e-6) qLast = q;
+    // morceau suivi d'un morceau qui ne le prolonge pas exactement (même abscisse, même cadre) : bout exact aussi
+    const contAfter = (q) => {
+      let r = q + 10; while (r < segs.length && !(segs[r + 1] - segs[r] > 1e-6)) r += 10;
+      if (r >= segs.length) return false;
+      if (Math.abs(segs[r] - segs[q + 1]) > 1e-9) return false;
+      for (let k = 0; k < 4; k++) if (Math.abs(segs[r + 2 + k] - segs[q + 6 + k]) > 1e-7) return false;
+      return true;
+    };
+    let carry = false; LO = grow(LO, m); HI = grow(HI, m); LOt = grow(LOt, m); HIt = grow(HIt, m); LA = grow(LA, 2 * G); LB = grow(LB, 2 * G); if (BT.length < G) { BT = new Uint8Array(2 * G); TW = new Uint8Array(2 * G); }
     for (let q = 0; q < segs.length; q += 10) {
       const a = segs[q], b = segs[q + 1], L = b - a;
       if (!(L > 1e-6)) continue;
@@ -317,6 +445,7 @@ export function createDrape(g, h) {
       const dxs = segs[q + 6] - xa, dzs = segs[q + 7] - za, dnx = segs[q + 8] - nxa, dnz = segs[q + 9] - nza;
       qA = a; qL = L; qXa = xa; qZa = za; qNxa = nxa; qNza = nza; qDxs = dxs; qDzs = dzs; qDnx = dnx; qDnz = dnz;
       if (!kK.length) kK.push(a);
+      else if (carry) { for (let j = 0; j < m; j++) CH[j] = PA[3 * j + 2]; kSetH = CH; } // suite de la polyligne : mêmes sommets
       fillK(a, PA, LA);
       // candidats (t dans [0, 1]) : croisements des lignes de la grille par chaque ligne en long
       let n = 2; CA[0] = 0; CA[1] = 1;
@@ -333,7 +462,7 @@ export function createDrape(g, h) {
       const C = CA;
       for (let i = 1; i < n; i++) { const v = C[i]; let j = i - 1; while (j >= 0 && C[j] > v) { C[j + 1] = C[j]; j--; } C[j + 1] = v; }
       // fusion des candidats à moins de 5 cm (le dernier reste 1)
-      const dt = 0.05 / L; let nn = 1;
+      const dt = 0.002 / L; let nn = 1;
       for (let i = 1; i < n; i++) { if (C[i] - C[nn - 1] >= dt) C[nn++] = C[i]; else if (C[i] === 1) C[nn - 1] = 1; }
       if (nn < 2 || C[nn - 1] !== 1) { C[0] = 0; C[1] = 1; nn = 2; }
       n = nn; qN = n; qC = C;
@@ -346,13 +475,18 @@ export function createDrape(g, h) {
           if (i + 1 < n) { const tm = (t + C[i + 1]) * 0.5; HM[j * n + i] = H((x0 + dx * tm - X0) * I, (z0 + dz * tm - Z0) * I); }
         }
       }
+      // bout du tronçon (dernier morceau) : sommets sur le relief, ou sur l'arête épinglée
+      carry = q !== qLast && contAfter(q);
+      fFin = carry ? -1 : n - 1;
+      if (fFin >= 0) for (let j = 0; j < m; j++) FT[j] = kPin1 && q === qLast ? pinH(kPin1, OFF[j]) : HV[j * n + n - 1];
       let i0 = 0;
       while (i0 < n - 1) {
         const sa = a + C[i0] * L;
+        for (let j = 0; j < m; j++) SH[j] = PA[3 * j + 2];
         let good = farK(i0, sa);
         // même un seul morceau ne tient pas (parabole d'une maille tordue, en biais) : contrôle des arêtes en long aussi,
         // coupé au milieu au besoin
-        const forced = good === i0; if (forced) good = i0 + 1;
+        const forced = good === i0; if (forced) { good = i0 + 1; for (let j = 0; j < m; j++) BH[j] = good === fFin ? FT[j] : HV[j * n + good]; }
         const sb = good === n - 1 ? b : a + C[good] * L;
         // morceau seul trop courbe (relief raide, plage serrée) : parties égales d'emblée, d'après la courbure exacte des
         // lignes (parabole : écart de la corde = |A|·f²/4 sur une fraction f), au lieu de moitiés successives
@@ -365,6 +499,7 @@ export function createDrape(g, h) {
         }
         for (let q = 1; q <= ns; q++) {
           const s0 = q === 1 ? sa : sa + ((sb - sa) * (q - 1)) / ns, s1 = q === ns ? sb : sa + ((sb - sa) * q) / ns;
+          if (q === ns) kSetH = BH;
           fillK(s1, PB, LB);
           checkK(s0, s1, PA, LA, PB, LB, forced, 0);
           // la fin devient le début de la tranche suivante
@@ -373,8 +508,8 @@ export function createDrape(g, h) {
         i0 = good;
       }
     }
-    const res = { K: kK, dg: kDg, tw: kTw, OFF, lat: kLat, hs: kHs, he: kHe };
-    kK = kDg = kTw = kHs = kHe = null; kOFF = null; kTight = null;
+    const res = { K: kK, dg: kDg, tw: kTw, OFF, lat: kLat, hs: kHs, he: kHe, l0: kL0, l1: kL1, li: kLI };
+    kK = kDg = kTw = kHs = kHe = kL0 = kL1 = kLI = null; kOFF = null; kTight = null;
     return res;
   }
   /**
@@ -553,7 +688,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   // ou au-dessous de ce plan de plusieurs centimètres, et la peinture s'enfonçait sous le bitume ou s'en approchait à
   // moins de 4 mm (scintillement). ROADQ enregistre les quads de chaussée du tronçon (s0, s1, hauteurs des 4 coins) ;
   // paintRibbon pose la peinture sur ces mêmes plans (mêmes coupures en long, même diagonale), décalée de yOff.
-  let INH = 0, REC = null, ROADQ = null, ROADP = null;
+  let INH = 0, REC = null, ROADQ = null, ROADP = null, RSUB = -1;
   const END_BRK = 10; // m : rupture de ruban près des bouts des routes en relief (voir ribbon)
   const eP = { _k: 0 }, eM = { _k: 0 };
   /**
@@ -565,7 +700,16 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     // décalages variables (raccords de largeur de trottoir) : linéaires en s de (offA, offB) à (offA1, offB1)
     const vary = offA1 !== offA || offB1 !== offB, oA = (s) => (vary ? offA + ((offA1 - offA) * (s - s0)) / (s1 - s0) : offA), oB = (s) => (vary ? offB + ((offB1 - offB) * (s - s0)) / (s1 - s0) : offB);
     // relief en grille, tronçon au sol préparé (drapeFor) : plan de la bande en cours, voir drapeRibbon
-    if (DR && DR.K && DR.r === r && !INH && s0 >= DR.K[0] - 1e-6 && s1 <= DR.K[DR.K.length - 1] + 1e-6) { drapeRibbon(r, s0, s1, oA, yA, oB, yB, offA, offB, layer, bias, col, mode, period); return; }
+    if (DR && DR.K && DR.r === r && !INH && s0 >= DR.K[0] - 1e-6 && s1 <= DR.K[DR.K.length - 1] + 1e-6) {
+      // plans partiels consécutifs (DRP.plan) : chacun sa portion du ruban
+      const save = DR, SB = save.subs;
+      for (let q = 0; q < SB.length; q++) {
+        const P = SB[q], a = Math.max(s0, P.K[0]), b = Math.min(s1, P.K[P.K.length - 1]);
+        if (SB.length > 1 && b - a < 1e-3) continue;
+        DR = P; RSUB = q; drapeRibbon(r, a, b, vary, s0, s1, offA1, offB1, yA, yB, offA, offB, layer, bias, col, mode, period);
+      }
+      DR = save; RSUB = -1; return;
+    }
     const cum = r._cum, hill = onHill(r);
     const hc = (s) => { PT(r, s, 0, pm); return baseHeightAt(pm.x, pm.z); };
     // routes dénivelées : la hauteur vient de la couche des niveaux (raccords fondus aux carrefours), comme la physique
@@ -591,6 +735,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     const rac = RAC && !!DRP && !inh;
     const racMode = (a, b) => { const ea = PT(r, a + 1e-4, 0, pm).e, eb = PT(r, b - 1e-4, 0, pm).e; return Math.abs(ea) < 0.25 && Math.abs(eb) < 0.25 ? 1 : Math.min(ea, eb) > -0.25 && Math.max(ea, eb) < 1.5 ? 2 : 0; };
     const racOn = (a, b) => racMode(a, b) === 1;
+    const lvlWalk = !!lvl && !!DRP && !inh;
     const quad = (a, b, f0 = 0, f1 = 1, depth = 0) => {
       const ex = rac && f1 === 1 ? racMode(a, b) : 0;
       // léger recul pour rester dans le bon segment (cadres d'onglet)
@@ -598,22 +743,50 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       PT(r, sa, 0, c0); PT(r, sb, 0, c1);
       const oa0 = oA(sa), oa1 = oB(sa), ob1 = oB(sb), ob0 = oA(sb);
       const aA = oa0 + (oa1 - oa0) * f0, aB = oa0 + (oa1 - oa0) * f1, bB = ob0 + (ob1 - ob0) * f1, bA = ob0 + (ob1 - ob0) * f0;
-      if (cross && depth < 2 && Math.abs(c0.e) < 0.3 && Math.abs(c1.e) < 0.3) {
+      if (cross && depth < 5 && Math.abs(c0.e) < 0.3 && Math.abs(c1.e) < 0.3) {
         let bulge = 0;
         for (const [c, u, v] of [[c0, aA, aB], [c1, bA, bB]]) {
           offPt(c, u, pa); offPt(c, v, pb); offPt(c, (u + v) / 2, pm2);
           bulge = Math.max(bulge, Y(pm2, c, 0) - (Y(pa, c, 0) + Y(pb, c, 0)) / 2);
         }
-        if (bulge > 0.01) { const fm = (f0 + f1) / 2; quad(a, b, f0, fm, depth + 1); quad(a, b, fm, f1, depth + 1); return; }
+        // (et écart EXACT de chaque arête en travers au relief, dessus comme dessous : sur une cuvette en travers, la chaussée
+        // de 12,5 m du Fil d'Ariane flottait 13 cm au-dessus du relief entre ses bords, -4436 ; -1221,6)
+        if (Math.abs(bulge) <= 0.01) for (const [c, u, v] of [[c0, aA, aB], [c1, bA, bB]]) {
+          offPt(c, u, pa); offPt(c, v, pb); DRP.st.up = DRP.st.dn = 0; DRP.seg(pa.x, pa.z, baseHeightAt(pa.x, pa.z), pb.x, pb.z, baseHeightAt(pb.x, pb.z));
+          if (DRP.st.up > 0.015 || -DRP.st.dn > 0.012) { bulge = 1; break; }
+        }
+        if (Math.abs(bulge) > 0.01) { const fm = (f0 + f1) / 2; quad(a, b, f0, fm, depth + 1); quad(a, b, fm, f1, depth + 1); return; }
       }
       offPt(c0, aA, pa); offPt(c0, aB, pb); offPt(c1, bB, pc); offPt(c1, bA, pd);
       const A = [pa.x, YO(pa, c0, sa, aA) + yA, pa.z], Bq = [pb.x, YO(pb, c0, sa, aB) + yB, pb.z];
       const C = [pc.x, YO(pc, c1, sb, bB) + yB, pc.z], Dq = [pd.x, YO(pd, c1, sb, bA) + yA, pd.z];
       if (ex === 1) { Bq[1] = baseHeightAt(pb.x, pb.z) + yB; C[1] = baseHeightAt(pc.x, pc.z) + yB; }
       else if (ex === 2) { Bq[1] = Math.max(Bq[1], baseHeightAt(pb.x, pb.z) + yB); C[1] = Math.max(C[1], baseHeightAt(pc.x, pc.z) + yB); }
+      // route dénivelée au ras du sol ou en remblai (racMode 1 ou 2), côté déblai (relief plus haut que le tablier en
+      // travers) : bord extérieur du trottoir et bord
+      // intérieur de son raccord (mêmes sommets, même règle : pas de fente) jamais sous relief + Y_RAC ; ils passaient
+      // jusqu'à 6,4 cm sous le relief, sous le maillage du sol (Toulouse, avenue Jacques Chirac, 2571 ; 224)
+      if (lvlWalk && racMode(a, b) !== 0) for (const [V, yo] of [[A, yA], [Bq, yB], [C, yB], [Dq, yA]]) if (yo >= Y_WALK - 1e-6 && yo < Y_CURB - 1e-6) V[1] = Math.max(V[1], baseHeightAt(V[0], V[2]) + Y_RAC);
+      // route dénivelée au ras du sol (cross), sommets au relief : écart EXACT au relief du quad tel qu'il est tracé
+      // (diagonale A–C, nœuds de la grille dedans) ; au-delà de 1,9 cm, coupé en long (au-dessus de 1 m), sinon en travers
+      // (les contrôles ci-dessus ne voient que les arêtes en travers et l'axe : 3,2 à 5 cm au Fil d'Ariane, -4436 ; -1222)
+      if (cross && !ex && depth < 9) {
+        const ha = A[1] - yA, hb = Bq[1] - yB, hcq = C[1] - yB, hd = Dq[1] - yA;
+        if (Math.abs(ha - baseHeightAt(pa.x, pa.z)) < 5e-3 && Math.abs(hb - baseHeightAt(pb.x, pb.z)) < 5e-3 && Math.abs(hcq - baseHeightAt(pc.x, pc.z)) < 5e-3 && Math.abs(hd - baseHeightAt(pd.x, pd.z)) < 5e-3) {
+          DRP.st.w = 1;
+          // (borne rapide d'abord, quad dans une maille : écart du relief à son plan, plus 5 mm d'écart des sommets)
+          const e = Math.max(DRP.triBound(pa.x, pa.z, pb.x, pb.z, pc.x, pc.z), DRP.triBound(pa.x, pa.z, pc.x, pc.z, pd.x, pd.z)) <= 0.014 ? 0
+            : Math.max(DRP.tri(pa.x, pa.z, ha, pb.x, pb.z, hb, pc.x, pc.z, hcq), DRP.tri(pa.x, pa.z, ha, pc.x, pc.z, hcq, pd.x, pd.z, hd));
+          if (e > 0.019) {
+            if (b - a > 1) { const m = (a + b) / 2; quad(a, m, f0, f1, depth + 1); quad(m, b, f0, f1, depth + 1); }
+            else { const fm = (f0 + f1) / 2; quad(a, b, f0, fm, depth + 1); quad(a, b, fm, f1, depth + 1); }
+            return;
+          }
+        }
+      }
       const u0 = offA + (offB - offA) * f0, u1 = offA + (offB - offA) * f1;
       const uvs = mode >= 2 ? [[u0, a / period], [u1, a / period], [u1, b / period], [u0, b / period]] : null;
-      if (REC) REC.push(a, b, aA, aB, 0, A[1] - yA, Bq[1] - yB, C[1] - yB, Dq[1] - yA, -1, -1);
+      if (REC) REC.push(a, b, aA, aB, 0, A[1] - yA, Bq[1] - yB, C[1] - yB, Dq[1] - yA, -1, -1, -1);
       B.flatQuad(A, Bq, C, Dq, layer, bias, col, mode, uvs);
     };
     const span = (a, b, depth) => {
@@ -627,7 +800,17 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         if (lvl) { const ea = he(a), eb = he(b); if (Math.abs(ea) > 0.02 || Math.abs(eb) > 0.02) ramp = b - a > 5 || Math.abs(he(m) - (ea + eb) / 2) > 0.005; }
         // route dénivelée au ras du sol sur relief : corde de l'axe contre le relief EXACT (une bosse hors du milieu d'un
         // segment de 100 m laissait la chaussée et ses marquages 7 cm sous le relief, sous le maillage du sol)
-        if (!ramp && cross && depth < 6) { PT(r, a + 1e-4, 0, pm); const xa = pm.x, za = pm.z; PT(r, b - 1e-4, 0, pm); DRP.st.up = DRP.st.dn = 0; DRP.seg(xa, za, baseHeightAt(xa, za), pm.x, pm.z, baseHeightAt(pm.x, pm.z)); ramp = -DRP.st.dn > 0.012; }
+        // (au-dessus aussi, et sur les bords du ruban : sur une cuvette, un quad de 12 m de large flottait 13 cm au-dessus
+        // du relief, Toulouse, Le Fil d'Ariane, -4436 ; -1221,6)
+        if (!ramp && cross && depth < 6) {
+          PT(r, a + 1e-4, 0, pm); const xa = pm.x, za = pm.z; PT(r, b - 1e-4, 0, pm); DRP.st.up = DRP.st.dn = 0; DRP.seg(xa, za, baseHeightAt(xa, za), pm.x, pm.z, baseHeightAt(pm.x, pm.z));
+          ramp = -DRP.st.dn > 0.012;
+          // quad entier (bords du ruban, meilleure diagonale, nœuds de la grille dedans) : écart EXACT au relief
+          if (!ramp) {
+            const P4 = [[a + 1e-4, oA(a + 1e-4)], [a + 1e-4, oB(a + 1e-4)], [b - 1e-4, oB(b - 1e-4)], [b - 1e-4, oA(b - 1e-4)]].map(([u, o]) => { PT(r, u, o, pm); return [pm.x, pm.z, baseHeightAt(pm.x, pm.z)]; });
+            DRP.st.w = 1; ramp = DRP.quad(...P4[0], ...P4[1], ...P4[2], ...P4[3]) > 0.015;
+          }
+        }
         if (ramp || (hill && depth < 6 && Math.abs(hc(m) - (hc(a) + hc(b)) / 2) > 0.012)) { span(a, m, depth + 1); span(m, b, depth + 1); return; }
       }
       quad(a, b);
@@ -665,6 +848,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
    * au-dessus du bitume). Calculé une fois pour tout le réseau.
    */
   let tightMap = null;
+  // (pas de mémoire des plans ni des bandes de trottoir d'une construction à l'autre : à froid, la garder (LRU de
+  // 16 000 entrées) coûtait ~3 % de la construction, objets retenus repris par le ramasse-miettes, pour un gain seulement
+  // à la reconstruction d'une tuile déjà vue)
   function tightOf(r) {
     if (r._i === undefined) return null;
     if (!tightMap) {
@@ -717,7 +903,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         c1.x + (c1.x - c0.x) * f, c1.z + (c1.z - c0.z) * f, c1.nx + (c1.nx - c0.nx) * f, c1.nz + (c1.nz - c0.nz) * f);
     }
     if (!segs.length) return null;
-    DR = { r, sA, sB, segs, tight: allTight ? null : tightOf(r), allTight, K: null, dg: null, tw: null, OFF: null, hs: null, he: null };
+    DR = { r, sA, sB, segs, tight: allTight ? null : tightOf(r), allTight, K: null, subs: null };
     return DR;
   }
   /** Morceaux de DR.segs restreints à [s0, s1] (cadres interpolés aux nouveaux bouts). */
@@ -737,11 +923,13 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
    * portions de tightOf (ou partout : tram). Pose DR.K (coupes, bouts compris), DR.dg, DR.OFF (null : ancien chemin).
    */
   function band(linesFor, kMin, kMax, tight, s0, s1, tU, tD) {
-    const d = DR, T = tight ? d.tight : null, all = tight && d.allTight;
+    const d = DR;
+    const T = tight ? d.tight : null, all = tight && d.allTight;
     const tightAt = all ? () => true : T && T.length ? (a, b) => { for (let i = 0; i < T.length; i += 2) if (a < T[i + 1] && b > T[i]) return true; return false; } : null;
     const SG = segsIn(Math.max(d.sA, s0), Math.min(d.sB, s1)), P = DRP.plan(SG, linesFor, kMin, kMax, tU, tU / tD, tightAt);
-    if (!P || P.K.length < 2) { d.K = null; return 1; }
-    d.K = P.K; d.dg = P.dg; d.tw = P.tw; d.OFF = P.OFF; d.hs = P.hs; d.he = P.he;
+    if (!P || !P.subs.length) { d.K = null; return 1; }
+    const SB = P.subs, L = SB[SB.length - 1];
+    d.subs = SB; d.K = [SB[0].K[0], L.K[L.K.length - 1]];
     return P.k;
   }
   /** Lignes en long : k parts égales de [o0, o1] (croissants), plus le décalage extra s'il est donné (triées). */
@@ -774,8 +962,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     return ((ex * (z - z0) - ez * (x - x0)) / el) * (ref >= 0 ? 1 : -1);
   }
   /** Hauteur de la surface du plan PL à l'abscisse s (tranche contenant s), décalage off, point (x, z). */
-  function planH(PL, s, off, x, z) {
-    const K = PL.K, OFF = PL.OFF, G = OFF.length - 1;
+  function planH(PM, s, off, x, z) {
+    const SB = PM.subs; let q = 0; while (q < SB.length - 1 && s > SB[q].K[SB[q].K.length - 1]) q++;
+    const PL = SB[q], K = PL.K, OFF = PL.OFF, G = OFF.length - 1;
     let lo = 0, hi = K.length - 2;
     while (lo < hi) { const md = (lo + hi + 1) >> 1; if (K[md] <= s) lo = md; else hi = md - 1; }
     let g = 0; while (g < G - 1 && off > OFF[g + 1]) g++;
@@ -791,7 +980,11 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
    * triangle. Le quad d'une part entière (cas courant : chaussée, trottoir de pleine largeur) reste un quad. Hors de la
    * bande (pied de face de bordure, 3 cm) : plan prolongé.
    */
-  const RB0 = [], RB1 = [], E_CUT = 2e-3;
+  // (bornes en travers d'une tranche : tableaux typés réutilisés, nRB bornes ; un tableau vidé puis rempli à chaque
+  // tranche réallouait son stockage)
+  const on = (f) => Math.abs(f) <= E_CUT;
+  let RB0 = new Float64Array(32), RB1 = new Float64Array(32), nRB = 0;
+  const E_CUT = 2e-3;
   /** Part g du plan (lignes OFF) qui contient [u, v] (5 cm de marge : face de bordure), -1 sinon. */
   function gapIn(OFF, u, v) { const p = Math.min(u, v), q = Math.max(u, v); for (let g = 0; g < OFF.length - 1; g++) if (p >= OFF[g] - 0.05 && q <= OFF[g + 1] + 0.05) return g; return -1; }
   /** Coupe le polygone convexe P (sommets [x, z, off, yo, u, w]) par F (distances signées par sommet) : [f ≥ 0, f ≤ 0]. */
@@ -883,20 +1076,22 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
    * ses plis, chemin exact). Sur le plat ou une pente régulière, les plis sont nuls : un quad au lieu de 4 à 6 triangles.
    */
   const FX = new Float64Array(4), FZ = new Float64Array(4), FO = new Float64Array(4), FH = new Float64Array(4);
-  let fDev = 0;
   function foldSeg(PL, i, gLo, gHi, k0, k1) {
     const OFF = PL.OFF, E = E_CUT, xU = FX[k0], zU = FZ[k0], oU = FO[k0], hU = FH[k0], xW = FX[k1], zW = FZ[k1], oW = FO[k1], hW = FH[k1];
+    // (sans fermeture : écart au point t de l'arête, deux fois par part, écrit en ligne)
     let m = 0;
-    const at = (t) => {
-      const x = xU + (xW - xU) * t, z = zU + (zW - zU) * t, o = oU + (oW - oU) * t;
-      const d = Math.abs(hU + (hW - hU) * t - planAtOff(PL, i, o, x, z)); if (d > m) m = d;
-    };
     for (let g = gLo; g <= gHi; g++) {
       // diagonale de la part g (droite) : croisement gardé s'il tombe dans la part
       const fu = diagSide(PL, i, g, xU, zU), fw = diagSide(PL, i, g, xW, zW);
-      if ((fu > E && fw < -E) || (fu < -E && fw > E)) { const t = fu / (fu - fw), o = oU + (oW - oU) * t; if (o >= OFF[g] - 0.05 && o <= OFF[g + 1] + 0.05) at(t); }
+      if ((fu > E && fw < -E) || (fu < -E && fw > E)) {
+        const t = fu / (fu - fw), o = oU + (oW - oU) * t;
+        if (o >= OFF[g] - 0.05 && o <= OFF[g + 1] + 0.05) { const d = Math.abs(hU + (hW - hU) * t - planAtOff(PL, i, o, xU + (xW - xU) * t, zU + (zW - zU) * t)); if (d > m) m = d; }
+      }
       // ligne du plan entre les parts g et g + 1
-      if (g < gHi) { const L = OFF[g + 1], fa = oU - L, fb = oW - L; if ((fa > 1e-6 && fb < -1e-6) || (fa < -1e-6 && fb > 1e-6)) at(fa / (fa - fb)); }
+      if (g < gHi) {
+        const L = OFF[g + 1], fa = oU - L, fb = oW - L;
+        if ((fa > 1e-6 && fb < -1e-6) || (fa < -1e-6 && fb > 1e-6)) { const t = fa / (fa - fb), d = Math.abs(hU + (hW - hU) * t - planAtOff(PL, i, oU + (oW - oU) * t, xU + (xW - xU) * t, zU + (zW - zU) * t)); if (d > m) m = d; }
+      }
     }
     return m;
   }
@@ -907,7 +1102,6 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     for (let k = 0; k < 4 && e <= eps; k++) e = Math.max(e, foldSeg(PL, i, gLo, gHi, k, (k + 1) & 3));
     if (e > eps) return -1;
     const d0 = foldSeg(PL, i, gLo, gHi, 0, 2), d1 = d0 > 1e-4 ? foldSeg(PL, i, gLo, gHi, 1, 3) : Infinity;
-    fDev = Math.max(e, Math.min(d0, d1));
     if (d0 <= eps && d0 <= d1) return 0;
     return d1 <= eps ? 1 : -1;
   }
@@ -934,7 +1128,29 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     const b0 = 3 * (i * (G + 1) + g) + 2;
     return H[b0] + ((H[b0 + 3] - H[b0]) * (off - OFF[g])) / (OFF[g + 1] - OFF[g]);
   }
-  function drapeRibbon(r, s0, s1, oA, yA, oB, yB, offA, offB, layer, bias, col, mode, period, exact = false) {
+  /**
+   * PT(r, s, 0, o) aux bouts d'une tranche entière i du plan PL (end 0 : K[i] + 1e-4, 1 : K[i + 1] - 1e-4), gardé sur le
+   * plan : chaque ruban de la bande (faces et dessus de bordure, trottoir, raccord) reprenait les mêmes points d'axe.
+   * Mêmes valeurs au bit près (point d'axe : fonction de r et s seulement). ok faux (bout hors coupe) : PT direct.
+   * Une seule mémoire (le dernier plan servi : les rubans d'une bande se suivent), valable le temps d'un tronçon (ptGen,
+   * roadPiece : le plan est gardé d'une construction à l'autre) ; entrées datées (PS), rien à effacer au changement.
+   */
+  let ptGen = 0, ptPL = null, ptR = null, ptG = -1, ptStamp = 0, PC = new Float64Array(8 * 64), PS = new Uint32Array(64);
+  function ptSlice(r, PL, i, end, s, ok, o) {
+    if (!ok) return PT(r, s, 0, o);
+    if (PL !== ptPL || r !== ptR || ptG !== ptGen) {
+      ptPL = PL; ptR = r; ptG = ptGen; ptStamp++;
+      const n = 2 * (PL.K.length - 1); if (PS.length < n) { const m = Math.max(n, 2 * PS.length); PC = new Float64Array(8 * m); PS = new Uint32Array(m); }
+    }
+    const v = 2 * i + end, q = 8 * v, C = PC;
+    if (PS[v] === ptStamp) { o.x = C[q]; o.z = C[q + 1]; o.e = C[q + 2]; o.dx = C[q + 3]; o.dz = C[q + 4]; o.k = C[q + 5]; o.nx = C[q + 6]; o.nz = C[q + 7]; return o; }
+    PT(r, s, 0, o);
+    C[q] = o.x; C[q + 1] = o.z; C[q + 2] = o.e; C[q + 3] = o.dx; C[q + 4] = o.dz; C[q + 5] = o.k; C[q + 6] = o.nx; C[q + 7] = o.nz; PS[v] = ptStamp;
+    return o;
+  }
+  // bords du ruban : offA, offB, ou (vary) linéaires en s de (offA, offB) en rs0 à (offA1, offB1) en rs1 (même calcul que
+  // les fonctions oA / oB de ribbon, en paramètres : appels sans fermeture)
+  function drapeRibbon(r, s0, s1, vary, rs0, rs1, offA1, offB1, yA, yB, offA, offB, layer, bias, col, mode, period, exact = false) {
     const PL = DR, K = PL.K, OFF = PL.OFF, G = OFF.length - 1, DG = PL.dg, TWI = PL.tw, HS = PL.hs, HE = PL.he, m = G + 1, NI = K.length - 1, E = E_CUT;
     let lo = 0, hi = NI - 1;
     while (lo < hi) { const md = (lo + hi + 1) >> 1; if (K[md] <= s0 + 1e-4) lo = md; else hi = md - 1; }
@@ -942,21 +1158,24 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     for (;;) {
       const kb = K[i + 1]; let b = kb < s1 - 1e-4 ? kb : s1;
       // raccord arrière de trottoir : bord extérieur (relief exact aux sommets) recoupé là où sa corde passe sous le relief
-      if (RAC) b = racEnd(r, a, b, oB);
+      if (RAC) b = racEnd(r, a, b, vary ? (s) => offB + ((offB1 - offB) * (s - rs0)) / (rs1 - rs0) : () => offB);
       const sa = a + 1e-4, sb = b - 1e-4;
-      PT(r, sa, 0, c0); PT(r, sb, 0, c1);
-      const fa = oA(sa), ga = oB(sa), fb = oA(sb), gb = oB(sb);
+      ptSlice(r, PL, i, 0, sa, a === K[i], c0); ptSlice(r, PL, i, 1, sb, b === K[i + 1], c1);
+      const fa = vary ? offA + ((offA1 - offA) * (sa - rs0)) / (rs1 - rs0) : offA, ga = vary ? offB + ((offB1 - offB) * (sa - rs0)) / (rs1 - rs0) : offB;
+      const fb = vary ? offA + ((offA1 - offA) * (sb - rs0)) / (rs1 - rs0) : offA, gb = vary ? offB + ((offB1 - offB) * (sb - rs0)) / (rs1 - rs0) : offB;
       // bornes en travers aux deux bouts : bords du ruban et lignes du plan strictement dedans aux deux bouts
       const narrow = !exact && Math.abs(ga - fa) < 1 && Math.abs(gb - fb) < 1;
       const inLo = narrow ? Infinity : Math.max(Math.min(fa, ga), Math.min(fb, gb)) + 0.05, inHi = Math.min(Math.max(fa, ga), Math.max(fb, gb)) - 0.05;
-      RB0.length = RB1.length = 0; RB0.push(fa); RB1.push(fb);
-      if (ga >= fa) { for (let g = 0; g <= G; g++) if (OFF[g] > inLo && OFF[g] < inHi) { RB0.push(OFF[g]); RB1.push(OFF[g]); } }
-      else for (let g = G; g >= 0; g--) if (OFF[g] > inLo && OFF[g] < inHi) { RB0.push(OFF[g]); RB1.push(OFF[g]); }
-      RB0.push(ga); RB1.push(gb);
+      if (RB0.length < G + 3) { RB0 = new Float64Array(2 * G + 6); RB1 = new Float64Array(2 * G + 6); }
+      nRB = 0; RB0[nRB] = fa; RB1[nRB++] = fb;
+      if (ga >= fa) { for (let g = 0; g <= G; g++) if (OFF[g] > inLo && OFF[g] < inHi) { RB0[nRB] = OFF[g]; RB1[nRB++] = OFF[g]; } }
+      else for (let g = G; g >= 0; g--) if (OFF[g] > inLo && OFF[g] < inHi) { RB0[nRB] = OFF[g]; RB1[nRB++] = OFF[g]; }
+      RB0[nRB] = ga; RB1[nRB++] = gb;
+      const NRB = nRB;
       const da = ga - fa || 1, db = gb - fb || 1;
       // bouts de la tranche entière : sommets sur les arêtes en travers du plan (relief linéaire entre les lignes)
       const fullA = a <= K[i] + 1e-4, fullB = b >= K[i + 1] - 1e-4;
-      for (let j = 0; j + 1 < RB0.length; j++) {
+      for (let j = 0; j + 1 < NRB; j++) {
         const qa0 = RB0[j], qa1 = RB0[j + 1], qb0 = RB1[j], qb1 = RB1[j + 1];
         const t0 = (qa0 - fa) / da, t1 = (qa1 - fa) / da, e0 = (qb0 - fb) / db, e1 = (qb1 - fb) / db;
         const y0 = yA + (yB - yA) * t0, y1 = yA + (yB - yA) * t1, y2 = yA + (yB - yA) * e1, y3 = yA + (yB - yA) * e0;
@@ -969,7 +1188,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           if (Math.abs(lo - OFF[g]) < 1e-6 && Math.abs(hi2 - OFF[g + 1]) < 1e-6) {
             const bs = 3 * (i * m + g) + 2, j0 = up ? bs : bs + 3, j1 = up ? bs + 3 : bs;
             const hA = HS[j0], hB = HS[j1], hC = HE[j1], hD = HE[j0], dg = DG[i * G + g] ^ (up ? 0 : 1);
-            if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, g);
+            if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, g, RSUB);
             setFQ(hA, hB, hC, hD, y0, y1, y2, y3, uA, uB, uC, uD, a / period, b / period);
             emitFQ(dg, mode >= 2, layer, bias, col, mode);
             continue;
@@ -987,7 +1206,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           let dg;
           if (whole) dg = DG[i * G + g] ^ (qa0 > qa1 ? 1 : 0);
           else { const hc = baseHeightAt((pa.x + pb.x + pc.x + pd.x) / 4, (pa.z + pb.z + pc.z + pd.z) / 4); dg = Math.abs(hB + hD - 2 * hc) < Math.abs(hA + hC - 2 * hc) ? 1 : 0; }
-          if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, whole ? g : -1);
+          if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, whole ? g : -1, RSUB);
           setFQ(hA, hB, hC, hD, y0, y1, y2, y3, uA, uB, uC, uD, va, vb);
           emitFQ(dg, uvOn, layer, bias, col, mode);
           continue;
@@ -999,9 +1218,8 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           const hA = fullA && !tw ? edgeH(PL, i, 0, qa0) : planeAt(PL, i, g, fA, pa.x, pa.z), hB = fullA && !tw ? edgeH(PL, i, 0, qa1) : planeAt(PL, i, g, fB, pb.x, pb.z);
           const hC = fullB && !tw ? edgeH(PL, i, 1, qb1) : planeAt(PL, i, g, fC, pc.x, pc.z), hD = fullB && !tw ? edgeH(PL, i, 1, qb0) : planeAt(PL, i, g, fD, pd.x, pd.z);
           const dg = DG[i * G + g] ^ (qa0 > qa1 ? 1 : 0);
-          if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, g);
+          if (REC) REC.push(a, b, qa0, qa1, dg, hA, hB, hC, hD, i, g, RSUB);
           // dans un seul triangle du plan, ou la diagonale du plan passe par deux sommets opposés : un quad
-          const on = (f) => Math.abs(f) <= E;
           if (!pos || !neg || (on(fA) && on(fC)) || (on(fB) && on(fD))) {
             setFQ(hA, hB, hC, hD, y0, y1, y2, y3, uA, uB, uC, uD, va, vb);
             emitFQ(on(fB) && on(fD) && pos && neg ? 1 : 0, uvOn, layer, bias, col, mode);
@@ -1099,7 +1317,6 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     const fA = diagSide(PL, i, g, pa.x, pa.z), fB = diagSide(PL, i, g, pb.x, pb.z), fC = diagSide(PL, i, g, pc.x, pc.z), fD = diagSide(PL, i, g, pd.x, pd.z);
     const pos = (fA > E) + (fB > E) + (fC > E) + (fD > E), neg = (fA < -E) + (fB < -E) + (fC < -E) + (fD < -E);
     const uvOn = mode >= 2, va = a / period, vb = b / period;
-    const on = (f) => Math.abs(f) <= E;
     if (!pos || !neg || (on(fA) && on(fC)) || (on(fB) && on(fD))) {
       setFQ(planeAt(PL, i, g, fA, pa.x, pa.z), planeAt(PL, i, g, fB, pb.x, pb.z), planeAt(PL, i, g, fC, pc.x, pc.z), planeAt(PL, i, g, fD, pd.x, pd.z), yOff, yOff, yOff, yOff, offA, offB, offB, offA, va, vb);
       emitFQ(on(fB) && on(fD) && pos && neg ? 1 : 0, uvOn, layer, bias, col, mode);
@@ -1122,11 +1339,14 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   }
   function paintRibbon(r, s0, s1, offA, offB, yOff, layer, bias, col, mode = 0, period = 1) {
     if (s1 - s0 < 0.05) return;
-    const Q = ROADQ, hw = r._hw, NQ = 11;
+    const Q = ROADQ, hw = r._hw, NQ = 12;
     // posée exactement sur un plan de chaussée PL (coupée à ses lignes et diagonales, voir drapeRibbon)
-    const onPlan = (PL, a, b) => {
-      if (paintQuad(PL, r, a, b, offA, offB, yOff, layer, bias, col, mode, period)) return;
-      const save = DR; DR = { r, K: PL.K, dg: PL.dg, tw: PL.tw, OFF: PL.OFF, hs: PL.hs, he: PL.he }; drapeRibbon(r, a, b, () => offA, yOff, () => offB, yOff, offA, offB, layer, bias, col, mode, period, true); DR = save;
+    const onPlan = (PM, a0, b0) => {
+      for (const PL of PM.subs) {
+        const a = Math.max(a0, PL.K[0]), b = Math.min(b0, PL.K[PL.K.length - 1]); if (b - a < 1e-6) continue;
+        if (paintQuad(PL, r, a, b, offA, offB, yOff, layer, bias, col, mode, period)) continue;
+        const save = DR; DR = PL; drapeRibbon(r, a, b, false, a, b, offA, offB, yOff, yOff, offA, offB, layer, bias, col, mode, period, true); DR = save;
+      }
     };
     if (!Q || !Q.length || s0 < Q[0] - 1e-3 || s1 > Q[Q.length - NQ + 1] + 1e-3) {
       // hors de la portion de la tuile (passage piéton à cheval sur deux tuiles), chaussée drapée : chaque part sur le
@@ -1150,11 +1370,11 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         const pi = Q[i + 9], g = Q[i + 10];
         if (g >= 0) {
           // point (x, z) du quad du plan (tranche pi, part g) : bilinéaire en (s, décalage), cadres linéaires par segment
-          const K = RP.K, OFF = RP.OFF, m = OFF.length, HS = RP.hs, HE = RP.he, b0 = 3 * (pi * m + g);
+          const SP = RP.subs[Q[i + 11]], K = SP.K, OFF = SP.OFF, m = OFF.length, HS = SP.hs, HE = SP.he, b0 = 3 * (pi * m + g);
           const u = (s - K[pi]) / (K[pi + 1] - K[pi]), v = (off - OFF[g]) / (OFF[g + 1] - OFF[g]);
           const xa = HS[b0] + (HS[b0 + 3] - HS[b0]) * v, za = HS[b0 + 1] + (HS[b0 + 4] - HS[b0 + 1]) * v, xb = HE[b0] + (HE[b0 + 3] - HE[b0]) * v, zb = HE[b0 + 1] + (HE[b0 + 4] - HE[b0 + 1]) * v;
           const x = xa + (xb - xa) * u, z = za + (zb - za) * u;
-          return planeAt(RP, pi, g, diagSide(RP, pi, g, x, z), x, z);
+          return planeAt(SP, pi, g, diagSide(SP, pi, g, x, z), x, z);
         }
         const sc = Math.min(Q[i + 1] - 1e-4, Math.max(Q[i] + 1e-4, s)); PT(r, sc, off, pm); return planH(RP, sc, off, pm.x, pm.z);
       }
@@ -1300,8 +1520,8 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     return (envOf[r._i] = v);
   };
   // tampons réutilisés d'un appel à l'autre (pas d'allocation par bande)
-  let bufN = 0, S = null, st = null, top = null, E = null;
-  const bufs = (n) => { if (n > bufN) { bufN = Math.max(n, bufN * 2, 64); S = new Float64Array(bufN); st = new Float64Array(bufN); top = new Uint8Array(bufN); E = new Float64Array(bufN); } };
+  let bufN = 0, S_ = null, ST_ = null, TOP_ = null, E = null;
+  const bufs = (n) => { if (n > bufN) { bufN = Math.max(n, bufN * 2, 64); S_ = new Float64Array(bufN); ST_ = new Float64Array(bufN); TOP_ = new Uint8Array(bufN); E = new Float64Array(bufN); } };
   /**
    * Bandes de trottoir de r côté sgn sur [sA, sB] : runs [b, a, largeurMin, aboutDébut, aboutFin, nœuds, bo, ao] où
    *  - [b, a] est l'étendue du bord intérieur (bordure), [bo, ao] celle du bord extérieur (bouts en biais : la bande suit
@@ -1369,7 +1589,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         nP++;
       }
     }
-    rc.nP = nP; rc.ri = r._i; rc.sA = wA; rc.sB = wB;
+    rc.nP = nP; rc.ri = r._i; rc.sA = wA; rc.sB = wB; if (frRec === rc) frRec = null;
     net.segsInBox(x0 - 0.5, z0 - 0.5, x1 + 0.5, z1 + 0.5, rc.list, r._i, 0, -1, null);
     rc.sd[0].ok = rc.sd[1].ok = false;
   }
@@ -1409,9 +1629,13 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   }
   /** Cadre à l'abscisse s (tranche préparée) : fr = [axe x, axe z, normale x, normale z (côté wS, non unitaire), élévation]. */
   const fr = [0, 0, 0, 0, 0];
+  let frRec = null; const FRS = new Float64Array(2);
   function frame(s) {
-    const F = rec.F, last = (rec.nP - 1) * 13; let f = 0;
+    const F = rec.F, last = (rec.nP - 1) * 13;
+    // (abscisse croissante dans la même tranche : le parcours reprend au morceau précédent, même résultat)
+    let f = rec === frRec && s >= FRS[0] ? FRS[1] : 0;
     while (f < last && s > F[f + 1] + 1e-6) f += 13; // sommet : segment précédent (comme pointAtD)
+    frRec = rec; FRS[0] = s; FRS[1] = f;
     const d = F[f + 1] - F[f], t = d > 1e-9 ? (s - F[f]) / d : 0, u = 1 - t;
     fr[0] = F[f + 2] * u + F[f + 3] * t; fr[1] = F[f + 4] * u + F[f + 5] * t; fr[2] = wS * (F[f + 6] * u + F[f + 7] * t); fr[3] = wS * (F[f + 8] * u + F[f + 9] * t); fr[4] = F[f + 10] * u + F[f + 11] * t;
     if (wR._eadj) fr[4] = PT(wR, s, 0, wq).e; // élévation corrigée (raccords de niveaux) : pas linéaire le long d'un segment
@@ -1493,7 +1717,8 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       return out;
     }
     const n = Math.max(1, Math.ceil((sB - sA) / SW_STEP));
-    bufs(n + 1); const e = E;
+    // (tampons en constantes locales : boucles sans relecture des variables du module)
+    bufs(n + 1); const e = E, S = S_, st = ST_, top = TOP_;
     for (let i = 0; i <= n; i++) {
       S[i] = sA + ((sB - sA) * i) / n;
       // échantillon hors de portée de tout candidat d'une tranche sans eau ni zone : comme une tranche dégagée
@@ -1537,12 +1762,20 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         K.push(ao, e[i1]);
         // simplification gloutonne du profil : segments les plus longs possibles qui restent SOUS la largeur de chaque
         // nœud (jamais au-delà du dégagement) et à moins de SW_TOL en dessous (peu de largeur perdue) : peu de morceaux
+        // (cône des pentes admissibles tenu au fil des nœuds : contrôle direct des nœuds intermédiaires seulement quand la
+        // pente touche un bord du cône, au lieu de les reprendre tous pour chaque bout candidat, en n³ sur une longue bande)
         KK = [K[0], K[1]];
         for (let p0 = 0; p0 + 2 < K.length;) {
-          let best = p0 + 2;
+          let best = p0 + 2, cLo = -Infinity, cHi = Infinity;
           for (let q = p0 + 4; q < K.length; q += 2) {
-            let ok = true;
-            for (let m = p0 + 2; m < q; m += 2) { const w = K[p0 + 1] + ((K[q + 1] - K[p0 + 1]) * (K[m] - K[p0])) / (K[q] - K[p0] || 1); if (w > K[m + 1] + 1e-6 || w < K[m + 1] - SW_TOL) { ok = false; break; } }
+            const mq = q - 2, dm = K[mq] - K[p0], ca = (K[mq + 1] - SW_TOL - K[p0 + 1]) / dm, cb = (K[mq + 1] + 1e-6 - K[p0 + 1]) / dm;
+            if (ca > cLo) cLo = ca; if (cb < cHi) cHi = cb;
+            const sl = (K[q + 1] - K[p0 + 1]) / (K[q] - K[p0] || 1);
+            let ok = sl > cLo + 1e-9 && sl < cHi - 1e-9;
+            if (!ok && !(sl < cLo - 1e-9 || sl > cHi + 1e-9)) {
+              ok = true;
+              for (let m = p0 + 2; m < q; m += 2) { const w = K[p0 + 1] + ((K[q + 1] - K[p0 + 1]) * (K[m] - K[p0])) / (K[q] - K[p0] || 1); if (w > K[m + 1] + 1e-6 || w < K[m + 1] - SW_TOL) { ok = false; break; } }
+            }
             if (!ok) break;
             best = q;
           }
@@ -1618,6 +1851,42 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       px = x; pz = z; py = y; pt = yt;
     }
   }
+  /**
+   * Trottoirs abaissés au ras du relief (Y_FLUSH) là où l'escalier d'un monument débouche sur un trottoir : la physique
+   * des piétons est le relief (heightAt) ; un trottoir surélevé de 11 cm y engloutissait les pieds au sortir des marches
+   * (escalier central du square Louise-Michel × rue du Cardinal-Dubois : 0,118 m). Rectangles en repère local du monument
+   * (comme sacrecoeur.js : x vers la droite, z vers le bas du square), [x0, x1, z0, z1].
+   */
+  const FLUSH_LM = [['sacrecoeur', -8, 8, 76, 104]];
+  const flushRects = [];
+  for (const [id, x0, x1, z0, z1] of FLUSH_LM) { const l = ctx.LANDMARK_BY_ID?.[id]; if (l) flushRects.push({ x: l.x, z: l.z, cs: Math.cos(l.rot || 0), sn: Math.sin(l.rot || 0), x0, x1, z0, z1, R: Math.hypot(Math.max(-x0, x1), Math.max(-z0, z1)) }); }
+  const inFlush = (X, Z) => { for (const f of flushRects) { const dx = X - f.x, dz = Z - f.z, lx = dx * f.cs - dz * f.sn, lz = dx * f.sn + dz * f.cs; if (lx >= f.x0 && lx <= f.x1 && lz >= f.z0 && lz <= f.z1) return true; } return false; };
+  /** Plages [s0, s1] du trottoir de r (côté sgn) dont le milieu de la bande est dans un rectangle abaissé. */
+  function flushIv(r, sA, sB, sgn) {
+    if (!flushRects.length) return null;
+    PT(r, (sA + sB) / 2, 0, pm);
+    if (!flushRects.some((f) => Math.hypot(pm.x - f.x, pm.z - f.z) < f.R + (sB - sA) / 2 + r._hw + r._sw + 5)) return null;
+    const out = [], o = sgn * (r._hw + r._sw / 2); let a = null;
+    for (let s = sA; s <= sB + 1e-9; s += 0.25) {
+      const u = Math.min(s, sB); PT(r, u, o, pm); const inz = inFlush(pm.x, pm.z);
+      if (inz && a === null) a = u;
+      if ((!inz || u >= sB) && a !== null) { const b = inz ? u : u - 0.25; if (b - a > 0.5) out.push(a, b); a = null; }
+    }
+    return out.length ? out : null;
+  }
+  /** [u, v] moins les plages fl : morceaux [a, b, abaissé ?]. */
+  const splitFlush = (u, v, fl) => {
+    if (!fl) return [[u, v, false]];
+    const out = []; let a = u;
+    for (let i = 0; i < fl.length; i += 2) {
+      const f0 = Math.max(u, fl[i]), f1 = Math.min(v, fl[i + 1]); if (!(f1 - f0 > 1e-3)) continue;
+      if (f0 - a > 1e-3) out.push([a, f0, false]);
+      out.push([f0, f1, true]); a = f1;
+    }
+    if (v - a > 1e-3) out.push([a, v, false]);
+    return out;
+  };
+  const Y_FLUSH = Y_ROAD;
   /** Trottoirs de r sur [sA, sB] (bandes de walkRuns) : bordure, trottoir, raccord arrière, abouts. */
   function sidewalks(r, sA, sB, ry) {
     const hw = r._hw, sw = r._sw;
@@ -1634,11 +1903,18 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         // raccord arrière jusqu'à 0,9 m au-delà), écart TOL_WALK
         band((k) => (sgn > 0 ? evenLines(hw, hw + sw, k) : evenLines(-(hw + sw), -hw, k)), 1, Math.max(1, Math.ceil(sw / 1.5)), false, lo, hi, TOL_WALK, TOL_WALK_DN);
       }
-      for (let t = 0; t < tops.length; t++) ribbon(r, tops[t][0], tops[t][1], sgn * hw, Y_CURB, inner, Y_CURB, L_PLAIN, 5, CURB); // dessus de bordure (granit)
+      const fl = flushIv(r, sA, sB, sgn), DR0 = DR;
+      for (let t = 0; t < tops.length; t++) for (const [u, v, f] of splitFlush(tops[t][0], tops[t][1], fl)) if (!f) ribbon(r, u, v, sgn * hw, Y_CURB, inner, Y_CURB, L_PLAIN, 5, CURB); // dessus de bordure (granit)
       for (let q = 0; q < runs.length; q++) {
         const R = runs[q], b = R[0], a = R[1], cap0 = R[3], cap1 = R[4], K = R[5], bo = R[6], ao = R[7];
-        // face de bordure (relief en grille : pied 3 cm sous la chaussée, dont la découpe diffère de celle du trottoir)
-        ribbon(r, b, a, sgn * (hw - 0.03), DRP ? ry - 0.03 : ry, sgn * hw, Y_CURB, L_PLAIN, 5, CURB);
+        // face de bordure (relief en grille : pied 3 cm sous la chaussée, dont la découpe diffère de celle du trottoir) ;
+        // trottoir abaissé : ni face ni dessus de bordure, abouts aux deux bouts de la plage
+        for (const [u, v, f] of splitFlush(b, a, fl)) {
+          if (!f) { ribbon(r, u, v, sgn * (hw - 0.03), DRP ? ry - 0.03 : ry, sgn * hw, Y_CURB, L_PLAIN, 5, CURB); continue; }
+          const wAt = (s) => { let w = K[1]; for (let j = 0; j + 3 < K.length; j += 2) if (s >= K[j] && s <= K[j + 2]) { w = K[j + 1] + ((K[j + 3] - K[j + 1]) * (s - K[j])) / (K[j + 2] - K[j] || 1); break; } return w; };
+          if (u > b + 1e-3) walkCap(r, sgn, u, u, wAt(u), 1, ry);
+          if (v < a - 1e-3) walkCap(r, sgn, v, v, wAt(v), -1, ry);
+        }
         // là où le dessus de bordure est omis (coin d'une route prioritaire, voir walkRuns), le corps du trottoir, qui part
         // du bord de chaussée, couvre la bande de 0,25 m : pas de liseré nu au coin, sans pièce de plus
         // bouts en biais : triangle entre le bord intérieur (b ou a) et le bord extérieur (bo ou ao)
@@ -1647,11 +1923,18 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         if (a - ao > 0.02) drapeTri(surfPt(r, ao, body, Y_WIN), surfPt(r, a, body, Y_WIN), surfPt(r, ao, sgn * (hw + wB), Y_WALK), L_SIDEWALK, 4, WALK);
         // corps : plateaux et biseaux, trottoir puis raccord arrière en pente douce
         for (let j = 0; j + 3 < K.length; j += 2) {
-          const u = K[j], w0 = K[j + 1], v = K[j + 2], w1 = K[j + 3]; if (v - u < 0.02) continue;
-          ribbon(r, u, v, body, Y_WIN, sgn * (hw + w0), Y_WALK, L_SIDEWALK, 4, WALK, 0, 1, body, sgn * (hw + w1));
-          // (pas de raccord au-dessus de l'eau sur un pont : le parapet borde le trottoir)
-          if (r.bridge && water.test(PT(r, (u + v) / 2, sgn * (hw + (w0 + w1) / 2 + 0.45), pm).x, pm.z)) continue;
-          RAC = true; ribbon(r, u, v, sgn * (hw + w0), Y_WALK, sgn * (hw + w0 + 0.9), Y_RAC, L_SIDEWALK, 4, WALK, 0, 1, sgn * (hw + w1), sgn * (hw + w1 + 0.9)); RAC = false;
+          const u0 = K[j], w00 = K[j + 1], v0 = K[j + 2], w10 = K[j + 3]; if (v0 - u0 < 0.02) continue;
+          for (const [u, v, f] of splitFlush(u0, v0, fl)) {
+            const w0 = w00 + ((w10 - w00) * (u - u0)) / (v0 - u0), w1 = w00 + ((w10 - w00) * (v - u0)) / (v0 - u0), yb = f ? Y_FLUSH : Y_WALK;
+            // trottoir abaissé : relief exact aux sommets (tracé hors plan de bande, tolérance 1,2 cm), pas de plan à ±5 cm
+            if (f) DR = null;
+            ribbon(r, u, v, body, f ? Y_FLUSH : Y_WIN, sgn * (hw + w0), yb, L_SIDEWALK, 4, WALK, 0, 1, body, sgn * (hw + w1));
+            // (pas de raccord au-dessus de l'eau sur un pont : le parapet borde le trottoir)
+            if (!(r.bridge && water.test(PT(r, (u + v) / 2, sgn * (hw + (w0 + w1) / 2 + 0.45), pm).x, pm.z))) {
+              RAC = true; ribbon(r, u, v, sgn * (hw + w0), yb, sgn * (hw + w0 + 0.9), Y_RAC, L_SIDEWALK, 4, WALK, 0, 1, sgn * (hw + w1), sgn * (hw + w1 + 0.9)); RAC = false;
+            }
+            DR = DR0;
+          }
         }
         // abouts : face quasi verticale (5 cm de fruit) le long de la ligne de coupe (en biais), du trottoir à la chaussée
         if (cap0) walkCap(r, sgn, b, bo, wA, -1, ry);
@@ -1668,11 +1951,12 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   }
   function roadPlan(r, sA, sB) {
     const save = DR; let PL = null;
-    if (drapeFor(r, sA, sB)) { band((k) => evenLines(-r._hw, r._hw, k), 1, 8, true, sA, sB, TOL_DRAPE, TOL_DN[r._cls] ?? TOL_DRAPE_DN); if (DR.K) PL = { r, sA, sB, K: DR.K, dg: DR.dg, tw: DR.tw, OFF: DR.OFF, hs: DR.hs, he: DR.he }; }
+    if (drapeFor(r, sA, sB)) { band((k) => evenLines(-r._hw, r._hw, k), 1, 8, true, sA, sB, TOL_DRAPE, TOL_DN[r._cls] ?? TOL_DRAPE_DN); if (DR.K) PL = { r, sA, sB, subs: DR.subs }; }
     DR = save; return PL;
   }
   // ------------------------------------------------------------------ un tronçon de route dans la tuile
   function roadPiece(col, r, sA, sB) {
+    ptGen++;
     const pave = r._surf === 'sett', hw = r._hw, sw = r._sw;
     const [ry, rb] = ROAD_CLASS[r._cls]; r._y = ry; r._pave = pave;
     const baseL = pave ? L_PAVE : L_ASPHALT;
@@ -1680,9 +1964,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     if (drapeFor(r, sA, sB)) band((k) => evenLines(-hw, hw, k), 1, 8, true, sA, sB, TOL_DRAPE, TOL_DN[r._cls] ?? TOL_DRAPE_DN);
     ROADQ = REC = []; ribbon(r, sA, sB, hw, ry, -hw, ry, baseL, rb, WHITE); REC = null;
     // quads rangés par abscisse (cas normal : un seul ruban, tranche après tranche) : la peinture n'en parcourt qu'une fenêtre
-    { let ok = true; for (let i = 11; i < ROADQ.length && ok; i += 11) ok = ROADQ[i] >= ROADQ[i - 11] && ROADQ[i + 1] >= ROADQ[i - 10]; ROADQ.sorted = ok; }
+    { let ok = true; for (let i = 12; i < ROADQ.length && ok; i += 12) ok = ROADQ[i] >= ROADQ[i - 12] && ROADQ[i + 1] >= ROADQ[i - 11]; ROADQ.sorted = ok; }
     // plan de la chaussée, pour la peinture (les trottoirs posent le leur dans DR)
-    ROADP = DR && DR.r === r && DR.K ? { r, sA, sB, K: DR.K, dg: DR.dg, tw: DR.tw, OFF: DR.OFF, hs: DR.hs, he: DR.he } : null;
+    ROADP = DR && DR.r === r && DR.K ? { r, sA, sB, subs: DR.subs } : null;
 
     // ---------- trottoirs (bandes calculées par walkRuns : coupées contre les autres chaussées, l'eau, les places)
     if (sw > 0) sidewalks(r, sA, sB, ry);

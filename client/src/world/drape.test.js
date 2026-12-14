@@ -33,7 +33,8 @@ function grid(seed = 7, flat = false, noise = 10, amp = 80) {
 // écart (haut, bas) d'un triangle plan par échantillonnage dense
 function brute(h, T, n = 160) {
   let up = 0, dn = 0;
-  const H = T.map(([x, z]) => h(x, z));
+  // sommets (x, z) sur le relief, ou (x, z, y) : hauteur posée (sommet libre d'un plan de bande)
+  const H = T.map(([x, z, y]) => (y === undefined ? h(x, z) : y));
   for (let i = 0; i <= n; i++) for (let j = 0; i + j <= n; j++) {
     const a = i / n, b = j / n, c = 1 - a - b;
     const x = T[0][0] * c + T[1][0] * a + T[2][0] * b, z = T[0][1] * c + T[1][1] * a + T[2][1] * b;
@@ -86,16 +87,23 @@ function road(ax, az, bx, bz) {
   return { L, segs, p: (s, o) => { const [x, z, nx, nz] = fr(s); return [x + nx * o, z + nz * o]; } };
 }
 const lines = (o0, o1) => (k) => Float64Array.from({ length: k + 1 }, (_, j) => o0 + ((o1 - o0) * j) / k);
-/** Écart exact (brute) de chaque quad du plan, avec la diagonale retenue. */
+/** Plan de bande (plans partiels consécutifs) : coupes, plus grand nombre de parts, pire écart en travers. */
+const cutsOf = (P) => { const K = []; for (const S of P.subs) for (const s of S.K) if (!K.length || s > K[K.length - 1] + 1e-9) K.push(s); return K; };
+/** Écart exact (brute) de chaque quad du plan, avec la diagonale retenue et les hauteurs posées des sommets. */
 function worstOf(h, R, P, s0 = -Infinity, s1 = Infinity) {
-  const { K, dg, OFF } = P, G = OFF.length - 1;
   let up = 0, dn = 0;
-  for (let i = 0; i + 1 < K.length; i++) {
-    if (K[i + 1] <= s0 || K[i] >= s1) continue;
-    for (let g = 0; g < G; g++) {
-      const A = R.p(K[i], OFF[g]), Bq = R.p(K[i], OFF[g + 1]), C = R.p(K[i + 1], OFF[g + 1]), Dq = R.p(K[i + 1], OFF[g]);
-      const tris = dg[i * G + g] ? [[A, Bq, Dq], [Bq, C, Dq]] : [[A, Bq, C], [A, C, Dq]];
-      for (const T of tris) { const b = brute(h, T, 60); if (b.up > up) up = b.up; if (b.dn < dn) dn = b.dn; }
+  for (const S of P.subs) {
+    const { K, dg, OFF, hs, he } = S, G = OFF.length - 1, m = G + 1;
+    for (let i = 0; i + 1 < K.length; i++) {
+      if (K[i + 1] <= s0 || K[i] >= s1) continue;
+      const v = (H, j) => [H[3 * (i * m + j)], H[3 * (i * m + j) + 1], H[3 * (i * m + j) + 2]];
+      for (let g = 0; g < G; g++) {
+        const A = v(hs, g), Bq = v(hs, g + 1), C = v(he, g + 1), Dq = v(he, g);
+        // sommets du plan aux coupes de la polyligne droite
+        assert.ok(Math.hypot(A[0] - R.p(K[i], OFF[g])[0], A[1] - R.p(K[i], OFF[g])[1]) < 1e-6);
+        const tris = dg[i * G + g] ? [[A, Bq, Dq], [Bq, C, Dq]] : [[A, Bq, C], [A, C, Dq]];
+        for (const T of tris) { const b = brute(h, T, 60); if (b.up > up) up = b.up; if (b.dn < dn) dn = b.dn; }
+      }
     }
   }
   return { up, dn };
@@ -103,9 +111,10 @@ function worstOf(h, R, P, s0 = -Infinity, s1 = Infinity) {
 
 /** Pire écart (brute) des arêtes en travers du plan (cordes entre lignes voisines aux coupes) : plancher sans coupe en long. */
 function latOf(h, R, P) {
-  const { K, OFF } = P; let e = 0;
-  for (const s of K) for (let g = 0; g + 1 < OFF.length; g++) {
-    const A = R.p(s, OFF[g]), Bq = R.p(s, OFF[g + 1]), ha = h(...A), hb = h(...Bq);
+  let e = 0;
+  for (const S of P.subs) for (let i = 0; i < S.K.length; i++) for (let g = 0; g + 1 < S.OFF.length; g++) {
+    const { OFF } = S, m = OFF.length, H = i < S.K.length - 1 ? S.hs : S.he, ii = i < S.K.length - 1 ? i : i - 1;
+    const A = R.p(S.K[i], OFF[g]), Bq = R.p(S.K[i], OFF[g + 1]), ha = H[3 * (ii * m + g) + 2], hb = H[3 * (ii * m + g + 1) + 2];
     for (let t = 0; t <= 200; t++) { const u = t / 200, d = ha + (hb - ha) * u - h(A[0] + (Bq[0] - A[0]) * u, A[1] + (Bq[1] - A[1]) * u); e = Math.max(e, d, -d * TOL_DRAPE / TOL_DN[0]); }
   }
   return e;
@@ -115,18 +124,20 @@ test('plan de bande : chaque quad (diagonale retenue) tient la tolérance haute 
   const D = createDrape(g, h);
   for (const [ax, az, bx, bz, hw] of [[-300, -200, 280, 150, 6], [-100, 300, 120, -310, 6], [-320, 10, 320, 40, 13.5]]) {
     const R = road(ax, az, bx, bz);
-    const P = D.plan(R.segs, lines(-hw, hw), 1, 8, TOL_DRAPE, TOL_DRAPE / TOL_DN[0], null);
-    for (let i = 1; i < P.K.length; i++) assert.ok(P.K[i] > P.K[i - 1]);
-    assert.equal(P.K[0], 0); assert.ok(Math.abs(P.K[P.K.length - 1] - R.L) < 1e-9);
+    const P = D.plan(R.segs, lines(-hw, hw), 1, 8, TOL_DRAPE, TOL_DRAPE / TOL_DN[0], null), K = cutsOf(P);
+    for (let i = 1; i < K.length; i++) assert.ok(K[i] > K[i - 1]);
+    assert.equal(K[0], 0); assert.ok(Math.abs(K[K.length - 1] - R.L) < 1e-9);
+    // plans partiels bout à bout
+    for (let q = 1; q < P.subs.length; q++) assert.equal(P.subs[q].K[0], P.subs[q - 1].K[P.subs[q - 1].K.length - 1]);
     // sommet de la polyligne : toujours une coupe
-    assert.ok(P.K.some((s) => Math.abs(s - R.L / 3) < 1e-9));
-    const w = worstOf(h, R, P), lat = P.k < 8 ? P.lat : latOf(h, R, P);
+    assert.ok(K.some((s) => Math.abs(s - R.L / 3) < 1e-9));
+    const lat0 = Math.max(...P.subs.map((S) => S.lat)), w = worstOf(h, R, P), lat = P.k < 8 ? lat0 : latOf(h, R, P);
     // haut ≤ TOL_DRAPE, bas ≤ TOL_DN (piétonne pavée), sauf l'écart en travers seul (plafond de parts : 8)
     if (P.k < 8) assert.ok(lat <= TOL_DRAPE + 1e-9, `travers ${lat} avec k ${P.k} < 8`);
     assert.ok(w.up <= TOL_DRAPE + 1e-4 || lat > TOL_DRAPE, `haut ${w.up} (k ${P.k}, travers ${lat})`);
     assert.ok(-w.dn <= TOL_DN[0] + 1e-4 || lat > TOL_DRAPE, `bas ${w.dn} (k ${P.k}, travers ${lat})`);
     // la découpe reste économe : bien moins d'une coupe par mètre
-    assert.ok(P.K.length < R.L / 4, `${P.K.length} coupes pour ${R.L} m`);
+    assert.ok(K.length < R.L / 4, `${K.length} coupes pour ${R.L} m`);
   }
 });
 
@@ -136,12 +147,12 @@ test('plan : tolérance serrée sur une plage (écart ≤ TOL_TIGHT, en long et 
   const R = road(-250, -120, 260, 90);
   const P = D.plan(R.segs, lines(-3, 3), 1, 8, TOL_DRAPE, TOL_DRAPE / TOL_DRAPE_DN, (a, b) => b > 100 && a < 160);
   // l'écart en travers ne dépend pas des coupes en long : seule la part en long est serrée
-  let worst = 0;
-  for (let i = 0; i + 1 < P.K.length; i++) {
-    if (!(P.K[i + 1] > 100 && P.K[i] < 160)) continue;
-    const w = worstOf(h, R, P, P.K[i], P.K[i + 1]); worst = Math.max(worst, w.up, -w.dn);
+  let worst = 0; const K = cutsOf(P), lat = Math.max(...P.subs.map((S) => S.lat));
+  for (let i = 0; i + 1 < K.length; i++) {
+    if (!(K[i + 1] > 100 && K[i] < 160)) continue;
+    const w = worstOf(h, R, P, K[i], K[i + 1]); worst = Math.max(worst, w.up, -w.dn);
   }
-  assert.ok(worst <= Math.max(TOL_TIGHT, P.lat) + 1e-3, `plage serrée : écart ${worst} (travers ${P.lat})`);
+  assert.ok(worst <= Math.max(TOL_TIGHT, lat) + 1e-3, `plage serrée : écart ${worst} (travers ${lat})`);
 });
 
 test('plan : relief plat, aucune coupe hors sommets, une seule part en travers', () => {
@@ -150,7 +161,41 @@ test('plan : relief plat, aucune coupe hors sommets, une seule part en travers',
   const R = road(-300, -300, 300, 280);
   const P = D.plan(R.segs, lines(-8, 8), 1, 8, TOL_DRAPE, 1, null);
   assert.equal(P.k, 1);
-  assert.deepEqual(P.K.map((v) => +v.toFixed(6)), [0, +(R.L / 3).toFixed(6), +R.L.toFixed(6)]);
+  assert.deepEqual(cutsOf(P).map((v) => +v.toFixed(6)), [0, +(R.L / 3).toFixed(6), +R.L.toFixed(6)]);
+});
+
+test('plan : sommets sur le relief exact, sauf sur les arêtes épinglées entre plans partiels', () => {
+  // (hauteurs libres des sommets retirées : 2,5 % de triangles en moins seulement, et trottoirs et marquages poussés au bord
+  // de leur tolérance ; audit Paris : bitume eUp 3,5 cm, marquage > 2 cm 1012 points contre 229)
+  const { g, h } = grid(5);
+  const D = createDrape(g, h);
+  for (const [ax, az, bx, bz, hw] of [[-300, -200, 280, 150, 6], [-320, 10, 320, 40, 13.5]]) {
+    const R = road(ax, az, bx, bz);
+    const P = D.plan(R.segs, lines(-hw, hw), 1, 8, TOL_DRAPE, TOL_DRAPE / TOL_DN[0], null);
+    const seams = new Set(); for (let q = 1; q < P.subs.length; q++) seams.add(P.subs[q].K[0]);
+    let n = 0;
+    for (const S of P.subs) {
+      const m = S.OFF.length;
+      for (let i = 0; i + 1 < S.K.length; i++) for (const [H, s] of [[S.hs, S.K[i]], [S.he, S.K[i + 1]]]) {
+        if (seams.has(s)) continue;
+        for (let j = 0; j < m; j++) { const o = 3 * (i * m + j); assert.ok(Math.abs(H[o + 2] - h(H[o], H[o + 1])) < 1e-9, `sommet (${H[o]}, ${H[o + 1]}) hors relief`); n++; }
+      }
+    }
+    assert.ok(n > 50);
+  }
+});
+
+test('plan : quad trop court pour d\'autres coupes en long mais hors tolérance (nœud, pli DANS le quad) : plus de parts', () => {
+  // (Paris, -2347,4 ; 429,5 : nœud de la grille à 0,6 m des sommets d'un quad d'1,6 m, 2,4 cm, accepté avec 5 parts ;
+  // Toulouse : 13 cm le long d'une ligne de la grille) : l'écart est compté comme écart en travers, la tranche est
+  // replanifiée avec plus de parts. Avant : 2,32 cm avec 6 parts, 2,15 cm avec 7 (relief vallonné à 1 m de bruit)
+  for (const [seed, ax, az, bx, bz, hw] of [[10, -239.6, 104.9, 298.1, 65.0, 6], [14, -224.0, 215.0, 210.7, 224.9, 9]]) {
+    const { g, h } = grid(seed, false, 10);
+    const D = createDrape(g, h);
+    const R = road(ax, az, bx, bz);
+    const P = D.plan(R.segs, lines(-hw, hw), 1, 8, TOL_DRAPE, TOL_DRAPE / TOL_DN[0], null), w = worstOf(h, R, P);
+    if (P.k < 8) assert.ok(w.up <= TOL_DRAPE + 1e-3 && -w.dn <= TOL_DN[0] + 1e-3, `écart ${w.up.toFixed(4)} / ${w.dn.toFixed(4)} avec ${P.k} parts`);
+  }
 });
 
 test('disque polaire (place pavée, îlot) : chaque secteur tient la tolérance', () => {
