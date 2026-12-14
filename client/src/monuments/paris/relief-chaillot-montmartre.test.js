@@ -103,16 +103,24 @@ test('Trocadéro : fontaines en gradins posées sur le sol, allées libres, coll
 test('Trocadéro : parvis au niveau du terrain, statues et portes au-dessus du sol, ailes fondées et non enterrées', { skip }, () => {
   for (const far of [true, false]) {
     const { ground: g, hits } = build('trocadero', buildTrocadero, far);
-    // parvis : le dessus de la dalle est partout au niveau du terrain (au plus 5 cm dessous, 20 cm dessus ; 70 cm pour la
-    // version lointaine, maillée plus large) : ni dalle enterrée ni dalle qui domine le sol
-    let n = 0;
+    // parvis : dalle PLATE à la cote réelle de la place (le terrain IGN y descend de 3 m vers les jardins, le parvis n'est
+    // donc plus drapé sur le sol). Jamais enterrée (au plus 5 cm sous le sol) ; plate (écart < 0,3 m sur la dalle) ; à la
+    // cote du sol le plus haut de son emprise (côté place, à 20 cm près) : elle ne domine pas la place ; rien au-dessus
+    // de la dalle sauf les garde-corps (1,1 m).
+    let n = 0; const slab = [], tops = []; let gHi = -Infinity;
     for (let x = -30; x <= 30; x += 1) for (let z = -87; z <= 8; z += 1) {
       if (Math.abs(x) > 25 && z > -64 && z < -21) continue;                    // statues dorées
       const h = hits(x, z); if (!h.length) continue; n++;
       const top = h[h.length - 1] - g(x, z);
-      assert.ok(top >= -0.05 && top <= (far ? 0.7 : 0.2), `parvis (${far ? "loin" : "près"}) à ${top.toFixed(3)} m du sol en (${x}, ${z})`);
+      assert.ok(top >= -0.05, `parvis (${far ? "loin" : "près"}) enterré de ${(-top).toFixed(3)} m en (${x}, ${z})`);
+      tops.push([x, z, h[h.length - 1]]);
+      if ((Math.abs(x) <= 29 && z >= -86 && z <= -23) || (Math.abs(x) <= 19 && z >= -19 && z <= 7)) { slab.push(h[h.length - 1]); gHi = Math.max(gHi, g(x, z)); }
     }
     assert.ok(n > 5000, `${n} sondes du parvis`);
+    const lo = Math.min(...slab), spread = Math.max(...slab) - lo;
+    assert.ok(slab.length > 3000 && spread < 0.3, `parvis (${far ? "loin" : "près"}) non plat : écart ${spread.toFixed(3)} m sur ${slab.length} sondes`);
+    assert.ok(lo - gHi <= 0.2, `parvis (${far ? "loin" : "près"}) à ${(lo - gHi).toFixed(3)} m au-dessus du sol le plus haut de son emprise`);
+    for (const [x, z, y] of tops) assert.ok(y <= lo + 1.2, `parvis (${far ? "loin" : "près"}) : ${(y - lo).toFixed(2)} m au-dessus de la dalle en (${x}, ${z})`);
     // statues dorées : socle sur le sol, statue entière au-dessus du sol (pied à plus de 2,5 m du sol)
     for (const sx of [-1, 1]) for (let i = 0; i < 4; i++) {
       const x = sx * 27, z = -62 + i * 13, h = hits(x, z);

@@ -46,8 +46,8 @@ export function buildArc(m) {
     for (const sx of [-1, 1]) {
       const cx = sx * (HW + hx) / 2;
       B.box(P.stoneL, HW - hx + 0.5, 1.0, 0.5, cx, ah - hx - 0.5, z);         // imposte
-      B.box(P.stoneD, HW - hx + 0.6, 2.6, 0.8, cx, 0, z);                     // socle
-      B.box(P.stoneL, 9, 4.6, 2.6, cx, 0, z + 1);                             // piédestal du groupe sculpté
+      B.box(P.stoneD, HW - hx + 0.6, 3.2, 0.8, cx, -0.6, z);                  // socle (jusque sous le pavé : relief)
+      B.box(P.stoneL, 9, 5.2, 2.6, cx, -0.6, z + 1);                          // piédestal du groupe sculpté
       B.lump(P.deco, cx, 4.6, z + 1.2, 8, 12.5, 2.4, 14, sx + 3 + ry);        // haut-relief (La Marseillaise…)
       B.box(P.stoneL, 9.6, 6.6, 0.3, cx, 23.6, z, 0, { jit: 0.02 });          // panneau en bas-relief
       B.box(P.deco, 8.6, 5.6, 0.45, cx, 24.1, z, 0, { jit: 0.02 });
@@ -60,7 +60,7 @@ export function buildArc(m) {
     const ring = new THREE.Shape(); ring.absarc(0, 0, sd + 0.9, 0, Math.PI, false); ring.lineTo(-sd, 0); ring.absarc(0, 0, sd, Math.PI, 0, true); ring.closePath();
     B.extrude(P.stoneL, ring, 0.3, 0, sh - sd, HW);
     B.box(P.stoneL, 22.4, 1.0, 0.5, 0, ah - hx - 0.5, HW);
-    for (const sx of [-1, 1]) B.box(P.stoneD, HD - sd + 0.3, 2.6, 0.8, sx * (HD + sd) / 2, 0, HW);
+    for (const sx of [-1, 1]) B.box(P.stoneD, HD - sd + 0.3, 3.2, 0.8, sx * (HD + sd) / 2, -0.6, HW);
     B.box(P.stoneL, 12, 6.6, 0.3, 0, 26, HW, 0, { jit: 0.02 }); B.box(P.deco, 11, 5.6, 0.45, 0, 26.5, HW, 0, { jit: 0.02 });
     B.lump(P.deco, 0, 26.7, HW + 0.3, 10, 5, 0.6, 9, 31 + ry);
   });

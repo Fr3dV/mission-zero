@@ -10,6 +10,23 @@ import { updateEnvFallback, setFallbackEnvIntensity } from './materials.js';
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const wrapPi = (a) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2;
 
+/**
+ * Plan d'appui d'un véhicule posé : moindres carrés sur les QUATRE points de contact des roues (essieux avant/arrière
+ * info.cgToFront / info.cgToRear, voie info.track), au niveau py. Écrit out.y (hauteur du plan à l'origine du véhicule),
+ * out.pitch (> 0 : nez en haut) et out.roll (> 0 : côté droit en haut). sy, cy = sin / cos du cap (avant = (-sy, -cy),
+ * droite = (cy, -sy)). Un échantillon tombé sur un autre niveau (bord de tablier) est remplacé par py.
+ */
+export function contactPlane(heightAt, px, pz, py, sy, cy, info, out) {
+  const hl = info.wheelbase * 0.5, ht = info.track * 0.5, lim = 0.3 + hl * 0.45;
+  const fF = info.cgToFront, fR = -info.cgToRear, fc = (fF + fR) * 0.5;      // abscisses (vers l'avant) des essieux
+  const at = (f, r) => { const h = heightAt(px - sy * f + cy * r, pz - cy * f - sy * r, py); return Math.abs(h - py) > lim ? py : h; };
+  const hFD = at(fF, ht), hFG = at(fF, -ht), hRD = at(fR, ht), hRG = at(fR, -ht);
+  const sF = (hFD + hFG - hRD - hRG) / (4 * hl), sR = (hFD + hRD - hFG - hRG) / (4 * ht);
+  out.pitch = Math.atan(sF); out.roll = Math.atan(sR);
+  out.y = (hFD + hFG + hRD + hRG) * 0.25 - sF * fc;
+  return out;
+}
+
 export function createVehicles(ctx) {
   const { scene, bus, heightAt, camera } = ctx;
   const list = [];
@@ -215,9 +232,11 @@ export function createVehicles(ctx) {
   }
 
   /**
-   * Pose de rendu : hauteur des roues et assiette (tangage, roulis) d'après la pente locale, échantillonnée sous les
-   * essieux et les flancs AU NIVEAU COURANT du véhicule (tablier, rue ou trémie).
+   * Pose de rendu : hauteur des roues et assiette (tangage, roulis) d'après la pente locale AU NIVEAU COURANT du véhicule
+   * (tablier, rue ou trémie) : sous les quatre roues pour un véhicule posé, cinématique ou distant (contactPlane), sous
+   * les essieux et les flancs pour un véhicule simulé (sa hauteur vient de la physique).
    */
+  const plane = { y: 0, pitch: 0, roll: 0 };
   function place(v, dt, force) {
     const s = v.vis, g = v.group, p = v.phys;
     if (s.placed && !force) return;
@@ -237,6 +256,13 @@ export function createVehicles(ctx) {
     if (s.sim && p.air) {
       // en l'air : le nez suit la trajectoire, le roulis est conservé
       tP = clamp(Math.atan2(p.vy, Math.max(6, Math.abs(v.speed))) * 0.7, -0.3, 0.3); tR = s.tRoll;
+    } else if (!s.sim) {
+      // véhicule posé (garé), cinématique (trafic) ou distant : la caisse repose sur le plan des QUATRE points de contact
+      // (moindres carrés), échantillonnés sous les roues elles-mêmes. Les échantillons sur l'axe et les flancs laissaient
+      // une roue à 4,5 cm du sol (en l'air ou enfoncée) sur les pentes gauches de Montmartre ; l'écart restant est le
+      // quart du vrillage du sol sous la voiture. Avant = (-sy, -cy), droite = (cy, -sy).
+      contactPlane(heightAt, px, pz, py, sy, cy, s.info, plane);
+      tP = plane.pitch; tR = plane.roll; ry = plane.y;
     } else {
       const hl = s.info.wheelbase * 0.5, ht = s.info.track * 0.5, lim = 0.3 + hl * 0.45;
       // avant = (-sy, -cy), droite = (cy, -sy) ; un échantillon tombé sur un autre niveau (bord de tablier) est écarté

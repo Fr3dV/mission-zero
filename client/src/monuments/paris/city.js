@@ -1,7 +1,8 @@
 // Repères urbains : colonne Vendôme, Flamme de la Liberté, statues équestres (Henri IV, Louis XIV, Jeanne d'Arc),
 // Moulin Rouge (ailes tournantes, lumineuses la nuit), gares Saint-Lazare et du Nord.
 import * as THREE from 'three';
-import { P, mat, wing, pavilion, arcadeShape, rng, fitGround, fitLevel, perron } from '../kit.js';
+import { P, mat, arcadeShape, rng, fitGround, fitLevel, perron } from '../kit.js';
+import { wingR, pavilionR, lowGround, fillUnder } from './relief.js';
 
 // statue équestre : cheval + cavalier, longueur ≈ 2,6 s, hauteur ≈ 3 s ; pieds à y, regarde vers +Z
 function equestrian(B, mt, x, y, z, s, ry = 0, rear = false) {
@@ -72,10 +73,12 @@ function buildJeanneDArc(m) {
 // ---------- Moulin Rouge ----------
 function buildMoulinRouge(m) {
   const { B, kit, far } = m, red = mat(0xb5121b, 0.5, 0.1, 0, 1.5), redD = mat(0x7d0f15, 0.6, 0, 0, 0.9), lamp = mat(0xfff0b8, 0.4, 0, 0, 2);
-  if (fitGround(m).fit) B.foot(redD, 13, 7);    // relief (pente de Montmartre) : soubassement jusqu'au trottoir en contrebas
+  if (fitGround(m).fit) { B.foot(redD, 13, 7); fillUnder(B, redD, 13, 7); }    // relief (pente de Montmartre) : soubassement jusqu'au trottoir en contrebas
   B.box(redD, 26, 9, 14, 0, 0, 0); B.box(mat(0x2a2326, 0.8, 0, 0, 0.3), 26, 5, 14, 0, 9, 0); B.box(red, 26.6, 0.7, 14.6, 0, 8.6, 0, 0, { jit: 0 });
   B.box(red, 18, 3.4, 0.5, 2, 9.8, 7.2, 0, { jit: 0 }); B.box(lamp, 15, 1.5, 0.2, 2, 10.75, 7.5, 0, { jit: 0 });                               // enseigne « MOULIN ROUGE »
-  B.box(P.shadow, 8, 4.4, 0.3, 2, 0, 7.05, 0, { jit: 0 }); B.box(lamp, 9, 0.5, 1.6, 2, 4.6, 7.9, 0, { jit: 0 });
+  // porte : du trottoir (point bas devant elle) jusqu'à 4,4 m au-dessus du pied du bâtiment
+  const gd = Math.min(0, lowGround(B, 2, 7.6, 4, 0.5)) - 0.02;
+  B.box(P.shadow, 8, 4.4 - gd, 0.3, 2, gd, 7.05, 0, { jit: 0 }); B.box(lamp, 9, 0.5, 1.6, 2, 4.6, 7.9, 0, { jit: 0 });
   if (B.hi) for (let i = 0; i < 26; i++) B.sphere(lamp, 0.16, -12.5 + i, 8.3, 7.4, 5);
   // le moulin : fût conique, calotte, quatre ailes en treillis
   const MX = -8, MY = 9, MZ = 2;
@@ -109,18 +112,18 @@ function sheds(m, x0, x1, z0, z1, n, h, rise) {
     const xx = x - w / 2, top = i ? Math.max(y, lv[i - 1]) : y;                 // poteau commun à deux travées : sous la plus haute
     for (let k = 0; k <= K; k++) { const zk = z0 - k * L / K, g = fit ? Math.min(B.gnd(xx, zk), top) - 0.2 : 0; B.cyl(P.steel, 0.3, 0.35, top + h - g, xx, g, zk, 6); }
     // mur du fond de la travée
-    B.box(P.stoneD, w + (i === n - 1 ? 0 : 0.02), h, 1, x, y, z1); if (fit) B.group(x, y, z1, 0, () => B.foot(P.stoneD, w / 2, 0.5, 0.05, B.far ? { sides: [2] } : {}));
+    B.box(P.stoneD, w + (i === n - 1 ? 0 : 0.02), h, 1, x, y, z1); if (fit) B.group(x, y, z1, 0, () => { const o = B.far ? { sides: [0, 2] } : {}; B.foot(P.stoneD, w / 2, 0.5, 0.05, o); fillUnder(B, P.stoneD, w / 2, 0.5, 0.05, o); });
   }
   // murs latéraux (jupe sur les quatre faces : l'intérieur se voit par l'ouverture avant de la halle)
-  for (const [xs, y] of [[x0, lv[0]], [x1, lv[n - 1]]]) { B.box(P.stoneD, 1, h, L, xs, y, zc); if (fit) B.group(xs, y, zc, 0, () => B.foot(P.stoneD, 0.5, L / 2)); }
+  for (const [xs, y] of [[x0, lv[0]], [x1, lv[n - 1]]]) { B.box(P.stoneD, 1, h, L, xs, y, zc); if (fit) B.group(xs, y, zc, 0, () => { B.foot(P.stoneD, 0.5, L / 2); fillUnder(B, P.stoneD, 0.5, L / 2); }); }
   m.collide.box((x0 + x1) / 2, zc, (x1 - x0) / 2 + 0.6, L / 2 + 0.6);
   return lv;
 }
 function buildSaintLazare(m) {
   const B = fitGround(m), ZF = 48, F = [{ h: 7.5, arch: true, w: 3.2, wh: 5.6, sill: 0.4, lit: 0.7 }, { h: 6, w: 2.2, wh: 4 }, { h: 5, w: 2, wh: 3 }];
-  wing(m, 0, ZF - 10, 0, { len: 176, dep: 20, floors: F, bay: 5.2, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true });
+  wingR(m, 0, ZF - 10, 0, { len: 176, dep: 20, floors: F, bay: 5.2, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true });
   let yc = 0;
-  for (const x of [-80, 0, 80]) { const y = pavilion(B, x, ZF - 10, 0, { w: x ? 22 : 30, d: 24, h: x ? 22 : 24, roofH: 9 }); if (!x) yc = y; m.collide.box(x, ZF - 10, x ? 11.6 : 15.6, 12.6); }
+  for (const x of [-80, 0, 80]) { const y = pavilionR(B, x, ZF - 10, 0, { w: x ? 22 : 30, d: 24, h: x ? 22 : 24, roofH: 9 }, m.collide); if (!x) yc = y; m.collide.box(x, ZF - 10, x ? 11.6 : 15.6, 12.6); }
   B.group(0, yc, ZF + 2.02, 0, () => { B.add(new THREE.CircleGeometry(2.2, 18), { ...P.stoneW, t: 0, g: 2 }, 0, 21, 0.9, 0, { jit: 0 }); B.add(new THREE.RingGeometry(2.1, 2.5, 18), P.ironD, 0, 21, 0.92, 0, { jit: 0 }); });
   sheds(m, -86, 86, ZF - 20, -92, 6, 13, 9);
   // cour de Rome / cour du Havre : les deux sculptures d'Arman (horloges et valises empilées), posées sur leur sol
@@ -142,12 +145,13 @@ function arcadeBlock(m, x, z, hw, d, H, arches, fn) {
   B.group(x, L, z, 0, () => {
     B.extrude(P.stone, arcadeShape(-hw, hw, H, arches), d, 0, 0, -d / 2);
     if (B.fit) {
-      B.foot(P.stoneD, hw, d / 2);
+      B.foot(P.stoneD, hw, d / 2); fillUnder(B, P.stoneD, hw, d / 2);
       for (const a of arches) {
         perron(B, P.stoneL, a.w + 0.6, a.x, d / 2, 0, { maxRise: 0.17, run: 0.38 });
-        // de près : sol du passage sous l'arche quand le terrain descend sous lui, en deux dalles (devant et derrière la
-        // verrière, posée au milieu de l'épaisseur), chacune jusqu'au point bas de son sol
-        if (B.hi) for (const sz of [1, -1]) { const g = B.gndRange(a.x, sz * d / 4, a.w / 2, d / 4, 3).min - 0.1; if (g < 0) B.box(P.stoneL, a.w, -g, d / 2, a.x, g, sz * d / 4, 0, { jit: 0.02 }); }
+        // sol du passage sous l'arche quand le terrain descend sous lui, en deux dalles (devant et derrière la verrière,
+        // posée au milieu de l'épaisseur), chacune jusqu'au point bas de son sol ; aussi au loin (sinon on voit le jour
+        // sous les piles, entre la jupe avant et la jupe arrière)
+        for (const sz of [1, -1]) { const g = B.gndRange(a.x, sz * d / 4, a.w / 2, d / 4, 3).min - 0.1; if (g < 0) B.box(P.stoneL, a.w, -g, d / 2, a.x, g, sz * d / 4, 0, { jit: 0.02 }); }
       }
     }
     fn();
@@ -164,7 +168,7 @@ function buildGareDuNord(m) {
     if (B.hi) { for (let i = 1; i < 8; i++) B.box(P.steel, 0.3, 27, 0.3, -15 + i * 3.75, 0, 0.3, 0, { jit: 0 }); for (const y of [7, 14, 20]) B.box(P.steel, 29, 0.3, 0.3, 0, y, 0.3, 0, { jit: 0 }); }
     B.box(P.stoneL, 72, 1.4, 13, 0, 33, 0); B.gable(S, P.zinc, 44, 7, 12, 0, 34.4, 0); B.box(P.stoneL, 72, 0.6, 13, 0, 9.6, 0.2);
     for (const x of [-32, -28.5, -20.5, -17, 17, 20.5, 28.5, 32]) B.column(x, 0.5, 6.6, 0.9, 31, 'ion');
-    for (const sx of [-1, 1]) socle(B, sx * 25.3, 6.8, 19.4, 1.6, 0.5);                // socle des colonnes, jusqu'au parvis
+    for (const sx of [-1, 1]) socle(B, sx * 25.3, 6.95, 19.4, 2.1, 0.5);               // socle des colonnes (base de 2,43 m), jusqu'au parvis
     for (const x of [-30.2, -18.7, 18.7, 30.2]) { B.box(S, 5.4, 2.2, 2.4, x, 34.4, 5.4); B.statue(P.deco, x, 36.6, 5.4, 4.6); }
     for (const [x, y] of [[0, 41.4], [-9, 39.9], [9, 39.9], [-18, 37.2], [18, 37.2]]) { B.box(S, 2.2, 1.6, 2.2, x, y, 4.6); B.statue(P.deco, x, y + 1.6, 4.6, x ? 4.4 : 5.4); }   // Paris et les capitales
     B.add(new THREE.CircleGeometry(1.8, 16), { ...P.stoneW, t: 0, g: 2 }, 0, 30.8, 6.06, 0, { jit: 0 });
@@ -174,12 +178,12 @@ function buildGareDuNord(m) {
   for (const sx of [-1, 1]) {
     arcadeBlock(m, sx * 62, ZF - 6, 27, 11, 22, [-18, -6, 6, 18].map((x) => ({ x, w: 8.4, h: 16 })), () => {
       B.box(P.stoneL, 55, 1.2, 12, 0, 22, 0); B.box(S, 54, 2.4, 10, 0, 23.2, 0);
-      for (const x of [-18, -6, 6, 18]) { B.group(x, 0, 0, 0, () => B.win(0, 0.2, 0, 8.2, 11.6, { arch: true, mat: glassD, frame: false, farMin: 0 })); }
-      for (const x of [-24, -12, 0, 12, 24]) { B.column(x, 0.5, 6.1, 0.7, 20.5, 'ion'); if (B.hi) { socle(B, x, 6.1, 1.8, 1.8, 0.5); B.statue(P.deco, x, 25.6, 4.6, 3.4); } }
-      if (B.far) socle(B, 0, 6.1, 49.8, 1.8, 0.5);                                      // au loin : un seul socle continu
+      for (const x of [-18, -6, 6, 18]) { B.group(x, 0, 0, 0, () => B.win(0, 0, 0, 8.2, 11.8, { arch: true, mat: glassD, frame: false, farMin: 0 })); }
+      for (const x of [-24, -12, 0, 12, 24]) { B.column(x, 0.5, 6.1, 0.7, 20.5, 'ion'); if (B.hi) { socle(B, x, 6.1, 2, 2, 0.5); B.statue(P.deco, x, 25.6, 4.6, 3.4); } }
+      if (B.far) socle(B, 0, 6.1, 50, 2, 0.5);                                          // au loin : un seul socle continu
     });
     m.collide.box(sx * 62, ZF - 6, 27.4, 6);
-    pavilion(B, sx * 96, ZF - 11, 0, { w: 14, d: 20, h: 22, roofH: 8, roofMat: P.zinc }); m.collide.box(sx * 96, ZF - 11, 7.6, 10.6);
+    pavilionR(B, sx * 96, ZF - 11, 0, { w: 14, d: 20, h: 22, roofH: 8, roofMat: P.zinc }, m.collide); m.collide.box(sx * 96, ZF - 11, 7.6, 10.6);
   }
   sheds(m, -36, 36, ZF - 12, -80, 1, 26, 12); sheds(m, -96, -36, ZF - 12, -80, 2, 16, 7); sheds(m, 36, 96, ZF - 12, -80, 2, 16, 7);
   return { height: 48 };

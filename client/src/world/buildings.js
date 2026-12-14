@@ -3,7 +3,7 @@
 // garde-corps, corniches, stores, lucarnes) instancié sur les mêmes données. Shaders : voir facade.js.
 import { baseHeightAt } from '@shared/terrain.js';
 import { TILE, tileKeyI, hash2, mulberry32, bucketByTile } from './util.js';
-import { VERT_PARS, FRAG_PARS, FRAG_MAIN, FRAG_NORMAL, FRAG_LIGHT, FRAG_GLASS, rdcOf } from './facade.js';
+import { VERT_PARS, FRAG_PARS, FRAG_MAIN, FRAG_NORMAL, FRAG_LIGHT, FRAG_GLASS, heOf, layoutOf, streetMin } from './facade.js';
 
 const BASE_INDEX_COUNT = 72; // murs + brisis + toit (les cheminées suivent)
 const FACES = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -399,30 +399,29 @@ export function roofRise(rt, w, d) {
  * Assise d'un bâtiment sur le relief. Le sol est échantillonné sur toute l'emprise (pas d'au plus 5 m, 3 à 17
  * points par côté) en plus du centre c. Sur une pente, enfouissement amont (hi − base) et socle aval (base − lo)
  * se partagent le dénivelé de l'emprise : on ne peut réduire l'un qu'en allongeant l'autre.
- *  - base : niveau du rez-de-chaussée dessiné = sol au centre (assise d'avant le relief), relevé seulement si le
- *    point le plus HAUT de l'emprise le dépasse de plus de tol : base = max(c, hi − tol), au plus hi. La façade amont
- *    n'est donc pas enterrée de plus de tol, et la façade aval ne s'allonge que de ce qui est nécessaire pour cela
- *    (bâtiments peu pentus : inchangés). tol dépend du rez-de-chaussée (footTol) : 0,85 m sous un rez-de-chaussée de
- *    4,4 m (immeubles), 0,6 m sous un rez-de-chaussée bas (maisons, petits bâtiments) ; le shader de façade fait
- *    monter portes, vitrines et fenêtres avec le trottoir sur cette hauteur ;
- *  - plinthMax : le relèvement ne porte jamais le socle aval au-delà de plinthMax (s'il était déjà plus haut au centre,
- *    la base reste au centre). Infini pour la typologie parisienne (styles 0 à 4 : sous la base, la façade se prolonge
- *    par un niveau de rue et des étages bas) ; FOOT_PLINTH_T pour les styles ≥ 5 (typologie toulousaine, voir
- *    footPlinth) : ni l'enfouissement ni le socle d'aucun bâtiment n'y dépassent ceux de l'assise au centre au-delà
- *    de ce seuil, l'enfouissement n'étant réduit que dans la limite d'un socle traité (soubassement en pierre) ;
+ *  - base : niveau de la grille d'étages (0 = base, rdc = entablement…) = sol au centre (assise d'avant le relief),
+ *    relevé seulement si le point le plus HAUT de l'emprise le dépasse de plus de tol : base = max(c, hi − tol), au
+ *    plus hi. Le shader de façade traite les deux côtés de la même façon : chaque travée a son niveau de rue du
+ *    trottoir à la première ligne de la grille assez haute (streetTop dans facade.js) — étages bas sous la base côté
+ *    aval —, sans socle aveugle ni façade coupée par le sol. tol (footTol) borne l'enfouissement amont : FOOT_UP
+ *    (2,4 m), moins pour les petits bâtiments dont il doit laisser au moins FOOT_KEEP (2,6 m) hors du sol (au moins
+ *    FOOT_TOL) ; hors maisons (styles ≤ 5,5), au plus rdc − streetMin − FOOT_MARGIN : le niveau de rue amont se raccourcit alors
+ *    sans jamais sauter d'un étage (pas de devanture sur deux niveaux ni d'étage effacé pour 30 cm de pente) ;
+ *  - plinthMax : le relèvement ne porte jamais le socle aval au-delà de plinthMax (infini par défaut, voir footPlinth) ;
  *  - bottom : bas des murs = point le plus bas de l'emprise (ou centre) − 1 m (aucun vide sous le socle) ;
  *  - sloped : le sol varie de plus de 0,1 m sur l'emprise (le shader de façade ne lit le relief que dans ce cas) ;
  *  - g : sol aux 4 coins (−,−) (+,−) (+,+) (−,+) du repère local, relatif à base (audits).
- * Le shader de façade lit le relief sous chaque travée (texture uHgt) : le bas de chaque travée de rez-de-chaussée
- * suit le trottoir, côté amont comme côté aval (voir bayLayout dans facade.js : boutique au sol, soubassement traité,
- * ou niveau de rue et étages bas sous la base).
  * H(x, z) : relief ; (c, s) : rotation (X local = (c, −s)). Écrit dans out et le retourne.
  */
-export const FOOT_TOL = 0.6, FOOT_TOL_TALL = 0.85, FOOT_PLINTH_T = 1.9;
-/** Tolérance d'enfouissement amont selon la hauteur du rez-de-chaussée dessiné (voir rdcOf dans facade.js). */
-export const footTol = (rdc) => (rdc > 4.0 ? FOOT_TOL_TALL : FOOT_TOL);
-/** Socle aval maximal créé par le relèvement de la base, selon le style (styles ≥ 5 : typologie toulousaine). */
-export const footPlinth = (styleRaw) => (styleRaw > 4.5 ? FOOT_PLINTH_T : Infinity);
+export const FOOT_TOL = 0.6, FOOT_UP = 2.4, FOOT_KEEP = 2.6, FOOT_MARGIN = 0.07;
+/** Enfouissement amont toléré selon la hauteur de façade he (égout, voir heOf dans facade.js) et le style. */
+export function footTol(he, styleRaw = 0) {
+  const t = Math.min(FOOT_UP, Math.max(FOOT_TOL, he - FOOT_KEEP));
+  // marge : le shader lit le sol dans une texture en demi-flottants (arrondi d'au plus 3 cm sous 128 m d'altitude, 6 cm sous 256 m)
+  return styleRaw > 5.5 ? t : Math.max(FOOT_TOL, Math.min(t, layoutOf(he, styleRaw).rdc - streetMin(styleRaw) - FOOT_MARGIN));
+}
+/** Socle aval maximal créé par le relèvement de la base : plus de plafond (la façade descend avec le trottoir, à Paris comme à Toulouse). */
+export const footPlinth = () => Infinity;
 export function footing(H, x, z, w, d, c, s, out = { base: 0, bottom: 0, hi: 0, lo: 0, sloped: false, g: [0, 0, 0, 0] }, tol = FOOT_TOL, plinthMax = Infinity) {
   const hw = w / 2, hd = d / 2, na = Math.max(2, Math.min(16, Math.ceil(w / 5))), nb = Math.max(2, Math.min(16, Math.ceil(d / 5)));
   const gc = H(x, z);
@@ -548,7 +547,7 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
     if (FB[i] === FB[i]) return;
     styleOf(i);
     const o = i * 6, w = RAW[o + 2] * SC[i], d = RAW[o + 3] * SC[i], h = Math.min(Math.max(RAW[o + 5], 3.2), 90);
-    footing(baseHeightAt, RAW[o], RAW[o + 1], w, d, COS[i], SIN[i], fTmp, footTol(rdcOf(h, STY[i])), footPlinth(STY[i]));
+    footing(baseHeightAt, RAW[o], RAW[o + 1], w, d, COS[i], SIN[i], fTmp, footTol(heOf(h, STY[i]), STY[i]), footPlinth(STY[i]));
     FB[i] = fTmp.base; FLo[i] = fTmp.bottom; FSl[i] = fTmp.sloped ? 1 : 0;
   }
   // hauteur absolue du toit praticable (contrat v7) : base du rez-de-chaussée (footing) + hauteur du gabarit (+ demi-toit des styles ≥ 5) ; NaN = pas encore calculé
@@ -590,7 +589,7 @@ export function createBuildings(ctx, net, masks, Q, uniforms, river, profile) {
       if (!sort(i)) continue;
       const o = i * 6, x = RAW[o], z = RAW[o + 1], w = RAW[o + 2] * SC[i], d = RAW[o + 3] * SC[i], c = COS[i], s = SIN[i];
       const h = Math.min(Math.max(RAW[o + 5], 3.2), 90), hw = w / 2, hd = d / 2, rot = (RAW[o + 4] * Math.PI) / 180;
-      // assise : rez-de-chaussée au centre, relevé si l'amont l'enterre de plus de la tolérance (footing) ; murs jusqu'au point bas − 1 m
+      // assise : grille d'étages au sol du centre, relevée si l'amont l'enterre de plus de la tolérance (footing) ; murs jusqu'au point bas − 1 m
       foot(i);
       const base = FB[i], lo = FLo[i];
       const seed = hash2(Math.round(x * 3), Math.round(z * 3)) * 100;

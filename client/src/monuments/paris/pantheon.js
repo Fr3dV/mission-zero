@@ -3,8 +3,8 @@ import { P, stairs, domeLune } from '../kit.js';
 
 export function buildPantheon(m) {
   const { B } = m, S = P.stone, PY = 2.4, ZP = 46.5, CZ = -10;
-  B.box(P.stoneD, 86, PY + 3, 34, 0, -3, CZ); B.box(P.stoneD, 34, PY + 3, 98, 0, -3, -11); B.box(P.stoneD, 40, PY + 3, 14, 0, -3, 42.5);
-  stairs(B, P.stoneL, 31, 11, PY / 11, 0.5, 0, 0, 49.5);
+  B.box(P.stoneD, 86, PY + 3, 34, 0, -3, CZ); B.box(P.stoneD, 34, PY + 3, 98, 0, -3, -11); B.box(P.stoneD, 40, PY + 3, 15.4, 0, -3, 41.8);
+  stairs(B, P.stoneL, 31, 11, PY / 11, 0.5, 0, 0, 49.5); B.box(P.stoneL, 31, 0.6, 5.5, 0, -0.6, 52.25);   // assise des marches, sous le pavé (relief)
   m.collide.box(0, CZ, 43.3, 17.3); m.collide.box(0, -11, 17.3, 49.3); m.collide.box(0, 45.5, 20.3, 9.6);
   B.group(0, PY, 0, 0, () => {
     // ---- bras de la croix : murs aveugles, frise de guirlandes, corniche ----

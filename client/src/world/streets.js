@@ -17,6 +17,8 @@ const CONCRETE = [176, 174, 168], DARKC = [92, 92, 94], STEEL = [96, 100, 106], 
 // Les raccords en pente (arrière et abouts de trottoir) s'arrêtent AU-DESSUS de la surface qu'ils rejoignent (pas de croisement).
 // Deux rubans de MÊME classe peuvent se recouvrir à la même hauteur (carrefours) : même texture en coordonnées monde,
 // même teinte, même normale → pixel identique quel que soit le gagnant du test de profondeur.
+/** Bord extérieur du raccord arrière d'un trottoir (relief + Y_RAC) : 1,6 cm au-dessus des sommets du maillage du sol. */
+export const Y_RAC = -0.014;
 export const Y_PED = 0.008, Y_SETT = 0.016, Y_ROAD = 0.024, Y_ZONE = 0.032, Y_BIKE = 0.037, Y_PAINT = 0.042, Y_WALK = 0.11, Y_CURB = 0.115, Y_GROUND = -0.03;
 /** [hauteur, biais] de la chaussée selon sa classe : 0 piétonne pavée, 1 pavée, 2 bitume. */
 const ROAD_CLASS = [[Y_PED, 1], [Y_SETT, 2], [Y_ROAD, 3]];
@@ -42,13 +44,15 @@ const G_OF = (ctx, hm) => { const t = hm && ctx.worldData && ctx.worldData.terra
  * Écarts tolérés (m) entre une surface de voirie dessinée et le relief exact (bilinéaire, = physique), au-dessus
  * (roues et pieds enfoncés) et au-dessous. Le maillage du sol est 3 cm (sommets) à 7,5 cm sous le relief exact : une
  * surface dessinée doit rester AU-DESSUS de relief - 3 cm, avec une marge (sinon le sol la recouvre par endroits).
- *  - chaussée, vers le haut TOL_DRAPE (3,5 cm) ; vers le bas selon la classe TOL_DN (piétonne pavée 0,8 cm, pavée
- *    1,6 cm, bitume 2,4 cm au-dessus du relief) : jamais à plus de 1,1 cm sous le relief, 1,9 cm au-dessus du sol ;
+ *  - chaussée : au plus 2 cm de la physique (relief + hauteur nominale de sa classe) vers le haut (TOL_DRAPE) et vers le
+ *    bas (TOL_DN : piétonne pavée 1,9 cm, au plus 1,1 cm sous le relief ; pavée et bitume 2 cm) ; à 3,5 cm, une roue ou
+ *    un pied s'enfonçait ou flottait de 3,5 à 4 cm au milieu des grandes facettes (4 998 échantillons > 2 cm autour de
+ *    la Concorde) ;
  *  - trottoir : +5 / -5 cm (nominal 9,5 à 11 cm) ;
  *  - TOL_TIGHT (symétrique) là où deux classes de revêtement se recouvrent (carrefour mixte, place revêtue, rails de
  *    tram, pavage reposé sur le bitume) : leur écart de hauteur nominal n'est que de 8 mm.
  */
-export const TOL_DRAPE = 0.035, TOL_DN = [0.019, 0.027, 0.035], TOL_DRAPE_DN = TOL_DN[2], TOL_WALK = 0.05, TOL_WALK_DN = 0.05, TOL_TIGHT = 0.004;
+export const TOL_DRAPE = 0.02, TOL_DN = [0.019, 0.02, 0.02], TOL_DRAPE_DN = TOL_DN[2], TOL_WALK = 0.05, TOL_WALK_DN = 0.05, TOL_TIGHT = 0.004;
 
 /**
  * Moteur de « drapé » sur la grille d'altitudes g ({ x0, z0, cell }), relief h(x, z) bilinéaire par maille.
@@ -500,7 +504,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   const PT = net.pointAtD || net.pointAt;
   const water = fastWater(masks, net.bounds);
   if (net.setWaterTest) net.setWaterTest(water.test, water.boxMaybe); // passages piétons : pas contre une tête de pont
-  const pa = { _k: 0 }, pb = { _k: 0 }, pc = { _k: 0 }, pd = { _k: 0 }, c0 = { _k: 0 }, c1 = { _k: 0 }, pm = { _k: 0 };
+  const pa = { _k: 0 }, pb = { _k: 0 }, pc = { _k: 0 }, pd = { _k: 0 }, c0 = { _k: 0 }, c1 = { _k: 0 }, pm = { _k: 0 }, pm2 = { _k: 0 };
   const heightmap = hasHeightmap();
   const noLane = profile.noLaneMarkings || null;
 
@@ -576,19 +580,44 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       const t = (off + inh) / (2 * inh);
       return Y(eM, c, s) * (1 - t) + Y(eP, c, s) * t;
     };
-    const quad = (a, b) => {
+    // route dénivelée au ras du sol sur relief : le quad pris entre les deux bords de la chaussée passait sous le relief
+    // bombé en travers (jusqu'à 13 cm au milieu d'une 2×2 voies), chaussée et marquages cachés sous le maillage du sol
+    // (Toulouse) : coupé en travers (≤ 4 parts) tant que le relief dépasse la corde de plus de 1 cm au milieu
+    const cross = !!lvl && hill && !INH;
+    // raccord arrière d'un trottoir hors plan de bande (route dénivelée au ras du sol, Toulouse) : bord extérieur au relief
+    // EXACT + Y_RAC (le plan du tablier, incliné vers l'axe, le laissait jusqu'à 9 cm sous le relief côté amont) et corde
+    // tenue par racEnd, comme dans drapeRibbon (racMode 1) ; rampe en remblai jusqu'à 1,5 m : bord extérieur relevé au
+    // relief + Y_RAC s'il passait dessous (-28 cm en dévers) (racMode 2) ; tranchée, ouvrage : inchangé (0)
+    const rac = RAC && !!DRP && !inh;
+    const racMode = (a, b) => { const ea = PT(r, a + 1e-4, 0, pm).e, eb = PT(r, b - 1e-4, 0, pm).e; return Math.abs(ea) < 0.25 && Math.abs(eb) < 0.25 ? 1 : Math.min(ea, eb) > -0.25 && Math.max(ea, eb) < 1.5 ? 2 : 0; };
+    const racOn = (a, b) => racMode(a, b) === 1;
+    const quad = (a, b, f0 = 0, f1 = 1, depth = 0) => {
+      const ex = rac && f1 === 1 ? racMode(a, b) : 0;
       // léger recul pour rester dans le bon segment (cadres d'onglet)
       const sa = a + 1e-4, sb = b - 1e-4;
       PT(r, sa, 0, c0); PT(r, sb, 0, c1);
-      const aA = oA(sa), aB = oB(sa), bB = oB(sb), bA = oA(sb);
+      const oa0 = oA(sa), oa1 = oB(sa), ob1 = oB(sb), ob0 = oA(sb);
+      const aA = oa0 + (oa1 - oa0) * f0, aB = oa0 + (oa1 - oa0) * f1, bB = ob0 + (ob1 - ob0) * f1, bA = ob0 + (ob1 - ob0) * f0;
+      if (cross && depth < 2 && Math.abs(c0.e) < 0.3 && Math.abs(c1.e) < 0.3) {
+        let bulge = 0;
+        for (const [c, u, v] of [[c0, aA, aB], [c1, bA, bB]]) {
+          offPt(c, u, pa); offPt(c, v, pb); offPt(c, (u + v) / 2, pm2);
+          bulge = Math.max(bulge, Y(pm2, c, 0) - (Y(pa, c, 0) + Y(pb, c, 0)) / 2);
+        }
+        if (bulge > 0.01) { const fm = (f0 + f1) / 2; quad(a, b, f0, fm, depth + 1); quad(a, b, fm, f1, depth + 1); return; }
+      }
       offPt(c0, aA, pa); offPt(c0, aB, pb); offPt(c1, bB, pc); offPt(c1, bA, pd);
       const A = [pa.x, YO(pa, c0, sa, aA) + yA, pa.z], Bq = [pb.x, YO(pb, c0, sa, aB) + yB, pb.z];
       const C = [pc.x, YO(pc, c1, sb, bB) + yB, pc.z], Dq = [pd.x, YO(pd, c1, sb, bA) + yA, pd.z];
-      const uvs = mode >= 2 ? [[offA, a / period], [offB, a / period], [offB, b / period], [offA, b / period]] : null;
+      if (ex === 1) { Bq[1] = baseHeightAt(pb.x, pb.z) + yB; C[1] = baseHeightAt(pc.x, pc.z) + yB; }
+      else if (ex === 2) { Bq[1] = Math.max(Bq[1], baseHeightAt(pb.x, pb.z) + yB); C[1] = Math.max(C[1], baseHeightAt(pc.x, pc.z) + yB); }
+      const u0 = offA + (offB - offA) * f0, u1 = offA + (offB - offA) * f1;
+      const uvs = mode >= 2 ? [[u0, a / period], [u1, a / period], [u1, b / period], [u0, b / period]] : null;
       if (REC) REC.push(a, b, aA, aB, 0, A[1] - yA, Bq[1] - yB, C[1] - yB, Dq[1] - yA, -1, -1);
       B.flatQuad(A, Bq, C, Dq, layer, bias, col, mode, uvs);
     };
     const span = (a, b, depth) => {
+      if (rac && b - a > 1 && racOn(a, b)) { const b2 = racEnd(r, a, b, oB); if (b2 < b - 1e-3) { span(a, b2, depth); span(b2, b, depth); return; } }
       if (depth < 7 && b - a > 2.4) {
         const m = (a + b) / 2;
         // routes dénivelées : morceaux ≤ 5 m, et plus courts tant que le profil en long s'écarte de plus de 5 mm de la corde
@@ -596,6 +625,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         // la route, bombement aux bouts de tablier, Blagnac, Garigliano)
         let ramp = false;
         if (lvl) { const ea = he(a), eb = he(b); if (Math.abs(ea) > 0.02 || Math.abs(eb) > 0.02) ramp = b - a > 5 || Math.abs(he(m) - (ea + eb) / 2) > 0.005; }
+        // route dénivelée au ras du sol sur relief : corde de l'axe contre le relief EXACT (une bosse hors du milieu d'un
+        // segment de 100 m laissait la chaussée et ses marquages 7 cm sous le relief, sous le maillage du sol)
+        if (!ramp && cross && depth < 6) { PT(r, a + 1e-4, 0, pm); const xa = pm.x, za = pm.z; PT(r, b - 1e-4, 0, pm); DRP.st.up = DRP.st.dn = 0; DRP.seg(xa, za, baseHeightAt(xa, za), pm.x, pm.z, baseHeightAt(pm.x, pm.z)); ramp = -DRP.st.dn > 0.012; }
         if (ramp || (hill && depth < 6 && Math.abs(hc(m) - (hc(a) + hc(b)) / 2) > 0.012)) { span(a, m, depth + 1); span(m, b, depth + 1); return; }
       }
       quad(a, b);
@@ -707,7 +739,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
   function band(linesFor, kMin, kMax, tight, s0, s1, tU, tD) {
     const d = DR, T = tight ? d.tight : null, all = tight && d.allTight;
     const tightAt = all ? () => true : T && T.length ? (a, b) => { for (let i = 0; i < T.length; i += 2) if (a < T[i + 1] && b > T[i]) return true; return false; } : null;
-    const P = DRP.plan(segsIn(Math.max(d.sA, s0), Math.min(d.sB, s1)), linesFor, kMin, kMax, tU, tU / tD, tightAt);
+    const SG = segsIn(Math.max(d.sA, s0), Math.min(d.sB, s1)), P = DRP.plan(SG, linesFor, kMin, kMax, tU, tU / tD, tightAt);
     if (!P || P.K.length < 2) { d.K = null; return 1; }
     d.K = P.K; d.dg = P.dg; d.tw = P.tw; d.OFF = P.OFF; d.hs = P.hs; d.he = P.he;
     return P.k;
@@ -843,6 +875,53 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     }
   }
   /**
+   * Un seul quad suffit-il ? Quad A B C D (sommets k = 0..3 : FX, FZ, FO décalage, FH hauteur du plan au sommet) dans la
+   * tranche i du plan PL, sur les parts gLo..gHi : écart EXACT entre le quad (deux triangles, diagonale A–C si dq = 0,
+   * B–D sinon) et la surface du plan (plis aux lignes du plan et aux diagonales de ses parts). Deux surfaces linéaires
+   * par morceaux s'écartent le plus aux sommets de leur superposition : croisements des plis avec les bords et avec la
+   * diagonale du quad (coins : sur le plan). Retourne la diagonale dont l'écart tient eps, -1 sinon (le quad est coupé à
+   * ses plis, chemin exact). Sur le plat ou une pente régulière, les plis sont nuls : un quad au lieu de 4 à 6 triangles.
+   */
+  const FX = new Float64Array(4), FZ = new Float64Array(4), FO = new Float64Array(4), FH = new Float64Array(4);
+  let fDev = 0;
+  function foldSeg(PL, i, gLo, gHi, k0, k1) {
+    const OFF = PL.OFF, E = E_CUT, xU = FX[k0], zU = FZ[k0], oU = FO[k0], hU = FH[k0], xW = FX[k1], zW = FZ[k1], oW = FO[k1], hW = FH[k1];
+    let m = 0;
+    const at = (t) => {
+      const x = xU + (xW - xU) * t, z = zU + (zW - zU) * t, o = oU + (oW - oU) * t;
+      const d = Math.abs(hU + (hW - hU) * t - planAtOff(PL, i, o, x, z)); if (d > m) m = d;
+    };
+    for (let g = gLo; g <= gHi; g++) {
+      // diagonale de la part g (droite) : croisement gardé s'il tombe dans la part
+      const fu = diagSide(PL, i, g, xU, zU), fw = diagSide(PL, i, g, xW, zW);
+      if ((fu > E && fw < -E) || (fu < -E && fw > E)) { const t = fu / (fu - fw), o = oU + (oW - oU) * t; if (o >= OFF[g] - 0.05 && o <= OFF[g + 1] + 0.05) at(t); }
+      // ligne du plan entre les parts g et g + 1
+      if (g < gHi) { const L = OFF[g + 1], fa = oU - L, fb = oW - L; if ((fa > 1e-6 && fb < -1e-6) || (fa < -1e-6 && fb > 1e-6)) at(fa / (fa - fb)); }
+    }
+    return m;
+  }
+  function foldFit(PL, i, gLo, gHi, eps) {
+    const G = PL.OFF.length - 1;
+    for (let g = gLo; g <= gHi; g++) if (PL.tw[i * G + g]) return -1;
+    let e = 0;
+    for (let k = 0; k < 4 && e <= eps; k++) e = Math.max(e, foldSeg(PL, i, gLo, gHi, k, (k + 1) & 3));
+    if (e > eps) return -1;
+    const d0 = foldSeg(PL, i, gLo, gHi, 0, 2), d1 = d0 > 1e-4 ? foldSeg(PL, i, gLo, gHi, 1, 3) : Infinity;
+    fDev = Math.max(e, Math.min(d0, d1));
+    if (d0 <= eps && d0 <= d1) return 0;
+    return d1 <= eps ? 1 : -1;
+  }
+  /** Parts du plan PL touchées par les décalages [o0, o1] : FG[0]..FG[1]. */
+  const FG = [0, 0];
+  function partsOf(OFF, o0, o1) {
+    const G = OFF.length - 1; let lo = 0, hi = G - 1;
+    while (lo < G - 1 && o0 >= OFF[lo + 1] - 1e-6) lo++;
+    while (hi > lo && o1 <= OFF[hi] + 1e-6) hi--;
+    FG[0] = lo; FG[1] = hi; return FG;
+  }
+  /** Écart toléré entre un quad unique et le plan de sa bande : peinture (1,8 cm au-dessus de la chaussée), autres. */
+  const FOLD_PAINT = 0.006, FOLD_SURF = 0.004;
+  /**
    * Relief du plan PL sur l'arête en travers au début (end 0) ou à la fin (end 1) de la tranche i, au décalage off :
    * arête d'un triangle du plan, donc linéaire entre les sommets des deux lignes (prolongée jusqu'à 5 cm hors de la
    * bande : pied de la face de bordure) ; plus loin (bout du raccord arrière) ou quad tordu : NaN (relief exact).
@@ -861,7 +940,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     while (lo < hi) { const md = (lo + hi + 1) >> 1; if (K[md] <= s0 + 1e-4) lo = md; else hi = md - 1; }
     let i = lo, a = s0;
     for (;;) {
-      const kb = K[i + 1], b = kb < s1 - 1e-4 ? kb : s1;
+      const kb = K[i + 1]; let b = kb < s1 - 1e-4 ? kb : s1;
+      // raccord arrière de trottoir : bord extérieur (relief exact aux sommets) recoupé là où sa corde passe sous le relief
+      if (RAC) b = racEnd(r, a, b, oB);
       const sa = a + 1e-4, sb = b - 1e-4;
       PT(r, sa, 0, c0); PT(r, sb, 0, c1);
       const fa = oA(sa), ga = oB(sa), fb = oA(sb), gb = oB(sb);
@@ -900,6 +981,9 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           let hA = fullA ? edgeH(PL, i, 0, qa0) : planAtOff(PL, i, qa0, pa.x, pa.z), hB = fullA ? edgeH(PL, i, 0, qa1) : planAtOff(PL, i, qa1, pb.x, pb.z);
           let hC = fullB ? edgeH(PL, i, 1, qb1) : planAtOff(PL, i, qb1, pc.x, pc.z), hD = fullB ? edgeH(PL, i, 1, qb0) : planAtOff(PL, i, qb0, pd.x, pd.z);
           if (hA !== hA) hA = baseHeightAt(pa.x, pa.z); if (hB !== hB) hB = baseHeightAt(pb.x, pb.z); if (hC !== hC) hC = baseHeightAt(pc.x, pc.z); if (hD !== hD) hD = baseHeightAt(pd.x, pd.z);
+          // raccord arrière : bord extérieur au relief exact même dans la bande (trottoir rétréci : le plan y est jusqu'à 5 cm
+          // sous le relief, le raccord passait sous le maillage du sol) ; sa corde est tenue par racEnd
+          if (RAC) { hB = baseHeightAt(pb.x, pb.z); hC = baseHeightAt(pc.x, pc.z); }
           let dg;
           if (whole) dg = DG[i * G + g] ^ (qa0 > qa1 ? 1 : 0);
           else { const hc = baseHeightAt((pa.x + pb.x + pc.x + pd.x) / 4, (pa.z + pb.z + pc.z + pd.z) / 4); dg = Math.abs(hB + hD - 2 * hc) < Math.abs(hA + hC - 2 * hc) ? 1 : 0; }
@@ -923,6 +1007,13 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
             emitFQ(on(fB) && on(fD) && pos && neg ? 1 : 0, uvOn, layer, bias, col, mode);
             continue;
           }
+          // plis du plan négligeables sous ce quad (plat, pente régulière) : un quad, sans coupe à la diagonale
+          if (!tw && hA === hA && hB === hB && hC === hC && hD === hD) {
+            FX[0] = pa.x; FZ[0] = pa.z; FO[0] = qa0; FH[0] = hA; FX[1] = pb.x; FZ[1] = pb.z; FO[1] = qa1; FH[1] = hB;
+            FX[2] = pc.x; FZ[2] = pc.z; FO[2] = qb1; FH[2] = hC; FX[3] = pd.x; FZ[3] = pd.z; FO[3] = qb0; FH[3] = hD;
+            const dq = foldFit(PL, i, g, g, exact ? FOLD_PAINT : FOLD_SURF);
+            if (dq >= 0) { setFQ(hA, hB, hC, hD, y0, y1, y2, y3, uA, uB, uC, uD, va, vb); emitFQ(dq, uvOn, layer, bias, col, mode); continue; }
+          }
           const UV = uvOn ? [[uA, va], [uB, va], [uC, vb], [uD, vb]] : [[pa.x, pa.z], [pb.x, pb.z], [pc.x, pc.z], [pd.x, pd.z]];
           if (tw) { emitGap(PL, i, [[pa.x, pa.z, qa0, y0, ...UV[0]], [pb.x, pb.z, qa1, y1, ...UV[1]], [pc.x, pc.z, qb1, y2, ...UV[2]], [pd.x, pd.z, qb0, y3, ...UV[3]]], g, layer, bias, col, mode); continue; }
           QX[0] = pa.x; QZ[0] = pa.z; QY[0] = y0; QF[0] = fA; QX[1] = pb.x; QZ[1] = pb.z; QY[1] = y1; QF[1] = fB;
@@ -933,6 +1024,15 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         }
         // à cheval sur plusieurs parts (biseau, ruban étroit sur une ligne) : coupé aux lignes du plan qu'il traverse
         const omin = Math.min(qa0, qa1, qb0, qb1), omax = Math.max(qa0, qa1, qb0, qb1);
+        // dans la bande et plis négligeables : un quad, sommets sur le plan
+        if (omin >= OFF[0] - 0.05 && omax <= OFF[G] + 0.05) {
+          const P2 = partsOf(OFF, omin, omax);
+          const hA = planAtOff(PL, i, qa0, pa.x, pa.z), hB = planAtOff(PL, i, qa1, pb.x, pb.z), hC = planAtOff(PL, i, qb1, pc.x, pc.z), hD = planAtOff(PL, i, qb0, pd.x, pd.z);
+          FX[0] = pa.x; FZ[0] = pa.z; FO[0] = qa0; FH[0] = hA; FX[1] = pb.x; FZ[1] = pb.z; FO[1] = qa1; FH[1] = hB;
+          FX[2] = pc.x; FZ[2] = pc.z; FO[2] = qb1; FH[2] = hC; FX[3] = pd.x; FZ[3] = pd.z; FO[3] = qb0; FH[3] = hD;
+          const dq = foldFit(PL, i, P2[0], P2[1], exact ? FOLD_PAINT : FOLD_SURF);
+          if (dq >= 0) { setFQ(hA, hB, hC, hD, y0, y1, y2, y3, uA, uB, uC, uD, va, vb); emitFQ(dq, uvOn, layer, bias, col, mode); continue; }
+        }
         const UV = uvOn ? [[uA, va], [uB, va], [uC, vb], [uD, vb]] : [[pa.x, pa.z], [pb.x, pb.z], [pc.x, pc.z], [pd.x, pd.z]];
         let parts = [[[pa.x, pa.z, qa0, y0, ...UV[0]], [pb.x, pb.z, qa1, y1, ...UV[1]], [pc.x, pc.z, qb1, y2, ...UV[2]], [pd.x, pd.z, qb0, y3, ...UV[3]]]];
         for (let jl = 0; jl <= G; jl++) {
@@ -947,9 +1047,30 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           emitGap(PL, i, P, gg, layer, bias, col, mode);
         }
       }
-      if (b >= s1 - 1e-4 || i + 1 >= NI) break;
-      a = b; i++;
+      if (b >= s1 - 1e-4) break;
+      if (b >= K[i + 1] - 1e-4) { if (i + 1 >= NI) break; i++; }
+      a = b;
     }
+  }
+  /**
+   * Raccord arrière d'un trottoir (RAC) : son bord extérieur (décalage o(s), relief exact + Y_RAC aux sommets) est une
+   * corde ; là où le relief la dépasse de plus de RAC_DN (bosse entre deux sommets), le raccord passait sous le maillage du
+   * sol (3 cm sous le relief à ses sommets, jusqu'à 7,5 cm entre eux) et le trottoir semblait coupé net. Fin b' ≤ b du
+   * morceau commencé en a dont la corde tient (écart EXACT, DRP.seg ; longueur réduite comme la racine de l'écart,
+   * morceaux ≥ 1 m). Bord extérieur au pire à Y_RAC - RAC_DN = -4,4 cm du relief : au plus 1,4 cm sous le sol.
+   */
+  const RAC_DN = 0.03;
+  let RAC = false;
+  function racEnd(r, a, b, o) {
+    PT(r, a + 1e-4, 0, c0); offPt(c0, o(a + 1e-4), pa);
+    const xa = pa.x, za = pa.z, ha = baseHeightAt(xa, za);
+    for (let it = 0; it < 8 && b - a > 1; it++) {
+      PT(r, b - 1e-4, 0, c1); offPt(c1, o(b - 1e-4), pb);
+      DRP.st.up = DRP.st.dn = 0; DRP.seg(xa, za, ha, pb.x, pb.z, baseHeightAt(pb.x, pb.z));
+      const dn = -DRP.st.dn; if (dn <= RAC_DN) break;
+      b = a + Math.max(1, (b - a) * Math.min(0.7, Math.sqrt(RAC_DN / dn) * 0.9));
+    }
+    return b;
   }
   /**
    * Ruban de marquage entre les décalages offA et offB, posé sur les plans des quads de chaussée enregistrés (ROADQ),
@@ -983,6 +1104,14 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       setFQ(planeAt(PL, i, g, fA, pa.x, pa.z), planeAt(PL, i, g, fB, pb.x, pb.z), planeAt(PL, i, g, fC, pc.x, pc.z), planeAt(PL, i, g, fD, pd.x, pd.z), yOff, yOff, yOff, yOff, offA, offB, offB, offA, va, vb);
       emitFQ(on(fB) && on(fD) && pos && neg ? 1 : 0, uvOn, layer, bias, col, mode);
       return true;
+    }
+    // pli de la chaussée négligeable sous le trait : un quad
+    {
+      const hA = planeAt(PL, i, g, fA, pa.x, pa.z), hB = planeAt(PL, i, g, fB, pb.x, pb.z), hC = planeAt(PL, i, g, fC, pc.x, pc.z), hD = planeAt(PL, i, g, fD, pd.x, pd.z);
+      FX[0] = pa.x; FZ[0] = pa.z; FO[0] = offA; FH[0] = hA; FX[1] = pb.x; FZ[1] = pb.z; FO[1] = offB; FH[1] = hB;
+      FX[2] = pc.x; FZ[2] = pc.z; FO[2] = offB; FH[2] = hC; FX[3] = pd.x; FZ[3] = pd.z; FO[3] = offA; FH[3] = hD;
+      const dq = foldFit(PL, i, g, g, FOLD_PAINT);
+      if (dq >= 0) { setFQ(hA, hB, hC, hD, yOff, yOff, yOff, yOff, offA, offB, offB, offA, va, vb); emitFQ(dq, uvOn, layer, bias, col, mode); return true; }
     }
     QX[0] = pa.x; QZ[0] = pa.z; QF[0] = fA; QX[1] = pb.x; QZ[1] = pb.z; QF[1] = fB; QX[2] = pc.x; QZ[2] = pc.z; QF[2] = fC; QX[3] = pd.x; QZ[3] = pd.z; QF[3] = fD;
     for (let k = 0; k < 4; k++) QY[k] = yOff;
@@ -1476,7 +1605,18 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     PT(r, si, 0, c0); offPt(c0, sgn * hw, pa); PT(r, so, 0, c1); offPt(c1, sgn * (hw + w), pb);
     const y0 = net.deckY(pa.x, pa.z, c0.x, c0.z, c0.e), y1 = net.deckY(pb.x, pb.z, c1.x, c1.z, c1.e);
     const ex = pa.dx * d * 0.05, ez = pa.dz * d * 0.05;
-    B.flatQuad([pa.x, y0 + Y_WIN, pa.z], [pb.x, y1 + Y_WALK, pb.z], [pb.x + ex, y1 + ry - 0.01, pb.z + ez], [pa.x + ex, y0 + ry - 0.01, pa.z + ez], L_PLAIN, 5, CURB);
+    // relief en grille, about au sol : coupé en n morceaux (sommets au relief exact) si sa corde s'écarte de plus de 8 mm
+    // du relief (about de 12 m d'un parvis : le pied passait 7 cm sous le relief, sous le maillage du sol)
+    let n = 1;
+    if (DRP && c0.e === 0 && c1.e === 0) { DRP.st.up = DRP.st.dn = 0; DRP.seg(pa.x, pa.z, y0, pb.x, pb.z, y1); const dv = Math.max(DRP.st.up, -DRP.st.dn); if (dv > 0.008) n = Math.min(8, Math.ceil(Math.sqrt(dv / 0.008) * 1.5)); }
+    if (n === 1) { B.flatQuad([pa.x, y0 + Y_WIN, pa.z], [pb.x, y1 + Y_WALK, pb.z], [pb.x + ex, y1 + ry - 0.01, pb.z + ez], [pa.x + ex, y0 + ry - 0.01, pa.z + ez], L_PLAIN, 5, CURB); return; }
+    const ax = pa.x, az = pa.z, bx = pb.x, bz = pb.z;
+    let px = ax, pz = az, py = y0, pt = Y_WIN;
+    for (let k = 1; k <= n; k++) {
+      const t = k / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = k === n ? y1 : baseHeightAt(x, z), yt = Y_WIN + (Y_WALK - Y_WIN) * t;
+      B.flatQuad([px, py + pt, pz], [x, y + yt, z], [x + ex, y + ry - 0.01, z + ez], [px + ex, py + ry - 0.01, pz + ez], L_PLAIN, 5, CURB);
+      px = x; pz = z; py = y; pt = yt;
+    }
   }
   /** Trottoirs de r sur [sA, sB] (bandes de walkRuns) : bordure, trottoir, raccord arrière, abouts. */
   function sidewalks(r, sA, sB, ry) {
@@ -1511,7 +1651,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           ribbon(r, u, v, body, Y_WIN, sgn * (hw + w0), Y_WALK, L_SIDEWALK, 4, WALK, 0, 1, body, sgn * (hw + w1));
           // (pas de raccord au-dessus de l'eau sur un pont : le parapet borde le trottoir)
           if (r.bridge && water.test(PT(r, (u + v) / 2, sgn * (hw + (w0 + w1) / 2 + 0.45), pm).x, pm.z)) continue;
-          ribbon(r, u, v, sgn * (hw + w0), Y_WALK, sgn * (hw + w0 + 0.9), Y_GROUND + 0.006, L_SIDEWALK, 4, WALK, 0, 1, sgn * (hw + w1), sgn * (hw + w1 + 0.9));
+          RAC = true; ribbon(r, u, v, sgn * (hw + w0), Y_WALK, sgn * (hw + w0 + 0.9), Y_RAC, L_SIDEWALK, 4, WALK, 0, 1, sgn * (hw + w1), sgn * (hw + w1 + 0.9)); RAC = false;
         }
         // abouts : face quasi verticale (5 cm de fruit) le long de la ligne de coupe (en biais), du trottoir à la chaussée
         if (cap0) walkCap(r, sgn, b, bo, wA, -1, ry);
@@ -1629,10 +1769,12 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
       const ya = axisY(r, a + 1e-3, c0), ea = c0.e, ax = c0.x, az = c0.z; const dxn = c0.dx, dzn = c0.dz;
       const yb = axisY(r, b - 1e-3, c1), eb = c1.e, bx = c1.x, bz = c1.z;
       const em = (ea + eb) / 2;
-      if (Math.abs(em) < 0.25) { prevCovered = null; prevVia = null; return; }
+      // sol évidé au-dessus d'une rampe peu profonde (levels.voidedAt) : murets et couronnement comme une tranchée
+      const vd = em < 0.25 && !!levels && !!levels.voidedAt && levels.voidedAt(r._i, a, b);
+      if (Math.abs(em) < 0.25 && !vd) { prevCovered = null; prevVia = null; return; }
       // accotement jusqu'au bord de l'ouvrage (routes sans trottoir)
       if (sw <= 0) for (const sg of [1, -1]) ribbon(r, a, b, sg * hw, ry, sg * (W + 0.25), ry, L_ASPHALT, r._cls + 1, [225, 225, 225]);
-      if (em > 0) {
+      if (em > 0 && !vd) {
         // ======== tablier ou rampe au-dessus du sol
         const via = em >= 4.2 || (em > 2.3 && crossed(a, b));
         for (const sg of [1, -1]) {
@@ -1700,7 +1842,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
           fence(a, b, ya, yb, sg * (W + 0.25), (o, s) => joinedS(o, o.e, 0.2, s), (u, v, yu, yv) => {
             const cu = ceilA + ((ceilB - ceilA) * (u - a)) / (b - a), cv = ceilA + ((ceilB - ceilA) * (v - a)) / (b - a), h = Math.floor(((u + v) / 2 - a) / ((b - a) / 2));
             P(u, sg * (W + 0.25), pa); P(v, sg * (W + 0.25), pb);
-            const ta = covered ? cu : baseHeightAt(pa.x, pa.z) + 0.02, tb = covered ? cv : baseHeightAt(pb.x, pb.z) + 0.02;
+            const ta = covered ? cu : Math.max(yu - 0.04, baseHeightAt(pa.x, pa.z) + 0.02), tb = covered ? cv : Math.max(yv - 0.04, baseHeightAt(pb.x, pb.z) + 0.02);
             B.wall(pa.x, pa.z, pb.x, pb.z, yu - 0.05, ta, yv - 0.05, tb, nx, nz, L_PLAIN, covered ? [150, 148, 142] : CONCRETE, u);
             if (covered) {
               box(col, pa.x, pa.z, pb.x, pb.z, 0.3, -Infinity, Math.max(cu, cv) + 0.3, 'tunnel');
@@ -1947,7 +2089,8 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     const JY = (x, z) => { const own = net.deckY(x, z, px, pz, ev); return levels && ev !== 0 ? levels.near(x, z, own) : own; };
     const V = (x, z, yOff, layer, bias) => B.v(x, JY(x, z) + yOff, z, x, z, layer, bias, 0, WHITE);
     // triangle (sens donné) subdivisé en 4 tant que la surface (relief, rampe) s'écarte de plus de 3 mm du plan au milieu
-    // d'une arête de plus de 1,5 m : les rubans dessous suivent le relief, les pièces de carrefour aussi (sinon deux
+    // d'une arête de plus de 1,5 m (relief en grille : écart exact, arêtes dès 0,5 m : sur les plis raides de Montmartre
+    // un triangle de 1,5 m s'écartait encore de 2,6 cm) : les rubans dessous suivent le relief, les pièces de carrefour aussi (sinon deux
     // classes de chaussée à 8 mm l'une de l'autre se croisent en pente)
     const flatEnough = ev === 0 && !heightmap && Math.abs(baseHeightAt(px, pz)) < 0.02; // Paris à plat : rien à subdiviser
     // relief en grille, nœud au sol : écart EXACT du triangle au relief (DRP.tri) au lieu du milieu des arêtes à 3 mm (qui
@@ -1963,7 +2106,7 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
         const l2 = Math.max((A[0] - Bp[0]) ** 2 + (A[1] - Bp[1]) ** 2, (Bp[0] - C[0]) ** 2 + (Bp[1] - C[1]) ** 2, (C[0] - A[0]) ** 2 + (C[1] - A[1]) ** 2);
         // écart vers le bas selon la classe (piétonne pavée 0,8 cm au-dessus du relief : jamais sous le sol)
         DRP.st.w = tl || tolJ <= TOL_TIGHT ? 1 : TOL_DRAPE / (yOff < Y_SETT - 1e-6 ? TOL_DN[0] : yOff < Y_ROAD - 1e-6 ? TOL_DN[1] : TOL_DN[2]);
-        if (depth < 6 && l2 > 2.25 && DRP.triBound(A[0], A[1], Bp[0], Bp[1], C[0], C[1]) * Math.max(1, DRP.st.w) > (tl || tolJ) && DRP.tri(A[0], A[1], JY(A[0], A[1]), Bp[0], Bp[1], JY(Bp[0], Bp[1]), C[0], C[1], JY(C[0], C[1])) > (tl || tolJ)) {
+        if (depth < 6 && l2 > 0.25 && DRP.triBound(A[0], A[1], Bp[0], Bp[1], C[0], C[1]) * Math.max(1, DRP.st.w) > (tl || tolJ) && DRP.tri(A[0], A[1], JY(A[0], A[1]), Bp[0], Bp[1], JY(Bp[0], Bp[1]), C[0], C[1], JY(C[0], C[1])) > (tl || tolJ)) {
           const m = (U, W) => [(U[0] + W[0]) / 2, (U[1] + W[1]) / 2], ab = m(A, Bp), bc = m(Bp, C), ca = m(C, A);
           subTri(A, ab, ca, yOff, layer, bias, depth + 1, tl); subTri(ab, Bp, bc, yOff, layer, bias, depth + 1, tl); subTri(ca, bc, C, yOff, layer, bias, depth + 1, tl); subTri(ab, bc, ca, yOff, layer, bias, depth + 1, tl);
           return;
@@ -2177,6 +2320,8 @@ export function createStreets(ctx, net, masks, profile, levels = null) {
     buildTile, walkRuns,
     /** Débogage / audits : géométrie de la seule pastille du carrefour e (positions, aSurf, indices). */
     debugJunction(e) { const prev = B; B = new SurfBuilder(256); junctionPatch(e); const g = { pos: B.pos, surf: B.surf, idx: B.idx }; B = prev; return g; },
+    /** Débogage / tests : géométrie de tous les tronçons de la route d'indice ri (chaussée, marquages, trottoirs). */
+    debugRoad(ri) { const prev = B; B = new SurfBuilder(256); const col = []; for (const l of net.tilePieces.values()) for (const [i, a, b] of l) if (i === ri) roadPiece(col, roads[ri], a, b); const g = { pos: B.pos, surf: B.surf, idx: B.idx }; B = prev; DR = null; return g; },
     hasGroup: (ix, iz, k) => { for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) if (hasOne(ix * k + a, iz * k + b)) return true; return false; },
     has: (ix, iz) => { const k = tileKeyI(ix, iz); return net.tilePieces.has(k) || net.tileJunctions.has(k) || net.tileZones.has(k) || railPieces.has(k); },
     stone: L_STONE,

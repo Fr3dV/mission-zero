@@ -1,10 +1,12 @@
 // Les Invalides : église du Dôme (dôme doré, 107 m), façade sud à deux ordres, église Saint-Louis et ailes de l'Hôtel.
 import * as THREE from 'three';
-import { P, wing, stairs, domeLune, fitGround, fitLevel } from '../kit.js';
+import { P, stairs, domeLune, fitGround, fitLevel } from '../kit.js';
+import { wingR, fillUnder } from './relief.js';
 
 export function buildInvalides(m) {
   const { B } = m, S = P.stone, PY = 1.8;
   B.box(P.stoneD, 54, PY + 3, 54, 0, -3, 0); stairs(B, P.stoneL, 24, 9, PY / 9, 0.5, 0, 0, 28.5);
+  B.box(P.stoneD, 24, PY + 3, 2.6, 0, -3, 28.25);                    // palier entre le soubassement et l'escalier : sous les colonnes du porche
   m.collide.box(0, 0, 27.3, 27.3); m.collide.box(0, 30.5, 12.3, 2.6);
   B.group(0, PY, 0, 0, () => {
     // ---- corps carré à deux niveaux ----
@@ -14,7 +16,7 @@ export function buildInvalides(m) {
     for (let k = 0; k < 4; k++) B.group(0, 0, 0, k * Math.PI / 2, () => {
       if (k === 0) return;
       for (const x of [-18, -9, 0, 9, 18]) { B.win(x, 3.5, 25, 2.6, 6, { arch: true }); B.win(x, 18.5, 24.5, 2.4, 5.5, { arch: true }); }
-      if (B.hi) for (const x of [-22.5, -13.5, -4.5, 4.5, 13.5, 22.5]) { B.box(P.stoneL, 1.3, 13.6, 0.5, x, 0.6, 25.1); B.box(P.stoneL, 1.2, 11.6, 0.5, x, 16, 24.6); }
+      if (B.hi) for (const x of [-22.5, -13.5, -4.5, 4.5, 13.5, 22.5]) { B.box(P.stoneL, 1.3, 14.2, 0.5, x, 0, 25.1); B.box(P.stoneL, 1.2, 11.6, 0.5, x, 16, 24.6); }
     });
     // ---- façade sud : avant-corps, ordres dorique puis corinthien, fronton ----
     B.box(S, 24, 28.6, 3, 0, 0, 25.6); B.box(P.stoneL, 25.4, 1.2, 4.2, 0, 14.4, 25.8); B.box(P.stoneL, 25.4, 1.3, 4.2, 0, 28.2, 25.8);
@@ -24,7 +26,7 @@ export function buildInvalides(m) {
       for (const sx of [-1, 1]) {
         B.win(sx * 8.4, 3, 0, 2.2, 5, { mat: P.shadow }); B.win(sx * 8.4, 18.5, 0, 2.2, 5, { mat: P.shadow });
         if (B.hi) { B.statue(P.stoneL, sx * 8.4, 3.2, 0.5, 3.6); B.statue(P.stoneL, sx * 8.4, 18.7, 0.5, 3.4); B.statue(P.stoneL, sx * 10.5, 30.8, -1, 3); B.statue(P.stoneL, sx * 7, 30.8, -1, 3); }
-        for (const x of [3.6, 5.6, 10.8]) { B.column(sx * x, 0.4, 1.3, 0.72, 13.8, 'dor'); B.column(sx * x, 15.7, 1.3, 0.62, 12.4, 'cor'); }
+        for (const x of [3.6, 5.6, 10.8]) { B.column(sx * x, 0, 1.3, 0.72, 14.2, 'dor'); B.column(sx * x, 15.7, 1.3, 0.62, 12.4, 'cor'); }
       }
       for (const sx of [-1, 1]) { B.win(sx * 18.5, 3.5, -2.1, 2.6, 6, { arch: true }); B.win(sx * 18.5, 18.5, -2.6, 2.4, 5.5, { arch: true }); }
     });
@@ -84,7 +86,7 @@ export function buildHotelInvalides(m) {
   const ZN = -92;
   const lvAt = (lw, x) => (lw.parts.find(([a, b]) => x >= a - 1e-6 && x <= b + 1e-6) || [0, 0, 0])[2];
   // façade nord et portail central (arc triomphal, Louis XIV équestre), posé au niveau du porche
-  wing(m, 0, ZN, 0, { ...W, len: 196, dep: 18, gates: [{ x: 0, w: 11, h: 10 }] });
+  wingR(m, 0, ZN, 0, { ...W, len: 196, dep: 18, gates: [{ x: 0, w: 11, h: 10 }] });
   const NL = B.lastWing.gates[0];
   B.group(0, NL, ZN - 9.7, Math.PI, () => {
     B.extrude(P.stoneL, arcRingBig(9.5, 1.6), 0.6, 0, 16.5 - 9.5 + 0, 0); B.lump(P.deco, 0, 11.5, 0.5, 7, 5.5, 1, 5, 9);
@@ -93,8 +95,8 @@ export function buildHotelInvalides(m) {
   });
   for (const sx of [-1, 1]) pavilionEnd(B, sx * 92, ZN);
   // cour d'honneur (102 × 64 m) : galeries à arcades sur deux niveaux
-  for (const sx of [-1, 1]) wing(m, sx * 40, -32, Math.PI / 2, { ...W, floors: ARC, len: 102, bay: 5.1, pil: true });
-  wing(m, 0, 27, 0, { ...W, floors: ARC, len: 96, bay: 5.1, pil: true });
+  for (const sx of [-1, 1]) wingR(m, sx * 40, -32, Math.PI / 2, { ...W, floors: ARC, len: 102, bay: 5.1, pil: true });
+  wingR(m, 0, 27, 0, { ...W, floors: ARC, len: 96, bay: 5.1, pil: true });
   const SL = lvAt(B.lastWing, 0);
   B.group(0, SL, 19, Math.PI, () => {                                          // pavillon sud : entrée de Saint-Louis, statue de Napoléon
     B.box(S, 16, 20, 2, 0, 0, 0.4); B.gable(P.deco, P.slate, 16.6, 4, 2.4, 0, 20, 0.4); B.group(0, 0, 0.4, 0, () => B.foot(P.stoneD, 8, 1));
@@ -104,9 +106,9 @@ export function buildHotelInvalides(m) {
   });
   // cours latérales : ailes extérieures et transversales
   for (const sx of [-1, 1]) {
-    wing(m, sx * 98, 5, Math.PI / 2, { ...W, len: 176 });
-    wing(m, sx * 69, 27, 0, { ...W, len: 42, chimneys: false }); wing(m, sx * 56, 102, 0, { ...W, len: 84 });
-    wing(m, sx * 69, -40, 0, { ...W, len: 42, chimneys: false });
+    wingR(m, sx * 98, 5, Math.PI / 2, { ...W, len: 176 });
+    wingR(m, sx * 69, 27, 0, { ...W, len: 42, chimneys: false }); wingR(m, sx * 56, 102, 0, { ...W, len: 84 });
+    wingR(m, sx * 69, -40, 0, { ...W, len: 42, chimneys: false });
   }
   // batterie triomphale : canons de bronze sur affûts, tournés vers l'esplanade, chacun posé sur son sol
   for (let i = 0; i < 16; i++) {
@@ -130,5 +132,5 @@ function arcRingBig(r, t) { const s = new THREE.Shape(); s.absarc(0, 0, r + t, 0
 // pavillon d'about de la façade nord, posé sur son sol (point haut − 0,3 m) avec jupe jusqu'au point bas
 function pavilionEnd(B, x, z) {
   let L = 0; B.group(x, 0, z, 0, () => { L = fitLevel(B, 0, 0, 7, 10); });
-  B.group(x, L, z, 0, () => { B.box(P.stone, 14, 20, 20, 0, 0, 0); B.frustum(P.slate, 14.6, 20.6, 6, 9, 8, 0, 20, 0); B.foot(P.stoneD, 7, 10); });
+  B.group(x, L, z, 0, () => { B.box(P.stone, 14, 20, 20, 0, 0, 0); B.frustum(P.slate, 14.6, 20.6, 6, 9, 8, 0, 20, 0); B.foot(P.stoneD, 7, 10); fillUnder(B, P.stoneD, 7, 10); });
 }

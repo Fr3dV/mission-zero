@@ -54,6 +54,7 @@ export const P = {
   bois: mk(0x8a6844, 0.8, 0, 0, 0.5),
   rougeJ: mk(0xb3261c, 0.5, 0.05, 0, 0.9),    // rouge laqué (pont japonais)
   pelouse: mk(0x5f8a3e, 0.95, 0, 0, 0),
+  gazon: mk(0x3f6127, 0.97, 0, 0.3, 0),       // talus engazonnés (talus()) : ton du gazon de la ville, grain léger
 };
 
 export function rng(seed) {
@@ -905,4 +906,59 @@ export function pavilion(B, x, z, ry, o = {}) {
     });
   });
   return L;
+}
+
+// Talus engazonné au pied d'un mur de soutènement : autour du rectangle [x0, x1] × [z0, z1] (repère du monument), une
+// surface qui part de T(px, pz) contre le mur ((px, pz) : point du bord le plus proche) et descend vers l'extérieur avec
+// la pente `slope` (m de dénivelé par m) jusqu'à rejoindre le sol g. Les angles sont des quarts de cône. keep(px, pz, side)
+// (side = 'x0' | 'x1' | 'z0' | 'z1') faux : pas de talus devant ce point du bord (escalier, bassin voisin). La surface
+// est maillée finement (step) et ses sommets enfouis 0,3 m sous le sol là où elle passe dessous : le joueur, porté par
+// yAt (plateforme basse), marche exactement dessus. Rend { yAt(x, z) (local, -Infinity hors talus), bands: [{ x, z, hw, hd, top }] }
+// (bandes à déclarer en plateformes basses : m.platform(b.x, b.z, b.hw, b.hd, b.top, 0, { low: true, yAt })).
+export function talus(B, mat, g, x0, x1, z0, z1, T, slope, keep = () => true, o = {}) {
+  const yAt = (x, z) => {
+    if (x > x0 && x < x1 && z > z0 && z < z1) return -Infinity;                   // sous le massif
+    const dx = x < x0 ? x0 - x : x > x1 ? x - x1 : 0, dz = z < z0 ? z0 - z : z > z1 ? z - z1 : 0;
+    const px = Math.min(x1, Math.max(x0, x)), pz = Math.min(z1, Math.max(z0, z));
+    if ((x <= x0 || x >= x1) && !keep(px, pz, x <= x0 ? 'x0' : 'x1')) return -Infinity;
+    if ((z <= z0 || z >= z1) && !keep(px, pz, z <= z0 ? 'z0' : 'z1')) return -Infinity;
+    return T(px, pz) - slope * Math.hypot(dx, dz);
+  };
+  // largeur de chaque côté : jusqu'où le talus reste au-dessus du sol
+  const step = o.step ?? 0.75, W = {};                                         // même maillage près et loin (la plateforme vient du loin)
+  const side = (s, a0, a1, at) => {
+    let w = 0;
+    for (let a = a0; a <= a1 + 1e-6; a += 0.5) { const [px, pz] = at(a); if (!keep(px, pz, s)) continue; const h = T(px, pz) - g(px, pz); if (h > 0) w = Math.max(w, h / slope); }
+    return w > 0.05 ? w + 0.5 : 0;
+  };
+  W.x0 = side('x0', z0, z1, (a) => [x0, a]); W.x1 = side('x1', z0, z1, (a) => [x1, a]);
+  W.z0 = side('z0', x0, x1, (a) => [a, z0]); W.z1 = side('z1', x0, x1, (a) => [a, z1]);
+  const bands = [];
+  const ext = (a, b) => [a, b];
+  const rects = [];
+  if (W.x0) rects.push(ext([x0 - W.x0, x0], [z0 - W.z0, z1 + W.z1]));
+  if (W.x1) rects.push(ext([x1, x1 + W.x1], [z0 - W.z0, z1 + W.z1]));
+  if (W.z0) rects.push(ext([x0, x1], [z0 - W.z0, z0]));
+  if (W.z1) rects.push(ext([x0, x1], [z1, z1 + W.z1]));
+  const t = [];
+  for (const [[ax, bx], [az, bz]] of rects) {
+    const nx = Math.max(1, Math.ceil((bx - ax) / step)), nz = Math.max(1, Math.ceil((bz - az) / step));
+    const X = (i) => ax + ((bx - ax) * i) / nx, Z = (j) => az + ((bz - az) * j) / nz;
+    const V = [], vis = [];
+    for (let i = 0; i <= nx; i++) for (let j = 0; j <= nz; j++) {
+      const x = X(i), z = Z(j), gg = g(x, z), y = yAt(x, z);
+      vis.push(y >= gg - 0.02); V.push([x, y >= gg - 0.3 ? y : gg - 0.3, z]);
+    }
+    let top = -Infinity;
+    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
+      const k = [i * (nz + 1) + j, (i + 1) * (nz + 1) + j, (i + 1) * (nz + 1) + j + 1, i * (nz + 1) + j + 1];
+      if (!k.some((q) => vis[q])) continue;
+      const [a, b, c, d] = k.map((q) => V[q]);
+      for (const p of [a, b, c, d]) top = Math.max(top, p[1]);
+      t.push(...a, ...b, ...c, ...a, ...c, ...d);
+    }
+    if (top > -Infinity) bands.push({ x: (ax + bx) / 2, z: (az + bz) / 2, hw: (bx - ax) / 2, hd: (bz - az) / 2, top });
+  }
+  if (t.length) B.tris(mat, t, 0, 0, 0, 0, { jit: 0, up: true });
+  return { yAt, bands };
 }

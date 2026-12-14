@@ -28,7 +28,7 @@ export function buildGrandPalais(m) {
     // pavillons d'angle + quadriges de Récipon
     B.group(sx * (HL - 7), 0, ZF - 1, 0, () => {
       B.box(S, 15, 25, 7, 0, -2, 0); B.box(P.stoneL, 16, 1, 8, 0, 23, 0); B.win(0, 4, 3.5, 4.4, 10, { arch: true, lit: 0.7, farMin: 0 });
-      for (const o of [-5.6, 5.6]) B.column(o, 3.4, 3.9, 0.85, 13.2, 'ion');
+      for (const o of [-5.6, 5.6]) { B.column(o, 3.4, 3.9, 0.85, 13.2, 'ion'); B.box(P.stoneL, 2.3, 4, 2.3, o, -0.6, 3.9); }   // piédestal des colonnes, jusqu'au sol
       B.box(P.stoneD, 9, 3, 6, 0, 24, 0); B.lump(P.verdigris, 0, 27, 0.5, 8, 6.5, 5, 10, sx + 4);
     });
   }
@@ -38,7 +38,8 @@ export function buildGrandPalais(m) {
     for (const x of [-9.4, 0, 9.4]) B.win(x, 0.5, 3, 5.6, 14.5, { arch: true, lit: 0.9, farMin: 0 });
     for (const x of [-14.6, -4.7, 4.7, 14.6]) { B.column(x - 1.15, 0.4, 4.2, 1.0, 19.4, 'ion'); B.column(x + 1.15, 0.4, 4.2, 1.0, 19.4, 'ion'); if (B.hi) B.lump(P.deco, x, 20.6, 4, 3, 3.6, 1.6, 4, x + 40); }
     B.box(P.stoneL, 33, 1.3, 2.8, 0, 19.8, 4);
-    for (let i = 0; i < 7; i++) B.box(P.stoneL, 30 - i * 0.01, 0.2, 0.5, 0, i * 0.2, 5.6 + (6 - i) * 0.45 - 1.4, 0, { jit: 0.02 });
+    for (let i = 0; i < 7; i++) B.box(P.stoneL, 30 - i * 0.01, 0.8 + i * 0.2, 0.5, 0, -0.6, 5.6 + (6 - i) * 0.45 - 1.4, 0, { jit: 0.02 });   // marches pleines (relief)
+    B.box(P.stoneL, 35.2, 1, 3, 0, -0.6, 4.05);                                           // stylobate des colonnes jumelées
   });
   // façades latérales et arrière
   for (const sx of [-1, 1]) B.group(sx * HL, 0, NZ, sx * Math.PI / 2, () => B.winRow(-22, 22, 4.5, 0.02, 8, 2.6, 8.5, { arch: true, lit: 0.5 }));
@@ -48,7 +49,7 @@ export function buildGrandPalais(m) {
   wall(3, TL, 21.5, TZc); wall(3, TL, -21.5, TZc); B.box(P.pave, 40, 0.3, TL, 0, 0, TZc, 0, { jit: 0 });
   for (const sx of [-1, 1]) B.group(sx * 23, 0, TZc, sx * Math.PI / 2, () => B.winRow(-TL / 2 + 2, TL / 2 - 2, 4.5, 0.02, 10, 2.6, 8.5, { arch: true, lit: 0.5 }));
   B.box(S, 149, 24, 52, 0, -3, -122); B.box(P.stoneL, 150.2, 1, 53.2, 0, 21, -122); B.frustum(P.zinc, 149, 52, 130, 30, 5, 0, 22, -122);
-  B.group(0, 0, -148.02, Math.PI, () => { B.winRow(-70, 70, 4.5, 0, 22, 2.4, 9, { arch: true, lit: 0.4 }); for (const x of [-12, -8, 8, 12]) B.column(x, 0.5, 1.2, 0.8, 16, 'ion'); B.win(0, 0, 0.3, 5, 11, { arch: true, mat: P.shadow, farMin: 0 }); });
+  B.group(0, 0, -148.02, Math.PI, () => { B.winRow(-70, 70, 4.5, 0, 22, 2.4, 9, { arch: true, lit: 0.4 }); for (const x of [-12, -8, 8, 12]) { B.column(x, 0.5, 1.2, 0.8, 16, 'ion'); B.box(P.stoneL, 2.1, 1.1, 2.1, x, -0.6, 1.2); } B.win(0, 0, 0.3, 5, 11, { arch: true, mat: P.shadow, farMin: 0 }); });
   B.cyl(S, 13, 13, 7, 0, 21, -122, 24); B.dome(P.zinc, 13.2, 8, 0, 28, -122, 24);
   for (const sx of [-1, 1]) B.group(sx * 74.52, 0, -122, sx * Math.PI / 2, () => B.winRow(-22, 22, 4.5, 0, 7, 2.4, 9, { arch: true, lit: 0.4 }));
   // ---- verrière : berceau longitudinal, culs-de-four, berceau transversal, dôme, lanterne ----

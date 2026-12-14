@@ -5,7 +5,8 @@ export function buildMadeleine(m) {
   const { B } = m, S = P.stone, PY = 4.2, HX = 19.4, HZ = 51, r = 1.05, h = 19.6;
   B.box(P.stoneD, 43.6, PY + 3, 107, 0, -3, 0); B.box(P.stoneL, 44, 0.5, 107.4, 0, PY - 0.5, 0);
   stairs(B, P.stoneL, 30, 20, PY / 20, 0.42, 0, 0, 53.5); stairs(B, P.stoneL, 30, 20, PY / 20, 0.42, 0, 0, -53.5, Math.PI);
-  for (const sz of [-1, 1]) for (const sx of [-1, 1]) B.box(P.stoneD, 3.4, PY + 0.6, 8.6, sx * 16.7, 0, sz * 57.8);
+  for (const sz of [-1, 1]) B.box(P.stoneL, 30, 0.6, 8.4, 0, -0.6, sz * 57.7);              // assise des marches, sous le pavé (relief)
+  for (const sz of [-1, 1]) for (const sx of [-1, 1]) B.box(P.stoneD, 3.4, PY + 1.2, 8.6, sx * 16.7, -0.6, sz * 57.8);
   m.collide.box(0, 0, 22.2, 54); m.collide.box(0, 58, 18.6, 4.4); m.collide.box(0, -58, 18.6, 4.4);
   B.group(0, PY, 0, 0, () => {
     // péristyle : 8 colonnes en façade, 18 sur les flancs, second rang au pronaos

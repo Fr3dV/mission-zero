@@ -1,8 +1,11 @@
 // Monuments et grands repères de la ville courante : construction procédurale, LOD, collisions, éclairage nocturne.
 // Contrat : ctx.monuments = { update(dt), get(id), list, stats(), platforms, belvederes }.
-// v7 (« La ville à vous ») : m.platform(x, z, hw, hd, y, ry) déclare une surface où l'on marche (coordonnées locales,
+// v7 (« La ville à vous ») : m.platform(x, z, hw, hd, y, ry, o) déclare une surface où l'on marche (coordonnées locales,
 // y relatif au pied) ; elle est publiée dans ctx.monuments.platforms et remise à ctx.world.addPlatform (réessai chaque
-// seconde tant que le module ville n'a pas l'API). m.belvedere(id, { top, look, foot }) déclare un belvédère du
+// seconde tant que le module ville n'a pas l'API). o.low : sol du monument (parvis, podium, paliers, marches) porté même
+// à moins de 2 m du relief (world/roofs.js, plateformes basses) ; o.yAt(lx, lz) : relief propre de la surface (escalier
+// dont les marches varient en travers), (lx, lz) = écart au centre dans le repère de la plateforme, y relatif au pied
+// (y = son point le plus haut). m.belvedere(id, { top, look, foot }) déclare un belvédère du
 // registre (shared/cities/<ville>/places.js, BELVEDERES). Après la construction de la version lointaine, aucune
 // collision ne dépasse pied + hauteur du modèle, ni la plateforme qu'elle porte (on marche dessus).
 // Mise au point : ?platforms=1 dessine les plateformes en fil de fer.
@@ -52,10 +55,14 @@ export function covers(c, p, shrink = 0.5) {
   return Math.abs(dx * pc - dz * ps) <= hw && Math.abs(dx * ps + dz * pc) <= hd;
 }
 
-/** Plafonne les collisions d'un monument : pied + hauteur du modèle, puis dessous des plateformes qu'elles portent. */
-export function capCollisions(collisions, platforms, cap) {
+/** Plafonne les collisions d'un monument : pied + hauteur du modèle, puis dessous des plateformes qu'elles portent.
+ *  over (Map collision -> cote) : une collision posée SUR une plateforme (nef sur le podium, garde-corps d'un parvis)
+ *  garde son pied au sol mais n'est plafonnée que par les plateformes plus hautes que cette cote. */
+export function capCollisions(collisions, platforms, cap, over = null) {
   for (const c of collisions) if (!(c.top <= cap)) c.top = cap;
   for (const p of platforms) for (const c of collisions) {
+    const ov = over ? over.get(c) : undefined;
+    if (ov !== undefined && p.y <= ov + 0.05) continue;
     if (c.bottom < p.y - 0.05 && c.top > p.y - 0.05 && covers(c, p)) c.top = p.y - 0.05;
   }
 }
@@ -79,7 +86,7 @@ export async function createMonuments(ctx, opts = {}) {
   const items = new Map(), updaters = [];
   const noCollide = { box() {}, circle() {} };
   const platforms = [], pending = [], belvDecl = new Map(), belvederes = [];
-  const pushWorld = (p) => { const add = ctx.world?.addPlatform; if (typeof add !== 'function') return false; try { p.handle = add.call(ctx.world, { x: p.x, z: p.z, hw: p.hw, hd: p.hd, rot: p.rot, y: p.y }); } catch (e) { console.warn('[monuments] addPlatform', e); } return true; };
+  const pushWorld = (p) => { const add = ctx.world?.addPlatform; if (typeof add !== 'function') return false; try { p.handle = add.call(ctx.world, { x: p.x, z: p.z, hw: p.hw, hd: p.hd, rot: p.rot, y: p.y, low: !!p.low, yAt: p.yAt || null }); } catch (e) { console.warn('[monuments] addPlatform', e); } return true; };
   const flushPlatforms = () => { while (pending.length && pushWorld(pending[0])) pending.shift(); };
   let flushT = 0;
 
@@ -91,17 +98,20 @@ export async function createMonuments(ctx, opts = {}) {
       add: (o) => { g.add(o); return o; },
       collide: far ? item.collide : noCollide,
       // surface où l'on marche (coordonnées locales, y relatif au pied) : seulement avec la version lointaine
-      platform: far ? (x, z, hw, hd, y, ry = 0) => {
+      platform: far ? (x, z, hw, hd, y, ry = 0, o = {}) => {
         const [wx, wz] = item.toWorld(x, z), p = { x: wx, z: wz, hw, hd, rot: item.yaw + ry, y: item.y0 + y, lm: l.id };
+        if (o.low) p.low = true;
+        if (typeof o.yAt === 'function') { const f = o.yAt, y0 = item.y0; p.yAt = (lx, lz) => y0 + f(lx, lz); }
         item.reach = Math.max(item.reach, Math.hypot(x, z) + Math.hypot(hw, hd));
         item.platforms.push(p); platforms.push(p); if (!pushWorld(p)) pending.push(p);
         return p;
       } : () => null,
-      // belvédère : top = [x, z, y] (local, y relatif au pied), look = [dx, dz] (local, vers la ville), foot = [x, z] (local, au sol)
+      // belvédère : top = [x, z, y] (local, y relatif au pied), look = [dx, dz] (local, vers la ville), foot = [x, z] (local,
+      // au sol) ou [x, z, y] (pied sur une plateforme du monument : parvis, podium)
       belvedere: far ? (id, o) => {
         const [tx, tz] = item.toWorld(o.top[0], o.top[1]), [lx, lz] = item.toWorld(o.top[0] + o.look[0], o.top[1] + o.look[1]);
         const d = { lm: l.id, top: { x: tx, z: tz, y: item.y0 + o.top[2], yaw: Math.atan2(-(lx - tx), -(lz - tz)) } };
-        if (o.foot) { const [fx, fz] = item.toWorld(o.foot[0], o.foot[1]); d.foot = { x: fx, z: fz, y: heightAt(fx, fz) }; }
+        if (o.foot) { const [fx, fz] = item.toWorld(o.foot[0], o.foot[1]); d.foot = { x: fx, z: fz, y: Number.isFinite(o.foot[2]) ? item.y0 + o.foot[2] : heightAt(fx, fz) }; }
         if (o.footOf) d.footOf = o.footOf;
         belvDecl.set(id, d);
       } : () => {},
@@ -125,16 +135,17 @@ export async function createMonuments(ctx, opts = {}) {
     const root = new THREE.Group(); root.name = `monument:${l.id}`;
     root.position.set(l.x, y0, l.z); root.rotation.y = yaw;
     const toWorld = (x, z) => [l.x + x * cs + z * sn, l.z - x * sn + z * cs];
-    const handles = [];
+    const handles = [], over = new Map();
+    const opt = (h, o) => { if (o && Number.isFinite(o.over)) over.set(h, y0 + o.over); handles.push(h); };
     const item = { id: l.id, landmark: l, root, yaw, y0, levels: [null, null], near: false, height: 50, reach: l.radius, collisions: handles, platforms: [], toWorld, build };
     item.collide = {
-      // coordonnées locales ; bottom/top relatifs au pied du monument
-      box(x, z, hw, hd, ry = 0, bottom = -1e3, top = 1e4) { const [wx, wz] = toWorld(x, z); item.reach = Math.max(item.reach, Math.hypot(x, z) + Math.hypot(hw, hd)); handles.push(collision.addBox({ x: wx, z: wz, hw, hd, rot: yaw + ry, bottom: y0 + bottom, top: y0 + top, tag: 'monument' })); },
-      circle(x, z, r, bottom = -1e3, top = 1e4) { const [wx, wz] = toWorld(x, z); item.reach = Math.max(item.reach, Math.hypot(x, z) + r); handles.push(collision.addCircle({ x: wx, z: wz, r, bottom: y0 + bottom, top: y0 + top, tag: 'monument' })); },
+      // coordonnées locales ; bottom/top relatifs au pied du monument ; o.over : voir capCollisions
+      box(x, z, hw, hd, ry = 0, bottom = -1e3, top = 1e4, o = null) { const [wx, wz] = toWorld(x, z); item.reach = Math.max(item.reach, Math.hypot(x, z) + Math.hypot(hw, hd)); opt(collision.addBox({ x: wx, z: wz, hw, hd, rot: yaw + ry, bottom: y0 + bottom, top: y0 + top, tag: 'monument' }), o); },
+      circle(x, z, r, bottom = -1e3, top = 1e4, o = null) { const [wx, wz] = toWorld(x, z); item.reach = Math.max(item.reach, Math.hypot(x, z) + r); opt(collision.addCircle({ x: wx, z: wz, r, bottom: y0 + bottom, top: y0 + top, tag: 'monument' }), o); },
     };
     scene.add(root); root.updateMatrixWorld(true);
     item.levels[1] = buildLevel(item, true);
-    capCollisions(handles, item.platforms, y0 + item.height);
+    capCollisions(handles, item.platforms, y0 + item.height, over);
     items.set(l.id, item);
   }
 

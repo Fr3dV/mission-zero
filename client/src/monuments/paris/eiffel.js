@@ -116,7 +116,7 @@ export function buildEiffel(m) {
   // --- socles maçonnés des piliers (4 massifs par pilier) + collisions ---
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     for (const a of [40.5, 59.5]) for (const c of [40.5, 59.5]) B.frustum(P.stoneD, 8.5, 8.5, 6, 6, 3.6, sx * a, 0, sz * c, 0), B.box(P.stoneD, 9, 3, 9, sx * a, -3, sz * c);
-    if (!far) B.box(P.ironD, 9, 7, 9, sx * 50, 0, sz * 50); // machinerie d'ascenseur au pied
+    if (!far) B.box(P.ironD, 9, 7.6, 9, sx * 50, -0.6, sz * 50); // machinerie d'ascenseur au pied (jusque sous le sol : relief)
     m.collide.box(sx * 50, sz * 50, 13.5, 13.5, 0, -100, 34);
   }
 

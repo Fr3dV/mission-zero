@@ -1,6 +1,7 @@
 // Musées et grands magasins : Centre Pompidou, musée d'Orsay, Petit Palais, Galeries Lafayette, Printemps, quai Branly.
 import * as THREE from 'three';
-import { P, mat, wing, court, pavilion, stairs, arcadeShape, domeLune, ovoid, fitGround, fitLevel } from '../kit.js';
+import { P, mat, stairs, arcadeShape, domeLune, ovoid, fitGround, fitLevel } from '../kit.js';
+import { wingR, courtR } from './relief.js';
 
 const clock = (B, x, y, z, r) => { B.add(new THREE.CircleGeometry(r, 24), { ...P.stoneW, t: 0, g: 2 }, x, y, z, 0, { jit: 0 }); B.add(new THREE.RingGeometry(r * 0.88, r * 1.08, 24), P.ironD, x, y, z + 0.03, 0, { jit: 0 }); B.box(P.ironD, r * 0.08, r * 0.75, 0.05, x, y, z + 0.05, 0, { jit: 0 }); B.add(new THREE.BoxGeometry(r * 0.08, r * 0.5, 0.05).translate(0, r * 0.25, 0).rotateZ(-1.9), P.ironD, x, y, z + 0.05, 0, { jit: 0 }); };
 
@@ -87,7 +88,7 @@ function buildOrsay(m) {
   B.box(S, 2 * HX - 54, 24, 46, 0, -2, 4);
   B.add(new THREE.CylinderGeometry(21, 21, 2 * HX - 54, B.n(20), 1, false, 0, Math.PI).rotateZ(Math.PI / 2).scale(1, 0.52, 1), P.zinc, 0, 22, 6, 0, { uv: 'cyl', r: 20 });
   B.add(new THREE.CylinderGeometry(21.15, 21.15, 2 * HX - 62, B.n(12), 1, true, Math.PI / 2 - 0.45, 0.9).rotateZ(Math.PI / 2).scale(1, 0.52, 1), mat(0x8fb0bd, 0.1, 0.4, 0, 2), 0, 22, 6, 0, { uv: 'cyl', r: 20, jit: 0 });
-  wing(m, 0, -27, 0, { len: 2 * HX, dep: 20, floors: [{ h: 7, arch: true, w: 2.6, wh: 4.6 }, { h: 5.5, w: 2, wh: 3.6 }, { h: 5.5, w: 2, wh: 3.6 }, { h: 5, w: 1.9, wh: 3 }, { h: 4.5, w: 1.8, wh: 2.6 }], bay: 4.7, roof: 'mansard', roofH: 7, roofMat: P.slate });
+  wingR(m, 0, -27, 0, { len: 2 * HX, dep: 20, floors: [{ h: 7, arch: true, w: 2.6, wh: 4.6 }, { h: 5.5, w: 2, wh: 3.6 }, { h: 5.5, w: 2, wh: 3.6 }, { h: 5, w: 1.9, wh: 3 }, { h: 4.5, w: 1.8, wh: 2.6 }], bay: 4.7, roof: 'mansard', roofH: 7, roofMat: P.slate });
   // parvis ouest : marquise d'entrée
   B.group(HX, 0, 4, -Math.PI / 2, () => { B.box(S, 46, 24, 4, 0, 0, -2); for (const x of [-15, -5, 5, 15]) B.win(x, 0.4, 0.02, 7, 12, { arch: true, lit: 0.7, farMin: 0 }); B.box(P.steel, 44, 0.4, 7, 0, 7, 3.5); B.box(mat(0x8fb0bd, 0.1, 0.4, 0, 2), 43, 0.1, 6.4, 0, 7.4, 3.5, 0, { jit: 0 }); });
   m.collide.box(0, 4, HX + 0.4, ZF - 3.6);
@@ -100,7 +101,7 @@ function buildPetitPalais(m) {
   const F = [{ h: 5, w: 2, wh: 2.4, sill: 1.6 }, { h: 10, arch: true, w: 2.8, wh: 6.4, sill: 1.2, lit: 0.5 }];
   // ailes de façade à colonnade
   for (const sx of [-1, 1]) {
-    wing(m, sx * 33, ZF - 9, 0, { len: 38, dep: 18, floors: F, bay: 4.2, roof: 'flat' });
+    wingR(m, sx * 33, ZF - 9, 0, { len: 38, dep: 18, floors: F, bay: 4.2, roof: 'flat' });
     B.colonnade(sx * 16, ZF + 1.2, sx * 50, ZF + 1.2, 9, 5, 0.6, 9.4, 'ion'); B.box(P.stoneD, 38, 5, 3, sx * 33, 0, ZF + 0.8); B.box(P.stoneL, 39, 1.2, 3.4, sx * 33, 14.4, ZF + 0.8);
     if (B.hi) for (let i = 0; i < 16; i++) B.box(P.stoneL, 0.3, 1, 0.3, sx * (15 + i * 2.4), 16.4, ZF + 1.6, 0, { jit: 0 });
     // pavillons d'angle à petit dôme
@@ -108,9 +109,9 @@ function buildPetitPalais(m) {
     m.collide.box(sx * 59, ZF - 8, 8.3, 11.3);
     // ailes latérales convergentes (plan en trapèze) et galerie arrière
     const x0 = sx * 60, z0 = ZF - 19, x1 = sx * 40, z1 = -52, len = Math.hypot(x1 - x0, z1 - z0);
-    wing(m, (x0 + x1) / 2, (z0 + z1) / 2, Math.atan2(-(z1 - z0), x1 - x0), { len, dep: 16, floors: F, bay: 4.4, roof: 'flat' });
+    wingR(m, (x0 + x1) / 2, (z0 + z1) / 2, Math.atan2(-(z1 - z0), x1 - x0), { len, dep: 16, floors: F, bay: 4.4, roof: 'flat' });
   }
-  wing(m, 0, -56, 0, { len: 84, dep: 16, floors: F, bay: 4.4, roof: 'flat' });
+  wingR(m, 0, -56, 0, { len: 84, dep: 16, floors: F, bay: 4.4, roof: 'flat' });
   // porche central : escalier, grand arc à grille dorée, dôme
   B.group(0, 0, ZF - 6, 0, () => {
     B.box(S, 26, 24, 24, 0, -2, 0); B.box(P.stoneL, 27.2, 1, 25.2, 0, 22, 0);
@@ -132,7 +133,7 @@ function buildPetitPalais(m) {
 const STORE = [{ h: 6.5, w: 3.4, wh: 4.4, sill: 0.8, lit: 0.95 }, { h: 4.6, w: 2.6, wh: 3, lit: 0.7 }, { h: 4.6, w: 2.6, wh: 3, lit: 0.7 }, { h: 4.6, w: 2.6, wh: 3, lit: 0.6 }, { h: 4.2, w: 2.2, wh: 2.6, lit: 0.5 }];
 function buildLafayette(m) {
   const { B } = m, W = 72, D = 76;
-  court(m, 0, 0, W, D, { dep: 16, floors: STORE, bay: 4.6, roof: 'mansard', roofH: 5.5, roofMat: P.zinc, pil: true });
+  courtR(m, 0, 0, W, D, { dep: 16, floors: STORE, bay: 4.6, roof: 'mansard', roofH: 5.5, roofMat: P.zinc, pil: true });
   B.box(P.stone, W - 30, 27, D - 30, 0, 0, 0); B.box(P.zinc, W - 28, 0.6, D - 28, 0, 27, 0);
   // grande coupole néo-byzantine (33 m de diamètre) et terrasse
   B.cyl(P.stone, 17.5, 17.5, 4, 0, 27.4, 0, 40); B.cyl(mat(0xd9a441, 0.4, 0.2, 0, 2), 16.8, 16.8, 2.4, 0, 31.4, 0, 40, { jit: 0 }); B.cyl(P.stoneL, 17.6, 17.4, 0.6, 0, 33.8, 0, 40);
@@ -147,7 +148,7 @@ function buildLafayette(m) {
 }
 function buildPrintemps(m) {
   const { B } = m, W = 66, D = 28;
-  court(m, 0, 0, W, D, { dep: 14, floors: STORE, bay: 4.4, roof: 'mansard', roofH: 5.5, roofMat: P.slate, pil: true });
+  courtR(m, 0, 0, W, D, { dep: 14, floors: STORE, bay: 4.4, roof: 'mansard', roofH: 5.5, roofMat: P.slate, pil: true });
   B.box(P.stone, W - 26, 27, D - 26, 0, 0, 0); B.dome(mat(0x6f8fa8, 0.15, 0.4, 0, 2), 7, 4.5, 0, 27, 0, 24, { jit: 0 }); B.cyl(P.zinc, 7.4, 7.4, 0.8, 0, 26.6, 0, 24);
   // quatre rotondes d'angle à dômes d'ardoise et d'or
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {

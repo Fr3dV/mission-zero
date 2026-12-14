@@ -3,7 +3,8 @@
 //  - courcarree : la Cour Carrée (pavillon de l'Horloge, colonnade de Perrault), porches traversants sur les quatre côtés ;
 //  - carrousel  : arc de triomphe du Carrousel, longues ailes de Rivoli (Rohan, Marsan) et du bord de l'eau (Flore), guichets.
 import * as THREE from 'three';
-import { P, slab, wing, court, pavilion, arcadeShape, Water, fitGround } from '../kit.js';
+import { P, slab, arcadeShape, Water, fitGround } from '../kit.js';
+import { wingR, courtR, pavilionR } from './relief.js';
 
 const FLOORS = [{ h: 9, arch: true, w: 2.7, wh: 4.9, sill: 1.3, lit: 0.5 }, { h: 8.5, w: 2.2, wh: 5, sill: 1.6, lit: 0.45 }, { h: 6.5, w: 1.9, wh: 3, sill: 1.6, lit: 0.3 }];
 const WING = { dep: 20, floors: FLOORS, bay: 5.6, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true };
@@ -39,7 +40,7 @@ const outerAt = (sx, z) => { for (const [a, b, f] of OUTER[sx]) if (z >= a && z 
 // aile droite d'un point à un autre (repère local courant) ; gates : positions des passages en z absolu
 function segWing(m, x0, z0, x1, z1, o, gatesZ = [], gw = 9, gh = 9) {
   const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz), zc = (z0 + z1) / 2;
-  wing(m, (x0 + x1) / 2, zc, Math.atan2(-dz, dx), { ...o, len, gates: gatesZ.map((z) => ({ x: (z - zc) * len / dz, w: gw, h: gh })) });
+  wingR(m, (x0 + x1) / 2, zc, Math.atan2(-dz, dx), { ...o, len, gates: gatesZ.map((z) => ({ x: (z - zc) * len / dz, w: gw, h: gh })) });
 }
 
 // Relief (les trois ensembles) : fitGround — chaque tronçon d'aile, pavillon et porche est calé sur son propre sol
@@ -65,7 +66,7 @@ export function buildLouvre(m) {
   // ---- bassins triangulaires (nord, sud, est) avec jets animés ----
   const A = 17.7, W = new Water();
   for (const k of [1, 2, 3]) B.group(0, 0, 0, k * Math.PI / 2, () => {
-    slab(B, P.paveD, [[-A - 1.2, A + 0.8], [A + 1.2, A + 0.8], [0, 2 * A + 2.2]], 0, 0.55);
+    slab(B, P.paveD, [[-A - 1.2, A + 0.8], [A + 1.2, A + 0.8], [0, 2 * A + 2.2]], -0.6, 1.15);   // margelle, jusque sous le pavé (relief)
     slab(B, P.water, [[-A + 0.6, A + 1.6], [A - 0.6, A + 1.6], [0, 2 * A + 1]], 0.5, 0.12, { jit: 0 });
     const c = Math.cos(k * Math.PI / 2), s = Math.sin(k * Math.PI / 2);
     for (const x of [-7, 0, 7]) W.jet(x * c + (A + 5) * s, 0.6, -x * s + (A + 5) * c, 3.2, 0.07);
@@ -77,21 +78,21 @@ export function buildLouvre(m) {
     const xi = sx * 68, xo = (z) => outerAt(sx, z);
     // passage piéton (côté Rivoli : passage Richelieu ; côté Seine : porte des Lions suggérée)
     const gates = [{ x: -(30 - zc) * 1, w: 9, h: 9 }];
-    wing(m, xi, zc, Math.PI / 2, { ...WING, len, gates }); for (const [a, b, f] of OUTER[sx]) segWing(m, f(b), b, f(a), a, { ...WING, dep: 18 }, [30].filter((z) => z > a && z < b));
-    for (const z of [Z0 + 9, -20, Z1 - 9]) wing(m, (xi + xo(z)) / 2, z, 0, { ...WING, len: Math.abs(xo(z) - xi) - 19, dep: 16, pil: false, chimneys: false });
-    pavilion(B, xi, -20, Math.PI / 2, { w: 30, h: 31 }); m.collide.box(xi, -20, 12.8, 15.2);                 // Richelieu / Denon
-    for (const z of [Z0 + 4, Z1]) { pavilion(B, xi, z, Math.PI / 2); m.collide.box(xi, z, 12.8, 13.8); }     // Colbert, Turgot / Daru, Mollien
+    wingR(m, xi, zc, Math.PI / 2, { ...WING, len, gates }); for (const [a, b, f] of OUTER[sx]) segWing(m, f(b), b, f(a), a, { ...WING, dep: 18 }, [30].filter((z) => z > a && z < b));
+    for (const z of [Z0 + 9, -20, Z1 - 9]) wingR(m, (xi + xo(z)) / 2, z, 0, { ...WING, len: Math.abs(xo(z) - xi) - 19, dep: 16, pil: false, chimneys: false });
+    pavilionR(B, xi, -20, Math.PI / 2, { w: 30, h: 31 }, m.collide); m.collide.box(xi, -20, 12.8, 15.2);                 // Richelieu / Denon
+    for (const z of [Z0 + 4, Z1]) { pavilionR(B, xi, z, Math.PI / 2, {}, m.collide); m.collide.box(xi, z, 12.8, 13.8); }     // Colbert, Turgot / Daru, Mollien
   }
   return { height: 44 };
 }
 
 export function buildCourCarree(m) {
   const B = fitGround(m), S = 164, h = S / 2, G = [{ x: 0, w: 10, h: 10 }];
-  const r = court(m, 0, 0, S, S, { ...WING, gatesN: G, gatesS: G, gatesE: G, gatesW: G });
+  const r = courtR(m, 0, 0, S, S, { ...WING, gatesN: G, gatesS: G, gatesE: G, gatesW: G });
   // niveau d'une aile (sans relief : 0) à l'abscisse x le long de l'aile : celui du tronçon, ou du porche
   const lv = (w, x) => { for (const [a, b, y] of w.parts) if (x >= a && x <= b) return y; return w.gates[0] || 0; };
   // pavillons d'angle et pavillon de l'Horloge (Sully, côté pyramide = +Z) en deux moitiés de part et d'autre du porche
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { pavilion(B, sx * (h - 11), sz * (h - 11), 0, { w: 24, d: 24, h: 28 }); m.collide.box(sx * (h - 11), sz * (h - 11), 12.4, 12.4); }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) { pavilionR(B, sx * (h - 11), sz * (h - 11), 0, { w: 24, d: 24, h: 28 }, m.collide); m.collide.box(sx * (h - 11), sz * (h - 11), 12.4, 12.4); }
   // pavillon de l'Horloge : posé au niveau du porche de l'aile ouest (+Z), ses deux piles descendent jusqu'au sol
   B.group(0, r.S.gates[0] || 0, 0, 0, () => {
     for (const sx of [-1, 1]) { const g = B.fit ? Math.min(0, B.gndRange(sx * 10.5, h - 10, 4.5, 11, 4).min - 0.1) : 0; B.box(P.stone, 9, 32 - g, 22, sx * 10.5, g, h - 10); }
@@ -104,7 +105,7 @@ export function buildCourCarree(m) {
   // du tronçon de l'aile est qu'il habille (groupe tourné de π : x local = -x de l'aile)
   B.group(0, 0, -h, Math.PI, () => {
     const at = (x) => lv(r.N, -x);
-    B.group(0, at(0), 0, 0, () => { B.box(P.stone, 30, 27, 3, 0, 0, 0.5); B.gable(P.deco, P.zinc, 30, 5, 3.4, 0, 27, 0.5); });
+    B.group(0, at(0), 0, 0, () => { B.box(P.stone, 30, 28, 3, 0, -1, 0.5); B.gable(P.deco, P.zinc, 30, 5, 3.4, 0, 27, 0.5); });
     for (let i = 0; i < 14; i++) for (const sx of [-1, 1]) { const x = sx * (19 + i * 4.3); if (x * sx > 70) continue; B.column(x - 0.75, 9.2 + at(x), 1.1, 0.62, 13.6, 'cor'); B.column(x + 0.75, 9.2 + at(x), 1.1, 0.62, 13.6, 'cor'); }
     for (const x of [-12, -7.5, 7.5, 12]) B.column(x, 9.2 + at(x), 2.6, 0.62, 13.6, 'cor');
     if (!B.fit) { B.box(P.stoneL, S, 1.2, 3, 0, 22.8, 0.9); B.box(P.stoneL, S, 0.9, 2.6, 0, 8.4, 0.9); }
@@ -118,24 +119,25 @@ export function buildCarrousel(m) {
   // ---- arc de triomphe du Carrousel (23 × 19 × 7,3 m) ----
   const arches = [{ x: 0, w: 4.6, h: 9 }, { x: -6.9, w: 2.9, h: 6.4 }, { x: 6.9, w: 2.9, h: 6.4 }];
   B.extrude(S, arcadeShape(-11.5, 11.5, 12.2, arches), 7.3, 0, 0, -3.65);
+  B.box(P.stoneL, 23.4, 0.6, 7.7, 0, -0.6, 0);                                        // assise de l'arc, sous le pavé (relief)
   B.box(P.stoneL, 24, 0.9, 8.4, 0, 12.2, 0); B.box(P.deco, 23.2, 1.2, 7.6, 0, 13.1, 0); B.box(P.stoneL, 24.6, 0.7, 9, 0, 14.3, 0);
   B.box(S, 21.5, 3.6, 6.4, 0, 15, 0); B.box(P.stoneL, 22.2, 0.5, 7, 0, 18.6, 0);
   B.box(P.stoneD, 7, 1, 4.4, 0, 19.1, 0); B.lump(P.verdigris, 0, 20.1, 0, 6.2, 3.8, 3.4, 6, 3);                      // quadrige
   for (const sx of [-1, 1]) B.statue(P.gold, sx * 4.6, 20.1, 0, 3.4);
   for (const sz of [-1, 1]) for (const x of [-10.2, -3.5, 3.5, 10.2]) {
-    B.box(P.stoneL, 1.7, 2.2, 1.7, x, 0, sz * 4.4); B.column(x, 2.2, sz * 4.4, 0.42, 9.6, 'cor', { ...P.granite, t: 0.1 });
+    B.box(P.stoneL, 1.7, 2.8, 1.7, x, -0.6, sz * 4.4); B.column(x, 2.2, sz * 4.4, 0.42, 9.6, 'cor', { ...P.granite, t: 0.1 });
     B.box(P.stoneL, 1.7, 2.9, 1.9, x, 11.8, sz * 4.3); B.statue(P.stoneL, x, 14.7, sz * 4.4, 3, sz > 0 ? 0 : Math.PI);
     if (B.hi) B.box(P.granite, 2.6, 1.6, 0.2, x * 0.66, 15.9, sz * 3.25, 0, { jit: 0 });
   }
   for (const x of [-10.2, -4.6, 4.6, 10.2]) m.collide.box(x, 0, 1.4, 4.2);
   // ---- ailes ouest : Rivoli (nord, légèrement divergente) et bord de l'eau (sud), guichets du Carrousel ----
   const W2 = { dep: 20, floors: FLOORS, bay: 5.6, roof: 'mansard', roofH: 6.5, roofMat: P.slate, pil: true };
-  const seg = (x0, z0, x1, z1, gt) => { const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz); wing(m, (x0 + x1) / 2 + XO, (z0 + z1) / 2 + ZO, Math.atan2(-dz, dx), { ...W2, len, gates: gt.map((t) => ({ x: (t - 0.5) * len, w: 14, h: 9.5 })) }); };
+  const seg = (x0, z0, x1, z1, gt) => { const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz); wingR(m, (x0 + x1) / 2 + XO, (z0 + z1) / 2 + ZO, Math.atan2(-dz, dx), { ...W2, len, gates: gt.map((t) => ({ x: (t - 0.5) * len, w: 14, h: 9.5 })) }); };
   // façades extérieures sur le bord des trottoirs (voir RIVOLI, GALERIE) : aile de Rivoli parallèle à la rue
   seg(ROHAN(85), 85, ROHAN(320), 320, [0.36]); seg(GALERIE(85), 85, GALERIE(320), 320, [0.36]);
   // pavillons : Rohan / guichets, Marsan (nord-ouest), Flore (sud-ouest)
   const PZ = [334 - 16.4, 334 + 16.4], xm = edgeMost(RIVOLI, ...PZ, 1) + 13.4 + GAP + XO, xf = edgeMost(QUAI, ...PZ, -1) - 13.4 - GAP + XO;
-  pavilion(B, xm, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(xm, 334 + ZO, 13.4, 16.4);
-  pavilion(B, xf, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }); m.collide.box(xf, 334 + ZO, 13.4, 16.4);
+  pavilionR(B, xm, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }, m.collide, [1]); m.collide.box(xm, 334 + ZO, 13.4, 16.4);     // Marsan : façade -z sur Rivoli, sans socle bloquant
+  pavilionR(B, xf, 334 + ZO, Math.PI / 2, { w: 32, d: 26, h: 31 }, m.collide, [-1]); m.collide.box(xf, 334 + ZO, 13.4, 16.4);    // Flore : façade +z sur le quai, sans socle bloquant
   return { height: 40 };
 }

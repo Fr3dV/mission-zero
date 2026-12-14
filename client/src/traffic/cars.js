@@ -44,6 +44,142 @@ const PATH_MAX = 28;      // arêtes d'anticipation (voie rapide : ~330 m, même
 const DRIVER_TOPS = ['#2b3a55', '#6b1f2a', '#3d5a45', '#1f1f24', '#7a7f8a', '#b04a3a', '#3f6a8a', '#d9d2c5', '#5b4a6e'];
 const DRIVER_SKINS = ['#f1c9a5', '#e0ac7e', '#c68d5e', '#9a6a44', '#6e4a2f'];
 const PARKED = { parked: true }; // marqueur dans T.owner pour les voitures garées intactes
+const SW_RANGE = [0, 0];
+
+// ---------------------------------------------------------------- stationnement le long du trottoir (pur, testé)
+// Une voiture garée ne doit jamais empiéter sur la bande roulante centrale : les voies du graphe (centres
+// hOff0 + i·laneW, des deux sens) élargies de PARK_LANE_HALF de part et d'autre (gabarit d'une voiture de 2 m + 0,25 m),
+// et jamais moins de PARK_MIN_FREE de large (rue à sens unique d'une voie : bande centrée de 3,2 m). Avant, le décalage
+// « voie extérieure + 2,2 m » laissait, rue à sens unique d'une voie (voie au milieu), le flanc d'un SUV garé à 1,2 m de
+// l'axe : la voiture qui montait la rue Lepic au milieu de la chaussée les accrochait.
+// Rue étroite : à cheval sur le trottoir, mais les roues intérieures restent sur la chaussée (PARK_ROAD_MIN de caisse
+// sur la chaussée : au plus ~82 % de la largeur d'une citadine sur le trottoir, jamais « entièrement » ni « presque
+// entièrement » dessus) et il reste PARK_WALK_MIN aux piétons. Si cela ne laisse pas 3,2 m au trafic : pas de
+// stationnement (rue à sens unique de moins de 3,9 m, double sens de 5,5 m à deux voies de 2,75 m, etc.).
+export const PARK_LANE_HALF = 1.25;  // demi-gabarit d'une file de circulation autour du centre de voie (m)
+export const PARK_MIN_FREE = 3.2;    // largeur roulable minimale laissée par les voitures garées (m)
+export const PARK_CURB_GAP = 0.2;    // jour entre la voiture et la bordure du trottoir (m)
+export const PARK_WALK_MIN = 0.9;    // passage laissé aux piétons quand la voiture est à cheval sur le trottoir (m)
+export const PARK_ROAD_MIN = 0.3;    // à cheval : caisse gardée sur la chaussée (roues intérieures sur la chaussée) (m)
+export const PARK_BEND_REACH = 20;   // pas de stationnement à moins de 20 m (mesurés depuis le pare-chocs) d'un virage…
+export const PARK_BEND_MAX = 0.26;   // … de plus de 15° cumulés (rad) dont la voiture serait à l'intérieur : on y coupe la corde
+
+/** Bord droit (m, depuis l'axe, vers la droite de h) de la bande roulante centrale de la demi-arête h. */
+export function trafficBandRight(G, h) {
+  const { hDrive, hOff0, hLanes, hLaneW } = G, g = h ^ 1;
+  let lo = Infinity, hi = -Infinity;
+  if (hDrive[h]) for (let i = 0; i < hLanes[h]; i++) { const c = hOff0[h] + i * hLaneW[h]; if (c < lo) lo = c; if (c > hi) hi = c; }
+  if (hDrive[g]) for (let i = 0; i < hLanes[g]; i++) { const c = -(hOff0[g] + i * hLaneW[g]); if (c < lo) lo = c; if (c > hi) hi = c; }
+  if (hi < lo) return PARK_MIN_FREE / 2;
+  return Math.max(hi + PARK_LANE_HALF, (lo + hi) / 2 + PARK_MIN_FREE / 2);
+}
+
+/**
+ * Décalage latéral (m, vers la droite de h) du centre d'une voiture de largeur w garée le long du trottoir droit de h,
+ * ou −1 si on ne peut pas garer là. Le long de la bordure (à PARK_CURB_GAP) si la file de stationnement est assez large ;
+ * sinon à cheval sur le trottoir, flanc intérieur au bord de la bande roulante, à condition de garder PARK_ROAD_MIN de
+ * caisse sur la chaussée et de laisser PARK_WALK_MIN aux piétons (largeur de trottoir : hWalk, et la distance entre
+ * façades quand on la connaît) ; sinon (largeur roulable restante < 3,2 m) pas de stationnement.
+ */
+export function curbOffset(G, h, w) {
+  const W = G.hWidth[h], R = W / 2;
+  const band = trafficBandRight(G, h);
+  const off = Math.max(R - PARK_CURB_GAP - w / 2, band + w / 2);
+  if (off - w / 2 > R - PARK_ROAD_MIN + 1e-6) return -1;                    // il faudrait monter presque entièrement sur le trottoir
+  let over = 2 * (G.hWalk[h] - R) - PARK_WALK_MIN;                           // débord toléré : il reste PARK_WALK_MIN aux piétons
+  const ri = G.eRoad ? G.eRoad[h >> 1] : -1, road = ri >= 0 && G.roads ? G.roads[ri] : null;
+  const fac = road ? +road.facadeWidth || 0 : 0;
+  if (fac > W) over = Math.min(over, (fac - W) / 2 - PARK_WALK_MIN);        // jamais contre les façades
+  return off + w / 2 > R + Math.max(0, over) + 1e-6 ? -1 : off;
+}
+
+/**
+ * Virage cumulé (rad) sur `dist` mètres au-delà du nœud d'arrivée de h (suite la plus droite à chaque nœud), compté
+ * positivement quand la route tourne vers la droite de h (`side` = 1) ou vers sa gauche (`side` = −1), négativement dans
+ * l'autre sens (une chicane se compense). Sans `side` : valeur absolue cumulée.
+ */
+export function bendAhead(G, h, dist, side = 0) {
+  const { hTo, hUx, hUz, hLen, hKind, outStart, outList } = G;
+  let acc = 0, cur = h, left = dist;
+  for (let k = 0; k < 8 && left > 0; k++) {
+    const n = hTo[cur]; let best = -1, bc = -2;
+    for (let i = outStart[n]; i < outStart[n + 1]; i++) {
+      const o = outList[i];
+      if (o === (cur ^ 1) || hKind[o] === KIND_PEDESTRIAN) continue;
+      const c = hUx[cur] * hUx[o] + hUz[cur] * hUz[o];
+      if (c > bc) { bc = c; best = o; }
+    }
+    if (best < 0) break;
+    const a = Math.acos(Math.min(1, bc));
+    // droite de cur = (−uz, ux) : la suite tourne à droite quand ux·uz' − uz·ux' > 0
+    acc += side ? (hUx[cur] * hUz[best] - hUz[cur] * hUx[best] >= 0 ? a : -a) * side : a;
+    left -= hLen[best]; cur = best;
+  }
+  return acc;
+}
+
+const tmpBand = { h: -1, s: 0, d: 0, lat: 0 };
+/**
+ * Une voiture (centre x, z au niveau de la rue ; axe avant-arrière fx, fz ; largeur w, longueur l) mordrait-elle sur la
+ * bande roulante centrale de la rue roulable la plus proche (à moins de 25 m) ? `ele` : altitude de la rue (nœuds du
+ * graphe, au-dessus du relief : 0 au niveau des rues), pour ignorer un pont au-dessus ou une trémie.
+ */
+export function onTrafficBand(G, x, z, fx, fz, w, l, ele = 0) {
+  if (!G.nearest(x, z, 25, tmpBand, true, 0, 0, ele)) return false;
+  const h = tmpBand.lat >= 0 ? tmpBand.h : tmpBand.h ^ 1;
+  const c = Math.abs(fx * G.hUx[h] + fz * G.hUz[h]), sn = Math.sqrt(Math.max(0, 1 - c * c));
+  return Math.abs(tmpBand.lat) - (c * w + sn * l) / 2 < trafficBandRight(G, h);
+}
+
+/**
+ * Écart latéral permis (m, vers la droite de h, depuis la file de centre `off`) pour un écart réflexe d'une voiture de
+ * demi-largeur hw : out = [lo, hi]. Rue à double sens : on reste sur sa moitié ; toujours dans la bande roulante centrale
+ * (au-delà : la file des voitures garées).
+ */
+export function swerveRange(G, h, off, hw, out = [0, 0]) {
+  out[0] = (G.hDrive[h ^ 1] ? hw : hw - trafficBandRight(G, h ^ 1)) - off;
+  out[1] = trafficBandRight(G, h) - hw - off;
+  return out;
+}
+
+/**
+ * Place le long du trottoir droit de h, centre à l'abscisse s, pour une voiture de largeur w et de longueur l (par défaut
+ * 2,6 w, majorant du parc) : décalage, ou −1 (rue trop étroite ; ou moins de PARK_BEND_REACH entre un pare-chocs et un
+ * virage de plus de PARK_BEND_MAX dont la voiture serait à l'intérieur : c'est là que l'on coupe la corde. À l'extérieur
+ * du virage, la trajectoire s'éloigne de la bordure).
+ */
+export function curbSlot(G, h, s, w, l = 2.6 * w) {
+  const off = curbOffset(G, h, w);
+  if (off < 0) return -1;
+  const len = G.hLen[h], half = l / 2;
+  // devant (nœud d'arrivée de h) : intérieur si la route tourne à droite de h ; derrière (vu de h^1) : si elle tourne à
+  // gauche de h^1 (la bordure droite de h est la gauche de h^1)
+  if (bendAhead(G, h, PARK_BEND_REACH - (len - s - half), 1) > PARK_BEND_MAX) return -1;
+  if (bendAhead(G, h ^ 1, PARK_BEND_REACH - (s - half), -1) > PARK_BEND_MAX) return -1;
+  if (onOtherBand(G, h, s, off, w, l)) return -1;
+  return off;
+}
+
+const tmpOther = { h: -1, s: 0, d: 0, lat: 0 };
+/**
+ * La voiture garée le long de h (centre à s, décalage off) mord-elle sur la bande roulante d'une AUTRE rue roulable ?
+ * Centre et quatre coins, chacun rapporté à la rue la plus proche. Deux branches d'une place qui partent du même nœud à
+ * 20° (place Saint-Étienne, Toulouse) : la place à 9 m du nœud sur l'une tombait au milieu de la chaussée de l'autre.
+ */
+export function onOtherBand(G, h, s, off, w, l) {
+  const ux = G.hUx[h], uz = G.hUz[h], rx = -uz, rz = ux, e = h >> 1;
+  const x0 = G.pointX(h, s, off), z0 = G.pointZ(h, s, off), a = l / 2, b = w / 2;
+  let ele;
+  if (G.nodeEle) { const e0 = G.nodeEle[G.hFrom[h]], e1 = G.nodeEle[G.hTo[h]]; ele = e0 + (e1 - e0) * Math.max(0, Math.min(1, s / G.hLen[h])); }
+  for (let k = 0; k < 5; k++) {
+    const fa = k === 0 ? 0 : k < 3 ? a : -a, fb = k === 0 ? 0 : k & 1 ? b : -b;
+    if (!G.nearest(x0 + ux * fa + rx * fb, z0 + uz * fa + rz * fb, 8, tmpOther, true, 0, 0, ele)) continue;
+    if (tmpOther.h >> 1 === e) continue;
+    const h2 = tmpOther.lat >= 0 ? tmpOther.h : tmpOther.h ^ 1;
+    if (Math.abs(tmpOther.lat) < trafficBandRight(G, h2) - 1e-6) return true;
+  }
+  return false;
+}
 
 export function createCars(T) {
   const { ctx, G } = T;
@@ -62,6 +198,8 @@ export function createCars(T) {
   const TYPES = (T.tune.types || [['citadine', 1]]).filter(([id]) => VEHICLE_BY_ID[id]);
   const TYPE_TOTAL = TYPES.reduce((a, t) => a + t[1], 0) || 1;
   const PARK_TYPES = (T.tune.parkTypes || ['citadine']).filter((id) => VEHICLE_BY_ID[id]);
+  // gabarit le plus étroit du parc garé : repli dans les rues étroites où le gabarit tiré ne tient pas
+  const PARK_NARROW = PARK_TYPES.reduce((a, id) => (VEHICLE_BY_ID[id].width < VEHICLE_BY_ID[a].width ? id : a), PARK_TYPES[0] || 'citadine');
   function pickType() {
     let r = Math.random() * TYPE_TOTAL;
     for (const t of TYPES) { r -= t[1]; if (r <= 0) return t[0]; }
@@ -714,10 +852,15 @@ export function createCars(T) {
       if (c.mergeT <= 0 || laneFree(c, -c.merge, false)) { c.blinkT = 2.6; setBlink(c, c.merge > 0 ? 'left' : 'right'); c.merge = 0; c.lcT = 5; }
     } else if (c.mode === 0 && c.phase === 0 && c.lcT <= 0 && hLanes[c.h] > 1 && c.lc === 0 && c.dodge === 0 && c.dodgeTarget === 0) laneLogic(c);
   }
-  /** Léger écart réflexe (d'un côté, 1,2 m au plus) s'il reste de la place sur notre moitié de chaussée. */
+  /**
+   * Léger écart réflexe (d'un côté, 1,2 m au plus) s'il reste de la place sur notre moitié de chaussée — sans sortir de
+   * la bande roulante centrale : au-delà, ce sont les voitures garées (avant, l'écart allait jusqu'à 0,5 m au-delà de la
+   * bordure : rue Lepic, les voitures qui se serraient pour laisser passer les pompiers accrochaient les voitures garées).
+   */
   function swerve(c, side, x, z) {
-    const h = c.h, off = hOff0[h] + c.lane * hLaneW[h], W = hWidth[h];
-    const lo = (hDrive[h ^ 1] ? c.halfWid : -W / 2 + c.halfWid) - off, hi = W / 2 - c.halfWid + 0.5 - off;
+    const h = c.h, off = hOff0[h] + c.lane * hLaneW[h];
+    swerveRange(G, h, off, c.halfWid, SW_RANGE);
+    const lo = SW_RANGE[0], hi = SW_RANGE[1];
     const d = side < 0 ? Math.max(-1.2, lo) : Math.min(1.2, hi);
     if (Math.abs(d) < 0.3) return;
     c.dodgeTarget = d; c.passX = x; c.passZ = z; c.passT = 0; c.swerveT = 2;
@@ -1196,13 +1339,16 @@ export function createCars(T) {
       if (d2 > 270 * 270 || (!burst && T.inView(x, z, T.fy))) continue;
       const y = ctx.heightAt(x, z);
       if (!freeSpot(x, z, y, 2.35) || (ctx.collision && ctx.collision.test(x, z, 1.0, y + 0.5))) continue;
+      // emprise de parking qui déborde sur une rue (stationnement latéral dessiné en surface, rue simplifiée) : jamais
+      // sur la bande roulante (rue de Rivoli : une voiture « garée » au milieu de la chaussée)
+      if (onTrafficBand(G, x, z, -ax.uz, ax.ux, spec.width, spec.length)) continue;
       return putParked(slot, typeId, spec, x, z, G.yawOf(-ax.uz, ax.ux) + (row & 1 ? Math.PI : 0), y);
     }
     return false;
   }
   function tryPark(slot, burst) {
-    const typeId = slot ? slot.v.typeId : PARK_TYPES[(Math.random() * PARK_TYPES.length) | 0];
-    const spec = ALL_VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
+    let typeId = slot ? slot.v.typeId : PARK_TYPES[(Math.random() * PARK_TYPES.length) | 0];
+    let spec = ALL_VEHICLE_BY_ID[typeId] || VEHICLE_BY_ID.citadine;
     if (T.areas.parkings > 0 && Math.random() < 0.4 && tryParkLot(slot, burst, typeId, spec)) return true;
     if (!G.randomEdgeNear(T.fx, T.fz, burst ? 25 : 90, 260, tmp, 4)) return false;
     let h = 2 * tmp.e + (Math.random() < 0.5 ? 1 : 0);
@@ -1211,24 +1357,37 @@ export function createCars(T) {
     if (len < 24 || (hFlag[h] & (F_BRIDGE | F_TUNNEL | F_FAST | F_ROUND | F_ELEV | F_NOAI | F_UTURN))) return false; // ni ouvrage, ni voie rapide, ni giratoire
     let s = h & 1 ? len - tmp.s : tmp.s;
     s = Math.max(9, Math.min(len - 9, s));
-    // voie la plus proche de ce bord : il faut laisser passer le trafic (rue étroite : à cheval sur le trottoir)
-    const outer = hDrive[h] ? hOff0[h] + (hLanes[h] - 1) * hLaneW[h] : -hOff0[h ^ 1];
-    let off = Math.max(hWidth[h] / 2 - spec.width / 2 - 0.25, outer + 2.2), dir = hDrive[h] ? 1 : -1, yaw;
+    let off, dir = hDrive[h] ? 1 : -1, yaw;
     const area = T.areas.count ? T.areas.kindAt(tmp.x, tmp.z) : 0;
     if (area === A_RESIDENTIAL && Math.hypot(tmp.x, tmp.z) > T.tune.centreR && hWidth[h] < 8 && Math.random() < 0.5) {
       // zone pavillonnaire : dans l'allée, devant la maison, perpendiculaire à la rue
       off = hWidth[h] / 2 + 3.6 + Math.random() * 1.5;
       yaw = G.yawOf(-hUz[h], hUx[h]) + (Math.random() < 0.5 ? Math.PI : 0);
     } else {
-      // rue étroite : à cheval sur le trottoir, en laissant ~0,9 m aux piétons
-      if (off + spec.width / 2 > hWidth[h] / 2 + Math.max(0.55, 2 * (G.hWalk[h] - hWidth[h] / 2) - 0.9)) return false;
+      // le long du trottoir, hors de la bande roulante centrale (rue étroite : à cheval sur le trottoir ; trop étroite
+      // pour garer ET laisser 3,2 m au trafic, ou dans un virage : pas de stationnement)
+      off = curbSlot(G, h, s, spec.width, spec.length);
+      if (off < 0 && !slot && typeId !== PARK_NARROW) {
+        // trop étroit pour ce gabarit : une citadine, la plus étroite du parc, y tient peut-être (rue étroite = petites voitures)
+        const sp2 = ALL_VEHICLE_BY_ID[PARK_NARROW] || VEHICLE_BY_ID.citadine;
+        off = curbSlot(G, h, s, sp2.width, sp2.length);
+        if (off >= 0) { typeId = PARK_NARROW; spec = sp2; }
+      }
+      if (off < 0) return false;
       yaw = G.yawOf(hUx[h] * dir, hUz[h] * dir); // garée dans le sens de la circulation
     }
     const x = G.pointX(h, s, off), z = G.pointZ(h, s, off), y = ctx.heightAt(x, z);
     if (!burst && T.inView(x, z, y)) return false;
     if (!freeSpot(x, z, y, 7)) return false;
     if (ctx.collision && ctx.collision.test(x, z, off > hWidth[h] / 2 + 2 ? 2.2 : 1.0, y + 0.5)) return false;
+    if (ctx.collision && off + spec.width / 2 > hWidth[h] / 2 && off <= hWidth[h] / 2 + 2) {
+      // à cheval sur le trottoir : ni lampadaire, ni potelet, ni arbre sous l'avant ou l'arrière de la caisse
+      const a = spec.length / 2 - spec.width / 2, ux = Math.sin(-yaw), uz = -Math.cos(yaw), r = spec.width / 2 - 0.1;
+      if (ctx.collision.test(x + ux * a, z + uz * a, r, y + 0.5) || ctx.collision.test(x - ux * a, z - uz * a, r, y + 0.5)) return false;
+    }
     if (off > hWidth[h] / 2 + 2 && ctx.world && ctx.world.inBuilding && ctx.world.inBuilding(x, z, 2.4)) return false;
+    // dans l'allée (perpendiculaire à la rue) : ni sur la chaussée de cette rue, ni sur celle d'une rue voisine
+    if (off > hWidth[h] / 2 + 2 && onTrafficBand(G, x, z, -hUz[h], hUx[h], spec.width, spec.length)) return false;
     return putParked(slot, typeId, spec, x, z, yaw, y);
   }
 
@@ -1251,7 +1410,10 @@ export function createCars(T) {
       const d2 = (v.pos.x - fx) * (v.pos.x - fx) + (v.pos.z - fz) * (v.pos.z - fz);
       if (d2 > T.DESPAWN * T.DESPAWN) { loose.splice(i, 1); ctx.vehicles.remove(v); }
     }
-    for (let k = 0; k < 3 && parked.length < targetParked; k++) if (tryPark(null, burst)) break;
+    // (au plus une nouvelle voiture garée par seconde ; quartier aux rues étroites, où peu de places sont assez larges :
+    // plus d'essais pour retrouver la même densité — un essai coûte quelques microsecondes)
+    const tries = parked.length < targetParked >> 1 ? 10 : 5;
+    for (let k = 0; k < tries && parked.length < targetParked; k++) if (tryPark(null, burst)) break;
   }
 
   // ---------------------------------------------------------------- boucle

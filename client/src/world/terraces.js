@@ -66,6 +66,23 @@ function boardGeo(THREE) {
   return g.build(THREE);
 }
 
+/** Hauteur libre sous le lambrequin d'un store de terrasse (bas du feston à 2,2 m au-dessus de sa base). */
+export const AWN_EDGE = 2.2;
+/**
+ * Base d'un store de terrasse (t : fx, fz, dx, dz le long de la façade, nx, nz de la chaussée vers la façade, width, off) :
+ * sol + off au point le plus haut sous le store (le long de la façade et à son bord extérieur, avancée out), jamais
+ * sous le pied de façade. Le lambrequin est alors partout à AWN_EDGE au moins au-dessus du trottoir.
+ */
+export function awningY(H, t, out) {
+  let g = H(t.fx, t.fz);
+  const n = Math.max(2, Math.ceil(t.width / 1.5));
+  for (let k = 0; k <= n; k++) {
+    const s = -t.width / 2 + (t.width * k) / n;
+    for (const d of [0.05, 0.05 + out]) g = Math.max(g, H(t.fx + t.dx * s - t.nx * d, t.fz + t.dz * s - t.nz * d));
+  }
+  return g + t.off;
+}
+
 const AWN = [['#7a1620', '#f3e7c8'], ['#14402a', '#f1e9cf'], ['#15254d', '#f0ead8'], ['#17181a', '#e9d9a8'], ['#6b3a12', '#f4ead0'], ['#8a1a1a', '#ffffff'], ['#2a4a5e', '#f0ead8']];
 const TINT = [[0.75, 0.12, 0.12], [0.12, 0.38, 0.2], [0.14, 0.22, 0.5], [0.16, 0.16, 0.17], [0.62, 0.42, 0.18], [0.7, 0.2, 0.16], [0.2, 0.36, 0.46]];
 
@@ -140,7 +157,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   for (const t of terr) {
     const { fx, fz, nx, nz, dx, dz, yaw } = t, tint = TINT[t.style];
     // chaque objet est posé sur le sol À SON PIED (le trottoir suit la pente, le long de la façade comme vers la rue) ;
-    // seul le store, accroché à la façade, reste à la hauteur du point de façade (t.y)
+    // seul le store, accroché à la façade, est d'un seul tenant : au-dessus du point le plus haut sous lui (awningY)
     const yAt = (x, z) => heightAt(x, z) + t.off;
     const cols = Math.max(1, Math.floor((t.width - 0.6) / 1.75));
     t.tables = [];
@@ -163,9 +180,11 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
     const put = (L, x, z, yaw2) => L.push(mk(x, yAt(x, z), z, yaw2));
     if (t.rows > 1 || t.style % 2 === 0) for (let i = 0; i < nP; i++) { if (i === Math.floor(nP / 2)) continue; const s = (i - (nP - 1) / 2) * (t.width / nP); put(planters, fx + dx * s - nx * dOut, fz + dz * s - nz * dOut, yaw); }
     for (const e of [-1, 1]) if (t.rows > 1) put(planters, fx + dx * e * (t.width / 2 + 0.1) - nx * (t.depth * 0.5), fz + dz * e * (t.width / 2 + 0.1) - nz * (t.depth * 0.5), yaw + Math.PI / 2);
-    // store banne (largeur × avancée) et guirlande sous son bord
+    // store banne (largeur × avancée) et guirlande sous son bord ; posé au-dessus du point le plus haut du trottoir
+    // sous lui (awningY) : le lambrequin reste à AWN_EDGE au-dessus du sol, aussi à l'extrémité amont d'une rue en pente
     const out = Math.min(t.depth + 0.2, 3.6);
-    awn.push(mk(fx - nx * 0.05, t.y, fz - nz * 0.05, yaw, t.width, 1, out)); awnCell.push(t.cell[0], t.cell[1]); awnRep.push(Math.max(1, Math.round(t.width / 2.4)));
+    t.awY = awningY(heightAt, t, out);
+    awn.push(mk(fx - nx * 0.05, t.awY, fz - nz * 0.05, yaw, t.width, 1, out)); awnCell.push(t.cell[0], t.cell[1]); awnRep.push(Math.max(1, Math.round(t.width / 2.4)));
     // guirlande : c'est son poteau qui touche le sol, à x local = −1 (X local de mk = (nz, −nx)), soit (−nz, +nx)
     for (let s = -t.width / 2 + 1; s < t.width / 2 - 0.2; s += 2) {
       const gx = fx + dx * s - nx * (out + 0.05), gz = fz + dz * s - nz * (out + 0.05);

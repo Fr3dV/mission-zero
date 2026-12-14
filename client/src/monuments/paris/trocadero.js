@@ -7,11 +7,12 @@
 // élément lit m.ground sur son emprise (span) : niveau = sol le plus haut de l'emprise (jamais enterré), base = sol le
 // plus bas moins une fondation (jamais de vide dessous). Les niveaux sont recalculés à chaque construction : ils restent
 // justes si la grille est régénérée.
-//  - Parvis : dalle drapée sur le sol (dessus à g + 3,5 cm, jupe sur les bords). Le moteur ne porte le joueur sur une
-//    plateforme que 2 m au-dessus du relief (world/roofs.js, ROOF_MIN_ABOVE) : une dalle plate à la cote du parvis réel
-//    surplomberait le sol de 0 à 8 m et le joueur y marcherait « dans » la dalle sur toute la bande de 0 à 2 m. Drapée,
-//    elle est partout au niveau du terrain, donc du joueur (pas de m.platform : elle serait sans effet, ou un plancher
-//    invisible au-dessus des jardins). Un vrai parvis plat demande d'aplanir la grille sous son emprise (terrain.mjs).
+//  - Parvis des Droits de l'homme : dalle PLATE à la cote du parvis réel (celle de la place du Trocadéro, sol le plus
+//    haut de son emprise ; la grille de 30 m l'avait lissée en rampe de 7,6 m). Entre les pavillons, il est de plain-pied
+//    avec la place ; en avant des pavillons, la terrasse centrale (sur le théâtre) s'avance jusqu'au garde-corps du
+//    belvédère, façade de pierre et portes du théâtre côté jardins ; de part et d'autre, deux escaliers descendent aux
+//    jardins (marches de 16 cm, échiffre côté extérieur). Parvis, terrasse et marches sont des plateformes basses
+//    (world/roofs.js) : le joueur marche dessus, même là où elles ne sont qu'à quelques centimètres du relief.
 //  - Pavillons, ailes, pavillons d'extrémité : corniche au niveau du sol le plus haut de l'aile ; soubassement des ailes
 //    et des pavillons d'extrémité en socle dont le dessous suit le sol (plinth : 0,4 m sous le sol à chaque coin, plus de
 //    fondation à plat 2 m sous la rue côté ville) ; côté jardins, là où le sol descend de plus de 4 m sous le
@@ -19,7 +20,7 @@
 //  - Fontaines de Varsovie : bassins plats en gradins (chaque bassin au-dessus du sol le plus haut de son emprise, mur
 //    de soutènement jusqu'au plus bas), nappes d'eau entre gradins, canons et jets partant du plan d'eau réel.
 //    Collisions bornées à la géométrie (fondation → dessus de la margelle).
-import { P, Water } from '../kit.js';
+import { P, Water, talus } from '../kit.js';
 
 export function buildTrocadero(m) {
   const { B, kit } = m, S = P.stoneL, CZ = 212, R = 284, D2R = Math.PI / 180;
@@ -40,31 +41,6 @@ export function buildTrocadero(m) {
   const quad = (t, a, b, c, d, ox, oz) => {
     const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     if (nx * ox + nz * oz < 0) t.push(...a, ...d, ...c, ...a, ...c, ...b); else t.push(...a, ...b, ...c, ...a, ...c, ...d);
-  };
-  const pt = (x, z, dy) => [x, g(x, z) + dy, z];
-  // dalle drapée sur le relief : rectangle [x0, x1] × [z0, z1] en nx × nz mailles, dessus à g + lift, jupe jusqu'à g - skirt
-  const drape = (mat, x0, x1, z0, z1, nx, nz, lift, skirt) => {
-    const top = [], side = [], X = (i) => x0 + ((x1 - x0) * i) / nx, Z = (j) => z0 + ((z1 - z0) * j) / nz;
-    for (let i = 0; i < nx; i++) for (let j = 0; j < nz; j++) {
-      const a = pt(X(i), Z(j), lift), b = pt(X(i + 1), Z(j), lift), c = pt(X(i + 1), Z(j + 1), lift), d = pt(X(i), Z(j + 1), lift);
-      // diagonale la plus haute au centre de la maille : la dalle reste au-dessus du relief bilinéaire entre les sommets
-      if (a[1] + c[1] >= b[1] + d[1]) top.push(...a, ...b, ...c, ...a, ...c, ...d); else top.push(...a, ...b, ...d, ...b, ...c, ...d);
-    }
-    B.tris(mat, top, 0, 0, 0, 0, { jit: 0, up: true });
-    const edge = (xa, za, xb, zb, ox, oz) => quad(side, pt(xa, za, lift), pt(xb, zb, lift), pt(xb, zb, -skirt), pt(xa, za, -skirt), ox, oz);
-    for (let i = 0; i < nx; i++) { edge(X(i), z0, X(i + 1), z0, 0, -1); edge(X(i), z1, X(i + 1), z1, 0, 1); }
-    for (let j = 0; j < nz; j++) { edge(x0, Z(j), x0, Z(j + 1), -1, 0); edge(x1, Z(j), x1, Z(j + 1), 1, 0); }
-    B.tris(mat, side, 0, 0, 0, 0, { jit: 0 });
-  };
-  // ruban drapé (joints de dallage) : n tronçons de (x0, z0) à (x1, z1), largeur w, dessus à g + lift
-  const ribbon = (mat, x0, z0, x1, z1, w, n, lift) => {
-    const L = Math.hypot(x1 - x0, z1 - z0), px = ((z1 - z0) / L) * w / 2, pz = (-(x1 - x0) / L) * w / 2, t = [];
-    for (let i = 0; i < n; i++) {
-      const xa = x0 + ((x1 - x0) * i) / n, za = z0 + ((z1 - z0) * i) / n, xb = x0 + ((x1 - x0) * (i + 1)) / n, zb = z0 + ((z1 - z0) * (i + 1)) / n;
-      const a = pt(xa + px, za + pz, lift), b = pt(xb + px, zb + pz, lift), c = pt(xb - px, zb - pz, lift), d = pt(xa - px, za - pz, lift);
-      t.push(...a, ...b, ...c, ...a, ...c, ...d);
-    }
-    B.tris(mat, t, 0, 0, 0, 0, { jit: 0, up: true });
   };
   // Socle d'un volume (rectangle local de centre x, z, demi-côtés hw × hd, rotation ry comme B.group) : dessus horizontal
   // à yTop, dessous plan passant à `dip` sous le sol de chaque coin, abaissé d'un bloc si le sol passe sous lui entre les
@@ -91,24 +67,75 @@ export function buildTrocadero(m) {
   };
   let top = 36;                                                               // plus haut sommet local (plafond des collisions)
 
-  // ---- parvis des Droits de l'homme : dalle drapée, joints, garde-corps, statues dorées ----
-  drape(P.pave, -31, 31, -88, 9, B.hi ? 16 : 6, B.hi ? 24 : 9, B.hi ? 0.035 : 0.3, 0.6);
-  if (B.hi) {
-    for (let i = 0; i < 11; i++) ribbon(P.paveD, -30, -84 + i * 9, 30, -84 + i * 9, 0.9, 4, 0.075);
-    for (const x of [-20, -10, 0, 10, 20]) ribbon(P.paveD, x, -87, x, 8, 0.9, 10, 0.075);
+  // ---- parvis des Droits de l'homme : dalle plate, terrasse sur le théâtre, escaliers latéraux, statues dorées ----
+  const PZ0 = -88, PZS = -21, PZF = 9, PXW = 31, PXT = 20.3, RISE = 0.16, RUN = 0.42;
+  const pv = span(0, (PZ0 + PZS) / 2, PXW, (PZS - PZ0) / 2), pt2 = span(0, (PZS + PZF) / 2, PXT, (PZF - PZS) / 2);
+  const YP = Math.max(pv.hi, pt2.hi) + 0.03;                                    // cote du parvis : jamais sous le sol
+  // Mur drapé (parois du massif) : prisme d'épaisseur th le long de (x0, z0)-(x1, z1), du sol - 0,3 m (à chaque sommet,
+  // tronçons de 2 m au plus) jusqu'à yTop. Pas de fondation plate au plus bas de l'emprise (le sol y varie de 4 m).
+  const wallD = (mat, x0, z0, x1, z1, th, yTop) => {
+    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.ceil(L / 2)), ux = (x1 - x0) / L, uz = (z1 - z0) / L, nx = -uz * th / 2, nz = ux * th / 2, t = [];
+    for (let k = 0; k < n; k++) {
+      const ax = x0 + ((x1 - x0) * k) / n, az = z0 + ((z1 - z0) * k) / n, bx = x0 + ((x1 - x0) * (k + 1)) / n, bz = z0 + ((z1 - z0) * (k + 1)) / n;
+      const c = [[ax - nx, az - nz], [bx - nx, bz - nz], [bx + nx, bz + nz], [ax + nx, az + nz]], mx = (ax + bx) / 2, mz = (az + bz) / 2;
+      const tp = c.map(([x, z]) => [x, yTop, z]), bt = c.map(([x, z]) => [x, Math.min(yTop - 0.1, g(x, z) - 0.3), z]);
+      t.push(...tp[0], ...tp[2], ...tp[1], ...tp[0], ...tp[3], ...tp[2]);
+      for (let q = 0; q < 4; q++) { const r = (q + 1) % 4; quad(t, bt[q], bt[r], tp[r], tp[q], (c[q][0] + c[r][0]) / 2 - mx, (c[q][1] + c[r][1]) / 2 - mz); }
+    }
+    B.tris(mat, t, 0, 0, 0, 0, { jit: 0.02, up: true });
+  };
+  { const t = [], sq = (x0, x1, z0, z1) => t.push(x0, YP, z0, x0, YP, z1, x1, YP, z1, x0, YP, z0, x1, YP, z1, x1, YP, z0);
+    sq(-PXW, PXW, PZ0, PZS); sq(-PXT, PXT, PZS, PZF); B.tris(P.pave, t, 0, 0, 0, 0, { jit: 0, up: true }); }
+  wallD(P.pave, -PXW, PZ0 + 0.2, PXW, PZ0 + 0.2, 0.4, YP);                      // côté place : quelques centimètres
+  for (const sx of [-1, 1]) wallD(P.pave, sx * (PXW - 0.2), PZ0, sx * (PXW - 0.2), PZS, 0.4, YP);   // contre les pavillons
+  m.platform(0, (PZ0 + PZS) / 2, PXW, (PZS - PZ0) / 2, YP, 0, { low: true }); m.platform(0, (PZS + PZF) / 2, PXT, (PZF - PZS) / 2, YP, 0, { low: true });
+  m.collide.box(0, (PZ0 + PZS) / 2, PXW, (PZS - PZ0) / 2, 0, pv.lo - 0.5); m.collide.box(0, (PZS + PZF) / 2, PXT, (PZF - PZS) / 2, 0, pt2.lo - 0.5);   // massif (plafonné à YP)
+  // façade de la terrasse côté jardins (portes du théâtre, inscription) et côtés au-dessus des escaliers
+  wallD(S, -PXT - 0.3, PZF + 0.2, PXT + 0.3, PZF + 0.2, 0.45, YP);
+  for (const sx of [-1, 1]) wallD(S, sx * (PXT + 0.15), PZS, sx * (PXT + 0.15), PZF + 0.42, 0.3, YP);
+  B.box(P.gold, 26, 0.5, 0.12, 0, YP - 1.3, PZF + 0.46, 0, { jit: 0 });
+  B.group(0, 0, PZF + 0.43, 0, () => { for (const x of [-12, -6, 0, 6, 12]) { const gd = g(x, PZF + 1), h = Math.min(4.5, YP - gd - 2.2); if (h >= 2.2) B.win(x, gd + 0.05, 0, 2.6, h, { arch: true, mat: P.shadow, farMin: 0 }); } });
+  // garde-corps du belvédère (avant de la terrasse) et des côtés de la terrasse
+  B.box(P.stoneD, 2 * PXT + 0.6, 1.1, 0.6, 0, YP, PZF + 0.1); m.collide.box(0, PZF + 0.1, PXT + 0.3, 0.3, 0, -1e3, YP + 1.1, { over: YP });
+  for (const sx of [-1, 1]) { B.box(P.stoneD, 0.5, 1.1, PZF - PZS, sx * (PXT + 0.05), YP, (PZS + PZF) / 2); m.collide.box(sx * (PXT + 0.05), (PZS + PZF) / 2, 0.25, (PZF - PZS) / 2, 0, -1e3, YP + 1.1, { over: YP }); }
+  // escaliers latéraux : de PZS vers les jardins, marches horizontales jusqu'à ce qu'elles rejoignent le sol
+  for (const sx of [-1, 1]) {
+    const xa = PXT + 0.3, xb = PXW, cx = sx * (xa + xb) / 2, hw = (xb - xa) / 2, lv = [];
+    for (let k = 1; k < 80; k++) { const za = PZS + (k - 1) * RUN, sp = span(cx, za + RUN / 2, hw, RUN / 2), y = YP - k * RISE; if (y <= sp.lo) break; lv.push(y); }
+    const n = lv.length, zEnd = PZS + n * RUN, top = [], t = [], X0 = Math.min(sx * xa, sx * xb), X1 = Math.max(sx * xa, sx * xb);
+    for (let k = 0; k < n; k++) {
+      const za = PZS + k * RUN, zb = za + RUN, up = k ? lv[k - 1] : YP;
+      top.push(X0, lv[k], za, X0, lv[k], zb, X1, lv[k], zb, X0, lv[k], za, X1, lv[k], zb, X1, lv[k], za);   // giron
+      quad(t, [X0, up, za], [X1, up, za], [X1, lv[k], za], [X0, lv[k], za], 0, 1);                      // contremarche
+      if (k === n - 1) quad(t, [X0, lv[k], zb], [X1, lv[k], zb], [X1, g(X1, zb) - 0.3, zb], [X0, g(X0, zb) - 0.3, zb], 0, 1);
+    }
+    if (n) { B.tris(P.pave, top, 0, 0, 0, 0, { jit: 0.02, up: true }); B.tris(P.stoneL, t, 0, 0, 0, 0, { jit: 0.03 }); }
+    if (n) m.platform(cx, (PZS + zEnd) / 2, hw, (zEnd - PZS) / 2, lv[0], 0, { low: true, yAt: (lx, lz) => lv[Math.min(n - 1, Math.max(0, Math.floor((lz + (zEnd - PZS) / 2) / RUN)))] });
+    // échiffre extérieure : du pavillon au pied de l'escalier, dessus rampant 1 m au-dessus des marches
+    const ex = sx * (PXW + 0.3), rk = (z) => (z <= PZS ? YP : YP - (RISE * (z - PZS)) / RUN), zs = [-25];
+    for (let z = PZS; z < zEnd + 0.3; z += 2.1) zs.push(Math.min(z, zEnd + 0.3)); if (zs[zs.length - 1] < zEnd + 0.3) zs.push(zEnd + 0.3);
+    for (let k = 1; k < zs.length; k++) {
+      const za = zs[k - 1], zb = zs[k], c = [[ex - 0.3, za], [ex + 0.3, za], [ex + 0.3, zb], [ex - 0.3, zb]], tt = [];
+      const tp = c.map(([x, z]) => [x, Math.max(rk(z), g(x, z)) + 1, z]), bt = c.map(([x, z]) => [x, g(x, z) - 0.4, z]);
+      tt.push(...tp[0], ...tp[2], ...tp[1], ...tp[0], ...tp[3], ...tp[2]);
+      for (let q = 0; q < 4; q++) { const r = (q + 1) % 4, mx = (c[q][0] + c[r][0]) / 2 - ex, mz = (c[q][1] + c[r][1]) / 2 - (za + zb) / 2; quad(tt, bt[q], bt[r], tp[r], tp[q], mx, mz); }
+      B.tris(P.stoneD, tt, 0, 0, 0, 0, { jit: 0.03, up: true });
+      const sp = span(ex, (za + zb) / 2, 0.3, (zb - za) / 2); m.collide.box(ex, (za + zb) / 2, 0.3, (zb - za) / 2, 0, sp.lo - 0.4, Math.max(rk(za), sp.hi) + 1);
+    }
   }
-  for (const sx of [-1, 1]) {                                                  // garde-corps du belvédère (ouvert au centre)
-    const sp = span(sx * 20, 9.4, 11, 0.55), b = sp.lo - 0.3, t = sp.hi + 1.3;
-    B.box(P.stoneD, 22, t - b, 1.1, sx * 20, b, 9.4); m.collide.box(sx * 20, 9.4, 11, 0.7, 0, b, t);
+  if (B.hi) {                                                                   // joints du dallage (2 cm de relief)
+    for (let i = 0; i < 11; i++) { const z = -84 + i * 9; B.box(P.paveD, z < PZS ? 2 * PXW - 1 : 2 * PXT - 1, 0.02, 0.9, 0, YP, z, 0, { jit: 0 }); }
+    for (const x of [-10, 0, 10]) B.box(P.paveD, 0.9, 0.02, PZF - PZ0 - 2, x, YP, (PZ0 + PZF) / 2, 0, { jit: 0 });
+    for (const x of [-20, 20]) B.box(P.paveD, 0.9, 0.02, PZS - PZ0 - 2, x, YP, (PZ0 + PZS) / 2, 0, { jit: 0 });
   }
-  for (const sx of [-1, 1]) for (let i = 0; i < 4; i++) {                     // statues dorées sur leurs socles
-    const x = sx * 27, z = -62 + i * 13, sp = span(x, z, 0.9, 0.9), b = sp.lo - 0.3, t = sp.hi + 0.06 + 2.6;
-    B.box(S, 1.8, t - b, 1.8, x, b, z); B.statue(P.gold, x, t, z, 3.6, -sx * Math.PI / 2); m.collide.circle(x, z, 1.2, b, t + 3.6);
+  for (const sx of [-1, 1]) for (let i = 0; i < 4; i++) {                     // statues dorées sur leurs socles (sur le parvis)
+    const x = sx * 27, z = -62 + i * 13, sp = span(x, z, 0.9, 0.9), b = sp.lo - 0.3, t = YP + 2.6;
+    B.box(S, 1.8, t - b, 1.8, x, b, z); B.statue(P.gold, x, t, z, 3.6, -sx * Math.PI / 2); m.collide.circle(x, z, 1.2, -1e3, t + 3.6, { over: YP });
   }
   for (const sx of [-1, 1]) {
     // ---- pavillon de tête : rez-de-chaussée au sol le plus haut de l'emprise, soubassement jusqu'au plus bas ----
     const px = sx * 45, pz = -47, sp = span(px, pz, 13.5, 22), PY = sp.hi, b = sp.lo - 0.5 - PY;
-    const gd = g(px - sx * 13.6, pz - 6) - PY;                                 // seuil de la porte côté parvis
+    const gd = YP - PY;                                                         // seuil de la porte côté parvis (de plain-pied)
     const ss = span(px - sx * 10, pz + 24.5, 2.5, 2.5), sb = ss.lo - 0.3 - PY, st = ss.hi + 6 - PY;   // socle d'Apollon / Hercule
     B.group(px, PY, pz, 0, () => {
       B.box(S, 27, 32 - b, 44, 0, b, 0); B.box(P.stone, 28, 1.2, 45, 0, 32, 0); B.box(S, 25, 2.4, 42, 0, 33.2, 0);
@@ -171,6 +198,15 @@ export function buildTrocadero(m) {
     m.collide.box(FX, zc, 23, hd, 0, b, w + 0.8);
   }
   if (B.hi) { const [a] = basins, l = basins[basins.length - 1]; B.box(P.stoneL, 46, 0.8, 1.2, FX, a.w, a.za + 0.6, 0, { jit: 0.02 }); B.box(P.stoneL, 46, 0.8, 1.2, FX, l.w, l.zb - 0.6, 0, { jit: 0.02 }); }
+  else { const [a] = basins; B.box(P.stoneL, 46, 0.8, 1.2, FX, a.w, a.za + 0.6, 0, { jit: 0.02 }); for (const sx of [-1, 1]) B.box(P.stoneL, 1.2, 0.8, a.zb - a.za, FX + sx * 22.4, a.w, (a.za + a.zb) / 2, 0, { jit: 0.02 }); }
+  // Bassin de tête : posé au-dessus du sol le plus haut de son emprise, il dominait de 2,3 à 3 m le sol en contrebas de
+  // ses bords (le relief se creuse au milieu et vers l'aval). Talus engazonné (pente 2/3) contre ses trois côtés libres,
+  // dessus à 0,3 m sous le haut de la margelle : 0,6 m de pierre visible au plus. Il se prolonge en quart de cône aux
+  // deux angles aval, jamais par-dessus le gradin suivant. Le talus se parcourt à pied (plateformes basses).
+  {
+    const a = basins[0], tal = talus(B, P.gazon, g, FX - 23, FX + 23, a.za, a.zb, () => a.w + 0.5, 1 / 1.5, (px, pz, sd) => sd !== 'z1' || px <= FX - 23 || px >= FX + 23);
+    for (const b of tal.bands) m.platform(b.x, b.z, b.hw, b.hd, b.top, 0, { low: true, yAt: (lx, lz) => tal.yAt(b.x + lx, b.z + lz) });
+  }
   const waterAt = (z) => { for (const q of basins) if (z <= q.zb) return q.w + 0.08; return basins[basins.length - 1].w + 0.08; };
   for (const sx of [-1, 1]) {                                                  // statues des canons (or / bronze) sur socle
     const x = FX + sx * 25.4, ss = span(x, 47, 2, 2), b = ss.lo - 0.3, t = ss.hi + 4.4;

@@ -12,12 +12,21 @@ export const TUNNEL_MIN = -4.0; // profondeur à partir de laquelle une route `t
 /** Demi-largeur praticable d'un tablier ou d'une trémie (chaussée + trottoirs ou accotement). */
 export const deckHalf = (r) => r._hw + r._sw + (r._sw > 0 ? 0.55 : 0.8); // (les trottoirs des routes dénivelées sont bornés dans roadnet.js)
 
+/**
+ * Sol évidé au-dessus des chaussées dénivelées dès qu'elles descendent de VOID_MIN sous le relief (et non plus seulement
+ * là où un quad de 14 m est en moyenne à 0,3 m sous le sol) : le maillage du sol est 3 à 7,5 cm sous le relief, une
+ * chaussée (2,4 cm) ou un marquage (4,2 cm) plus bas que ~5 cm sous le relief disparaissait sous le sol au pied des
+ * rampes de trémie (Toulouse : marquages effacés sur des dizaines de mètres). streets.js y pose murets et couronnement
+ * (voidedAt).
+ */
+export const VOID_MIN = 0.05;
+
 const GAP = 3.0; // deux surfaces à moins de 3 m d'écart vertical se raccordent (carrefour, pied de rampe) ; au-delà : deux niveaux
 
 export function createLevels(ctx, net) {
   // --- quads par segment des routes dénivelées : coins (gauche a, gauche b, droite b, droite a), élévations, nature, axe, route
   const q = [], qw = []; // qw : demi-largeur, distance du début du quad au bout libre de la route (début), idem (fin)
-  const voidQuads = [];
+  const voidQuads = [], voidRuns = new Map(); // voidRuns : indice de route -> [s0, s1, …] évidés
   const pa = { _k: 0 }, pb = { _k: 0 }, pc = { _k: 0 };
   for (const r of net.roads) {
     if (!r._ele) continue;
@@ -36,11 +45,18 @@ export function createLevels(ctx, net) {
         const cax = pa.x, caz = pa.z, cbx = pb.x, cbz = pb.z;
         q.push(0, 0, 0, 0, 0, 0, 0, 0, ea, eb, kind, cax, caz, cbx, cbz, r._i);
         qw.push(W, 0, 0);
-        // la tranchée ouverte évide le sol (un peu plus large : murs de soutènement compris)
-        if (kind === K_TRENCH && em < -0.3) {
-          const l = Math.hypot(cbx - cax, cbz - caz) || 1, dx = (cbx - cax) / l, dz = (cbz - caz) / l, g = W + 0.45, ext = 0.6;
-          const x0 = cax - dx * ext, z0 = caz - dz * ext, x1 = cbx + dx * ext, z1 = cbz + dz * ext;
+        // la tranchée ouverte évide le sol (un peu plus large : murs de soutènement compris), sur la partie du quad où la
+        // chaussée est sous le relief (élévation linéaire le long du quad), dès VOID_MIN de profondeur
+        if (kind !== K_TUNNEL && Math.min(ea, eb) < -VOID_MIN) {
+          const t0 = ea < -0.02 ? 0 : (ea + 0.02) / (ea - eb), t1 = eb < -0.02 ? 1 : (ea + 0.02) / (ea - eb);
+          // bouts intérieurs (la chaussée continue plus bas que VOID_MIN) prolongés d'une demi-largeur : pas de coin de sol
+          // resté plein à l'extérieur d'un virage de la rampe entre deux quads
+          const l = Math.hypot(cbx - cax, cbz - caz) || 1, dx = (cbx - cax) / l, dz = (cbz - caz) / l, g = W + 0.45;
+          const e0 = t0 === 0 && ea < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6, e1 = t1 === 1 && eb < -VOID_MIN ? Math.max(0.6, g / 2) : 0.6;
+          const x0 = cax + (cbx - cax) * t0 - dx * e0, z0 = caz + (cbz - caz) * t0 - dz * e0, x1 = cax + (cbx - cax) * t1 + dx * e1, z1 = caz + (cbz - caz) * t1 + dz * e1;
           voidQuads.push([[x0 + dz * g, z0 - dx * g], [x1 + dz * g, z1 - dx * g], [x1 - dz * g, z1 + dx * g], [x0 - dz * g, z0 + dx * g]]);
+          let vr = voidRuns.get(r._i); if (!vr) voidRuns.set(r._i, (vr = []));
+          vr.push(sa + (sb - sa) * t0 - e0, sa + (sb - sa) * t1 + e1);
         }
       }
     }
@@ -154,6 +170,8 @@ export function createLevels(ctx, net) {
   }
   return {
     layer, voidQuads, count: nQ, trenchDepth, trenches: voidQuads.length,
+    /** La portion [a, b] de la route d'indice ri passe-t-elle sur du sol évidé (voir VOID_MIN) ? */
+    voidedAt(ri, a, b) { const v = voidRuns.get(ri); if (v) for (let i = 0; i < v.length; i += 2) if (a < v[i + 1] && b > v[i]) return true; return false; },
     /** Hauteur de la surface du réseau dénivelé la plus proche de yRef (rendu des chaussées), ou yRef s'il n'y en a pas. */
     near(x, z, yRef) { const h = layer(x, z, baseHeightAt(x, z), yRef + 0.3); return h === undefined || Math.abs(h - yRef) > 1.2 ? yRef : h; },
     /** Débogage : quads qui couvrent (x, z) -> [{ road, e, w, kind }]. */

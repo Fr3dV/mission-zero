@@ -1,5 +1,5 @@
-// Tests purs de l'assise sur le relief : bâtiments (footing, buildings.js), travées de rez-de-chaussée (bayMode,
-// facade.js), mobilier (furnitureFit et cisaillement de Geo, props.js).
+// Tests purs de l'assise sur le relief : bâtiments (footing, buildings.js), grille d'étages et travées du niveau de rue
+// (streetTop, bayPlan, facade.js), stores de terrasse (awningY, terraces.js), mobilier (furnitureFit, Geo, props.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
@@ -8,9 +8,10 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 // buildings.js / props.js importent '@shared/terrain.js' (carte d'import du navigateur) : même correspondance pour Node
 register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { if (s.startsWith('@shared/')) return n(${JSON.stringify(pathToFileURL(ROOT).href)} + 'shared/' + s.slice(8), c); return n(s, c); }`));
-const { footing, FOOT_TOL, FOOT_TOL_TALL, FOOT_PLINTH_T, footTol, footPlinth } = await import('./buildings.js');
+const { footing, FOOT_TOL, FOOT_UP, FOOT_KEEP, FOOT_MARGIN, footTol, footPlinth } = await import('./buildings.js');
 const F = await import('./facade.js');
-const { bayMode, bayLayout, SHOP_DROP, LOWER_LEVEL, LOW_MIN, LOW_MIN_HOUSE, LOW_SHOP, LOW_AWNING, SHOP_CAP, SHOP_CLEAR, AWNING_CLEAR } = F;
+const { STREET_MIN, STREET_MIN_HOUSE, SHOP_MIN, AWNING_CLEAR, streetMin } = F;
+const { awningY, AWN_EDGE } = await import('./terraces.js');
 const { furnitureFit, FURN_TOL, Geo } = await import('./props.js');
 
 // reliefs d'essai : plan incliné, cuvette, et grille bilinéaire de 30 m comme shared/terrain.js (pentes jusqu'à ~18 %,
@@ -32,17 +33,16 @@ function groundRange(H, x, z, w, d, c, s) {
   return { hi, lo };
 }
 
-test('footing : rez-de-chaussée enterré d\'au plus la tolérance côté amont, aucun vide sous les murs', () => {
+test('footing : base au sol du centre, relevée d\'au plus ce qu\'il faut pour enterrer l\'amont d\'au plus tol ; aucun vide sous les murs', () => {
   const cases = [[plane(0.12, 0, 35), 40, 12], [plane(0.05, -0.08), 25, 60], [bowl, 20, 20], [plane(0, 0, 3), 15, 15], [plane(0.3, 0.1), 8, 8]];
-  for (const tol of [FOOT_TOL, FOOT_TOL_TALL]) for (const [H, w, d] of cases) for (const rot of [0, 0.4, Math.PI / 2, 2.2]) {
+  for (const tol of [FOOT_TOL, 1.5, FOOT_UP]) for (const [H, w, d] of cases) for (const rot of [0, 0.4, Math.PI / 2, 2.2]) {
     const c = Math.cos(rot), s = Math.sin(rot), f = footing(H, 7, -3, w, d, c, s, undefined, tol), r = groundRange(H, 7, -3, w, d, c, s);
     assert.ok(r.hi - f.base <= tol + 0.02, `enterré de ${(r.hi - f.base).toFixed(2)} m (${w}×${d}, rot ${rot}, tol ${tol})`);
     assert.ok(f.base <= f.hi + 1e-6 && f.base >= f.lo - 1e-6, 'base dans la plage du sol');
     assert.ok(f.base >= H(7, -3) - 1e-9, 'jamais sous le sol au centre (assise d\'avant le relief)');
-    assert.ok(f.bottom <= r.lo - 0.5, `vide sous le socle : bas ${f.bottom.toFixed(2)}, sol ${r.lo.toFixed(2)}`); // murs ≥ 0,5 m sous le point bas réel
+    assert.ok(f.bottom <= r.lo - 0.5, `vide sous le socle : bas ${f.bottom.toFixed(2)}, sol ${r.lo.toFixed(2)}`);
   }
   // grille de relief (pentes jusqu'à ~18 %) : l'échantillonnage (pas ≤ 5 m) peut manquer une crête entre deux points ; l'écart reste faible
-  // (en jeu, mesuré en échantillonnage dense sur tous les bâtiments de Paris et Toulouse : voir l'audit r2-vbat)
   let worst = 0;
   for (let k = 0; k < 400; k++) {
     const x = ((k * 37) % 200) - 100, z = ((k * 53) % 200) - 100, w = 6 + (k % 9) * 7, d = 6 + ((k * 5) % 7) * 6, rot = k * 0.37;
@@ -52,43 +52,41 @@ test('footing : rez-de-chaussée enterré d\'au plus la tolérance côté amont,
     assert.ok(f.bottom <= r.lo, `vide sous le socle : bas ${f.bottom.toFixed(2)}, sol ${r.lo.toFixed(2)}`);
   }
   assert.ok(worst <= FOOT_TOL + 0.25, `grille : enterré de ${worst.toFixed(2)} m`);
-  // terrain plat : base = sol, rien d'enterré, pas de drapeau de pente
   const f = footing(plane(0, 0, 3), 0, 0, 20, 10, 1, 0);
   assert.equal(f.base, 3); assert.equal(f.bottom, 2); assert.equal(f.sloped, false);
-  // pente faible (amont à moins de tol au-dessus du centre) : la base reste au centre, comme avant le relief
-  const g = footing(plane(0.02, 0, 5), 0, 0, 20, 10, 1, 0); // sol de 4,8 à 5,2
+  const g = footing(plane(0.02, 0, 5), 0, 0, 20, 10, 1, 0); // sol de 4,8 à 5,2 : amont à moins de tol, la base reste au centre
   assert.equal(g.base, 5); assert.equal(g.sloped, true);
-  // pente forte : la base ne monte que de ce qu'il faut (amont enterré de tol exactement), pas jusqu'au point haut
-  const t = footing(plane(0.1, 0), 0, 0, 20, 10, 1, 0, undefined, FOOT_TOL_TALL); // sol de −1 à 1
-  assert.ok(Math.abs(t.base - (1 - FOOT_TOL_TALL)) < 1e-9, `base ${t.base}`);
+  const t = footing(plane(0.1, 0), 0, 0, 20, 10, 1, 0, undefined, FOOT_TOL); // sol de −1 à 1 : base relevée juste de ce qu'il faut
+  assert.ok(Math.abs(t.base - (1 - FOOT_TOL)) < 1e-9, `base ${t.base}`);
+  assert.equal(footing(plane(0.1, 0), 0, 0, 20, 10, 1, 0, undefined, 1.5).base, 0); // amont à moins de tol : au centre
 });
 
-test('footTol : tolérance selon le rez-de-chaussée dessiné (immeubles 4,4 m, maisons et petits bâtiments)', () => {
-  assert.equal(footTol(4.4), FOOT_TOL_TALL); assert.equal(footTol(3.3), FOOT_TOL); assert.equal(footTol(2.9), FOOT_TOL);
-  assert.ok(FOOT_TOL_TALL < 1, 'au plus 1 m d\'enfouissement amont (critère : ≤ 100 bâtiments au-delà de 1 m)');
-  // le miroir JS de mzLayout / mzRoof : immeuble parisien de 20 m → rez-de-chaussée de 4,4 m ; maison toulousaine → 2,9 m
-  assert.equal(F.rdcOf(20, 1), 4.4); assert.equal(F.rdcOf(8, 1), 3.3); assert.equal(F.rdcOf(9, 6.05), 2.9); assert.equal(F.rdcOf(12, 5.05), 4.4);
-  // porte d'un immeuble sur le trottoir amont le plus haut : encore ≥ 2,1 m sous l'entablement (rdc − 0,35)
-  assert.ok(4.4 - 0.35 - (FOOT_TOL_TALL + 0.1) >= 2.1);
-});
-
-test('footing : socle plafonné (styles ≥ 5) — ni enfouissement ni socle au-delà de l\'assise au centre', () => {
-  assert.equal(footPlinth(1), Infinity); assert.equal(footPlinth(0), Infinity); assert.equal(footPlinth(5.05), FOOT_PLINTH_T); assert.equal(footPlinth(6.1), FOOT_PLINTH_T);
-  const head = (H, x, z, w, d, c, s) => { const r = groundRange(H, x, z, w, d, c, s), gc = H(x, z); return { bur: r.hi - gc, pl: gc - r.lo }; };
-  let changed = 0;
+test('footTol / footPlinth : enfouissement amont borné (2,4 m, moins pour les petits bâtiments), aucun plafond de socle', () => {
+  assert.equal(footTol(3), FOOT_TOL); assert.equal(footTol(2.9, 6.05), FOOT_TOL); assert.equal(footTol(30, 6.05), FOOT_UP);
+  assert.ok(Math.abs(footTol(4, 6.05) - (4 - FOOT_KEEP)) < 1e-9);
+  // hors maisons : au plus rdc − STREET_MIN − marge (1,9 m sous un rez-de-chaussée de 4,4 m, 0,8 m sous un rez-de-chaussée de 3,3 m)
+  assert.ok(Math.abs(footTol(30, 1) - (4.4 - STREET_MIN - FOOT_MARGIN)) < 1e-9 && Math.abs(footTol(7, 2) - (3.3 - STREET_MIN - FOOT_MARGIN)) < 1e-9);
+  assert.ok(FOOT_MARGIN >= 0.0625, 'marge ≥ pas des demi-flottants de la texture de relief à 100 m');
+  for (const sr of [0, 1, 2, 3, 4, 5.05, 6.05, 7.05, 9.1]) for (let he = 2.5; he < 40; he += 0.1) {
+    const t = footTol(he, sr);
+    assert.ok(t >= FOOT_TOL - 1e-9 && t <= FOOT_UP + 1e-9);
+    assert.ok(he - t >= Math.min(he - FOOT_TOL, FOOT_KEEP) - 1e-9, `petit bâtiment trop enterré (he ${he.toFixed(1)}, tol ${t})`);
+    if (sr <= 5.5) assert.ok(t <= Math.max(FOOT_TOL, F.layoutOf(he, sr).rdc - STREET_MIN - FOOT_MARGIN) + 1e-9, `style ${sr}, he ${he.toFixed(1)} : tol ${t}`);
+  }
+  // la grille d'étages porte l'amont : la ligne T de la rue la plus haute (base + tol) reste sous l'égout, porte comprise
+  for (const [h, sr] of [[20, 1], [12, 0], [8, 1], [9, 6.05], [6, 6.05], [14, 7.05], [12, 5.05]]) {
+    const he = F.heOf(h, sr), { rdc, fH } = F.layoutOf(he, sr), t = footTol(he, sr), T = F.streetTop(t, rdc, fH, he, sr);
+    assert.ok(T - t >= streetMin(sr) - 1e-9 || T === he, `h ${h} style ${sr} : niveau de rue ${T - t}`);
+    if (sr <= 5.5) assert.equal(T, rdc, `h ${h} style ${sr} : l'amont ne fait jamais sauter le niveau de rue d'un étage`);
+  }
+  for (const sr of [0, 1, 4, 5.05, 6.1, 7.05, 9.1]) assert.equal(footPlinth(sr), Infinity);
+  // sans plafond, le socle aval ne dépasse celui de l'assise au centre que du dénivelé que tol ne couvre pas
   for (let k = 0; k < 300; k++) {
     const x = ((k * 37) % 200) - 100, z = ((k * 53) % 200) - 100, w = 6 + (k % 9) * 7, d = 6 + ((k * 5) % 7) * 6, rot = k * 0.37, c = Math.cos(rot), s = Math.sin(rot);
-    const H = (k % 3) ? grid : plane(0.04 + 0.02 * (k % 5), 0.01 * (k % 4));
-    for (const tol of [FOOT_TOL, FOOT_TOL_TALL]) {
-      const f = footing(H, x, z, w, d, c, s, undefined, tol, FOOT_PLINTH_T), r = groundRange(H, x, z, w, d, c, s), h0 = head(H, x, z, w, d, c, s);
-      const bur = r.hi - f.base, pl = f.base - r.lo;
-      assert.ok(bur <= h0.bur + 1e-9, `enfouissement accru : ${bur.toFixed(2)} > ${h0.bur.toFixed(2)}`);
-      assert.ok(pl <= Math.max(h0.pl, FOOT_PLINTH_T) + 0.25, `socle accru au-delà du seuil : ${pl.toFixed(2)} (centre ${h0.pl.toFixed(2)})`);
-      if (f.base > H(x, z) + 1e-6) changed++;
-    }
+    const H = (k % 3) ? grid : plane(0.04 + 0.02 * (k % 5), 0.01 * (k % 4)), tol = [FOOT_TOL, 1.5, FOOT_UP][k % 3];
+    const f = footing(H, x, z, w, d, c, s, undefined, tol), gc = H(x, z);
+    assert.ok(f.base - f.lo <= Math.max(gc - f.lo, f.hi - f.lo - tol) + 1e-9);
   }
-  assert.ok(changed > 20, 'le relèvement agit encore (enfouissement réduit) sous le seuil de socle');
-  assert.ok(FOOT_PLINTH_T < 2, 'socles de plus de 2 m : pas plus qu\'avec l\'assise au centre');
 });
 
 test('footing : point haut entre deux échantillons (pas ≤ 5 m)', () => {
@@ -105,41 +103,158 @@ test('footing : sol aux 4 coins relatif à la base (repère local : X = (c, −s
   assert.deepEqual(g, [-1.7, 0.3, 0.3, -1.7]);
 });
 
-test('bayMode : travée au sol, soubassement traité, niveau bas', () => {
-  assert.equal(bayMode(0), 0); assert.equal(bayMode(-0.3), 0); assert.equal(bayMode(-SHOP_DROP + 0.01), 0);
-  assert.equal(bayMode(-SHOP_DROP - 0.01), 1); assert.equal(bayMode(-LOWER_LEVEL + 0.01), 1);
-  assert.equal(bayMode(-LOWER_LEVEL - 0.01), 2); assert.equal(bayMode(-8), 2);
-  assert.ok(SHOP_DROP <= 1.2 && SHOP_DROP < LOWER_LEVEL);
-});
-
-test('bayLayout : niveau de rue ni écrasé ni étiré, étages bas alignés sur toute la façade', () => {
-  for (const [fH, sr] of [[3.05, 1], [2.9, 0], [3.4, 3], [2.8, 6.05], [2.8, 7.05]]) {
-    const house = sr > 5.5, fl = F.lowStorey(fH);
-    for (let D = LOWER_LEVEL + 0.001; D < 25; D += 0.05) {
-      const b = bayLayout(-D, fH, sr);
-      assert.equal(b.mode, 2);
-      // le niveau de rue occupe [LOW_MIN, LOW_MIN + un étage) ; les étages bas font exactement fl (lignes communes à la façade)
-      assert.ok(b.ls >= (house ? LOW_MIN_HOUSE : LOW_MIN) - 1e-9 && b.ls < (house ? LOW_MIN_HOUSE : LOW_MIN) + fl + 1e-9, `niveau de rue ${b.ls} (D ${D})`);
-      assert.ok(Math.abs(b.ls + b.k * b.fl - D) < 1e-9 && b.fl === fl);
-      if (b.shop) {
-        assert.ok(!house && b.ls >= LOW_SHOP);
-        assert.ok(b.shopTop <= SHOP_CAP + 1e-9 && b.shopTop >= LOW_SHOP, `devanture ${b.shopTop}`);   // jamais étirée (≤ 4,6 m)
-        assert.ok(b.shopTop - 1.25 >= 2.3, 'hauteur libre sous l\'enseigne ≥ 2,3 m (porte de 2,25 m)');  // jamais écrasée
-        if (b.awning) assert.ok(b.shopTop >= LOW_AWNING && b.shopTop - 1.25 - 0.75 >= 2.3 - 1e-9, 'store au-dessus de 2,3 m');
-      } else assert.ok(house || b.ls < LOW_SHOP);
+test('streetTop : ligne de la grille d\'étages, la plus basse qui laisse un niveau de rue complet', () => {
+  for (const [rdc, fH, he, sr] of [[4.4, 3.05, 20, 0], [4.4, 2.9, 14, 1], [3.3, 3.0, 8, 3], [2.9, 2.8, 8.5, 6.05], [2.9, 2.8, 14, 7.05], [4.4, 3.1, 12, 5.05]]) {
+    const m = streetMin(sr), l = F.lowStorey(fH);
+    for (let f = -14; f < 4; f += 0.01) {
+      const T = F.streetTop(f, rdc, fH, he, sr);
+      const onGrid = Math.abs(T - rdc) < 1e-9 || T === he || (T > rdc && Math.abs(((T - rdc) / fH) - Math.round((T - rdc) / fH)) < 1e-9) || (T <= 0 && Math.abs(T / l - Math.round(T / l)) < 1e-9);
+      assert.ok(onGrid, `T ${T} hors de la grille (f ${f})`);
+      assert.ok(T - f >= m - 1e-9 || T === he, `niveau de rue écrasé : ${T - f} (f ${f})`);
+      const below = F.lineBelow(T, rdc, fH);
+      if (T !== he && Math.abs(T - rdc) > 1e-9 && T !== 0) assert.ok(below - f < m + 1e-9, `pas minimal : ${below} − ${f}`);
+      if (T < rdc) assert.ok(T - f < m + l + 1e-9, `niveau de rue étiré : ${T - f}`);
+      if (Math.abs(T - rdc) < 1e-9) assert.ok(T - f < m + rdc + 1e-9, `niveau de rue étiré : ${T - f}`);
+      if (T > rdc) assert.ok(T - f < m + Math.max(fH, 0.5) + 1e-9, `niveau de rue étiré : ${T - f}`);
     }
   }
-  // grand dénivelé : plusieurs étages bas, jamais un seul niveau de 8-16 m
-  const deep = bayLayout(-16.4, 3.0, 7.05); assert.ok(deep.k >= 4 && deep.ls < 6, JSON.stringify(deep));
-  // mode 0 côté amont : pas de store au-dessus d'un trottoir montant, pas de devanture sous 1,9 m de hauteur libre
-  // (bord bas du store en volume : rdc − 1,9 au-dessus de la base)
-  for (let g = 0.01; g < 1; g += 0.01) for (const rdc of [3.3, 4.4]) { const b = bayLayout(g, 3, 1, rdc); if (b.awning) assert.ok(rdc - 1.9 - g >= AWNING_CLEAR - 1e-9); if (b.shop) assert.ok(rdc - 1.25 - g >= SHOP_CLEAR - 1e-9); }
-  assert.equal(bayLayout(0.5, 3, 1, 4.4).awning, false);
-  assert.equal(bayLayout(0.2, 3, 1, 4.4).awning, true);
-  assert.equal(bayLayout(0.1, 3, 5.05, 3.3).awning, false); // petit bâtiment : pas de store au-dessus d'un trottoir montant
-  assert.equal(bayLayout(0.5, 3, 5.05, 3.3).shop, false); // 3,3 − 1,25 − 0,5 < SHOP_CLEAR
-  assert.equal(bayLayout(0.9, 3, 1, 4.4).shop, true);
-  assert.ok(4.4 - 1.25 - (FOOT_TOL_TALL + 0.1) >= SHOP_CLEAR);
+});
+
+test('streetTop : un niveau de rue se raccourcit jusqu\'à STREET_MIN avant de changer de ligne (pas de saut d\'étage pour 30 cm de pente)', () => {
+  assert.ok(STREET_MIN >= 2.4 && STREET_MIN_HOUSE >= 2.3 && STREET_MIN < 2.6, 'porte de 2 m sous l\'entablement');
+  // rez-de-chaussée de 3,3 m (bâtiments bas) et de 4,4 m, maisons : montée de 0 à rdc − m sous la travée → rdc
+  for (const [rdc, fH, he, sr] of [[3.3, 4.0, 7.3, 2], [3.3, 2.6, 8.5, 0], [4.4, 3.05, 20, 1], [3.3, 3.5, 6.8, 5.05], [2.9, 2.8, 5.7, 6.05]]) {
+    for (let k = 0; k / 100 <= rdc - streetMin(sr) - 1e-9; k++) { const f = k / 100; assert.equal(F.streetTop(f, rdc, fH, he, sr), rdc, `rdc ${rdc} style ${sr}, montée ${f.toFixed(2)}`); }
+  }
+  // cas du contre-audit (bâtiments de 2 niveaux, montée de 0,24 à 0,7 m) : plus de devanture de 7 m, l'étage reste
+  for (const f of [0.24, 0.32, 0.35, 0.41, 0.5, 0.58, 0.7]) {
+    const P = F.bayPlan({ gM: f, gHi: f, gLo: f - 0.2, rdc: 3.3, fH: 4.0, he: 7.3, s: 2, sh0: 0.1, sh2: 0.2, nS: 4, si: 1, seed: 0.37, L: 21.6 });
+    assert.equal(P.T, 3.3); assert.equal(P.mode, 0); assert.ok(P.T - f <= 3.3 + 1e-9);
+  }
+  // petits bâtiments (égout sous rdc) : la ligne T ne descend jamais sous rdc à cause de l'égout (niveau de rue d'avant le relief)
+  for (const [rdc, he, sr] of [[3.3, 2.1, 0], [3.3, 2.7, 2], [3.22, 3.2, 6.05]]) for (let f = 0; f < 3; f += 0.05) assert.ok(F.streetTop(f, rdc, 3, he, sr) >= rdc - 1e-9);
+});
+
+// balayage des travées : sol le plus haut f et dénivelé sous la travée, toutes typologies, tous tirages de boutique
+function* bays() {
+  const types = [[20, 0], [20, 1], [12, 1], [8, 1], [16, 3], [9, 6.05], [6.5, 6.05], [14, 7.05], [12, 5.05], [7, 9.1]];
+  let n = 0;
+  for (const [h, s] of types) {
+    const he = F.heOf(h, s), { rdc, fH } = F.layoutOf(he, s);
+    for (let f = -12; f <= footTol(he, s) + 0.01; f += 0.07) for (const drop of [0, 0.3, 0.8, 1.5, 2.2]) for (const [sh0, sh2] of [[0.1, 0.2], [0.5, 0.7], [0.62, 0.95], [0.7, 0.3], [0.9, 0.5]]) {
+      const nS = 4, si = n++ % nS;
+      yield { h, s, he, rdc, fH, q: { gM: f - drop / 2, gHi: f, gLo: f - drop, rdc, fH, he, s, sh0, sh2, nS, si, seed: 0.37, L: 21.6 } };
+    }
+  }
+}
+
+test('bayPlan : aucun socle aveugle, ni vitrine sous le trottoir, ni store bas, ni niveau de rue écrasé', () => {
+  let shops = 0, awn = 0, lows = 0, compact = 0;
+  for (const { s, q } of bays()) {
+    const P = F.bayPlan(q), f = q.gHi, m = streetMin(s);
+    assert.ok(P.T - f >= m - 1e-9 || P.T === q.he, `niveau de rue ${P.T - f}`);
+    if (s <= 5.5) assert.ok(P.T <= q.rdc + 1e-9, `style ${s} : niveau de rue au-dessus de rdc (${P.T}, montée ${f.toFixed(2)})`);
+    // niveau de rue au plus m + l'intervalle de la grille qu'il traverse (rdc ou étage bas)
+    assert.ok(P.T - f <= m + (P.mode === 2 ? F.lowStorey(q.fH) : q.rdc) + 1e-9 || P.mode === 1, `niveau de rue étiré : ${(P.T - f).toFixed(2)} m`);
+    // socle aveugle : de la plus basse ouverture au sol le plus bas sous la travée (≤ 1,6 m jusqu'à 28 % de pente sur une
+    // travée de 5,4 m, ≤ 2,5 m au-delà)
+    assert.ok(P.lowest - q.gLo <= (q.gHi - q.gLo <= 1.5 ? 1.6 : 2.5) + 1e-9, `socle aveugle de ${(P.lowest - q.gLo).toFixed(2)} m (f ${f.toFixed(2)}, dénivelé ${(f - q.gLo).toFixed(1)}, style ${s})`);
+    if (q.gHi - q.gLo <= 0.8) assert.ok(P.lowest - q.gLo <= F.LOW_OPEN + 0.01, `socle aveugle ${P.lowest - q.gLo}`);
+    if (P.shop) {
+      shops++;
+      assert.equal(P.shopFoot, f); // la devanture descend jusqu'au trottoir le plus haut, jamais dessous
+      assert.ok(P.glassBottom >= f + 0.55 - 1e-9, 'vitrine sous le trottoir');
+      assert.ok(P.glassTop - P.glassBottom >= 1.2 - 1e-9, `vitrine écrasée : ${(P.glassTop - P.glassBottom).toFixed(2)} m`);
+      assert.ok(P.doorTop - f >= 1.95 - 1e-9 && P.doorTop <= P.T - 0.45 + 1e-9, `porte de ${(P.doorTop - f).toFixed(2)} m`);
+      assert.ok(P.T - f >= (P.compact ? F.SHOP_LOW : SHOP_MIN) - 1e-9 && s <= 5.5, 'devanture écrasée ou maison');
+      // devanture basse (niveau de rue raccourci par la pente) : sans enseigne ni store ; sinon enseigne sur la ligne T
+      if (P.compact) { compact++; assert.equal(P.sign.length, 0); assert.equal(P.awnLow, null); assert.ok(P.T - f < SHOP_MIN); }
+      else assert.ok(P.T - 1.25 - f >= 2.0, 'hauteur libre sous l\'enseigne ≥ 2 m');
+    }
+    if (P.awnLow !== null) { awn++; assert.ok(P.awnLow - (f + F.Y_WALK_F) >= 2.0, `store à ${(P.awnLow - f - F.Y_WALK_F).toFixed(2)} m du trottoir`); assert.equal(P.mode, 0); }
+    // rue qui monte en s'éloignant de la façade : le lambrequin (à AWN_OUT du mur) garde 2 m au-dessus du trottoir sous lui
+    for (const rise of [0.1, 0.26, 0.5]) {
+      const R = F.bayPlan({ ...q, gOut: f + rise });
+      if (R.awnLow !== null) assert.ok(R.awnLow - (f + rise + F.Y_WALK_F) >= 2.0, `lambrequin à ${(R.awnLow - f - rise - F.Y_WALK_F).toFixed(2)} m`);
+      else if (P.awnLow !== null) assert.ok(P.awnLow - (f + rise + F.Y_WALK_F) < 2.05, 'store retiré sans raison');
+    }
+    if (P.low) { lows++; assert.ok(P.low[0] >= q.gLo + 0.3 - 1e-9 && P.low[1] - P.low[0] >= 0.42 - 1e-9 && P.low[1] - P.low[0] <= 2.4 + 1e-9); }
+  }
+  assert.ok(shops > 1000 && awn > 200 && lows > 1000 && compact > 100, `couverture : ${shops} boutiques (${compact} basses), ${awn} stores, ${lows} baies basses`);
+  assert.ok(AWNING_CLEAR >= 2.0 + F.Y_WALK_F);
+});
+
+test('bayPlan : une seule grille d\'étages par bâtiment (linteaux et enseignes alignés d\'une travée à l\'autre)', () => {
+  const byB = new Map();
+  for (const { h, s, q } of bays()) {
+    const P = F.bayPlan(q), k = `${h}/${s}`;
+    let M = byB.get(k); if (!M) byB.set(k, (M = { lint: new Map(), sign: new Map() }));
+    for (const [top, y] of P.win) { const v = M.lint.get(top.toFixed(4)); if (v === undefined) M.lint.set(top.toFixed(4), y); else assert.ok(Math.abs(v - y) < 1e-6, `${k} : linteaux ${v} / ${y} sous la ligne ${top}`); }
+    for (const [top, y] of P.sign) { const v = M.sign.get(top.toFixed(4)); if (v === undefined) M.sign.set(top.toFixed(4), y); else assert.ok(Math.abs(v - y) < 1e-6, `${k} : enseignes ${v} / ${y}`); }
+    // les lignes elles-mêmes sont celles de la grille du bâtiment
+    for (const [top] of P.win) assert.ok(Math.abs(top - q.rdc) < 1e-9 || top === q.he || Math.abs(((top - q.rdc) / q.fH) - Math.round((top - q.rdc) / q.fH)) < 1e-6 || Math.abs(top / F.lowStorey(q.fH) - Math.round(top / F.lowStorey(q.fH))) < 1e-6, `${k} : ligne ${top}`);
+  }
+});
+
+// fonctions GLSL de COMMON traduites telles quelles en JS (float → let, vec4(…) → […], #define → constantes) : on
+// exécute le source même du shader, pas une copie
+function glslFns(names) {
+  const src = F.COMMON, defs = [...src.matchAll(/#define (MZ_\w+) ([-\d.]+)/g)];
+  const body = names.map((n) => {
+    const i = src.search(new RegExp(`\\b(?:float|vec4) ${n}\\(`)); assert.ok(i >= 0, n);
+    let k = src.indexOf('{', i), d = 0;
+    for (; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}' && --d === 0) break; }
+    return src.slice(i, k + 1);
+  }).join('\n')
+    .replace(/\b(?:float|vec4) (\w+)\(([^)]*)\)\s*\{/g, (_, n, a) => `function ${n}(${a.replace(/\bfloat\s+/g, '')}) {`)
+    .replace(/\bfloat\s+/g, 'let ').replace(/return vec4\(([^;]*)\);/g, 'return [$1];');
+  assert.ok(!/\b(?:vec[234]|float|step|mix|fract)\b/.test(body), 'GLSL non traduit');
+  const lib = 'const clamp = (x, a, b) => Math.min(Math.max(x, a), b), { max, min, floor, ceil, abs } = Math;';
+  return new Function(`${lib}\n${defs.map((m) => `const ${m[1]} = ${m[2]};`).join('\n')}\n${body}\nreturn { ${names.join(', ')} };`)();
+}
+
+test('shader : le GLSL (mzTop, mzBelow, mzLint, mzWin) calcule exactement streetTop, lineBelow, lintelOff, winLevels', () => {
+  const G = glslFns(['mzTop', 'mzBelow', 'mzLint', 'mzWin']);
+  const styOf = (r) => (r > 4.5 ? (r < 5.5 ? 1 : (r < 6.5 || r > 8.5) ? 2 : 4) : r); // fStyle (shader)
+  let n = 0;
+  for (const [h, sr] of [[20, 0], [20, 1], [12, 2], [8, 1], [16, 3], [11, 4], [9, 6.05], [6.5, 6.05], [3.4, 6.05], [14, 7.05], [12, 5.05], [7, 5.05], [7, 9.1], [3.3, 0], [2.6, 2]]) {
+    const he = F.heOf(h, sr), { rdc, fH } = F.layoutOf(he, sr), sty = styOf(sr);
+    for (let f = -12; f <= 4; f += 0.013) {
+      const T = F.streetTop(f, rdc, fH, he, sr);
+      assert.equal(G.mzTop(f, rdc, fH, he, sr), T, `mzTop (h ${h}, style ${sr}, f ${f})`);
+      assert.equal(G.mzBelow(T, rdc, fH), F.lineBelow(T, rdc, fH));
+      assert.equal(G.mzLint(T, rdc, sr, sty), F.lintelOff(T, rdc, sr));
+      for (const drop of [0, 0.4, 1.2, 2.6]) {
+        const w = F.winLevels(T, f, f - drop, rdc, fH, sr), g = G.mzWin(T, f, f - drop, rdc, fH, sr, sty);
+        assert.deepEqual(g, [w.y0, w.y1, w.l0, w.l1], `mzWin (h ${h}, style ${sr}, f ${f}, dénivelé ${drop})`);
+        n++;
+      }
+    }
+  }
+  assert.ok(n > 10000);
+  // le fragment se sert de ces fonctions (et des mêmes règles de boutique, de vitrine et de store que bayPlan)
+  const src = F.COMMON + F.FRAG_PARS + F.FRAG_MAIN;
+  for (const id of ['sTop = mzTop(gHi, rdc, fH, fHe, fStyleRaw)', 'mzWin(T, f, gLo, rdc, fH, fStyleRaw, fStyle)', 'mzBelow(T, rdc, fH)', 'T - f < MZ_SHOP_LOW', 'step(T - f, MZ_SHOP_MIN - 1e-4)', 'cmp > 0.5 ? T - 0.45 : T - 1.25, glassTop = cmp > 0.5 ? T - 0.62 : signY0 - 0.06, gBot = max(f + 0.55, glassTop - 4.4)',
+    'max(1.95, (cmp > 0.5 ? T - 0.45 : signY0 - 0.08) - f)', 'float sgnB = fBox(y, signY0, T - 0.52, ah) * (1.0 - cmp)', 'float hasAw = (1.0 - cmp) *',
+    'abs(mzTop(gHi, rdc, fH, fHe, fStyleRaw) - rdc) > 1e-3) discard', 'rdc - MZ_AW_LOW - max(gHi, gOut) < MZ_AW_CLEAR) discard', 'step(MZ_AW_CLEAR, T - MZ_AW_LOW - gOut)',
+    'fGndN(u0 + sw - ins, MZ_AW_OUT)', 'fGndN(u0 + sw - ins, kO)', 'MZ_LOW_OPEN']) assert.ok(src.includes(id), id);
+  assert.ok(F.COMMON.includes(`#define MZ_AW_OUT ${F.AWN_OUT.toFixed(2)}`));
+  for (const id of ['MZ_SHOP_DROP', 'MZ_LOWER', 'MZ_LOW_SHOP', 'MZ_SHOP_CAP', 'MZ_SHOP_CLEAR', 'MZ_LOW_MIN', 'bMode', 'lowLvl']) assert.ok(!src.includes(id), id);
+  assert.ok(F.COMMON.includes(`#define MZ_AW_CLEAR ${AWNING_CLEAR.toFixed(3)}`));
+  assert.ok(F.COMMON.includes(`#define MZ_STREET_MIN ${STREET_MIN.toFixed(2)}`) && F.COMMON.includes(`#define MZ_STREET_MIN_H ${STREET_MIN_HOUSE.toFixed(2)}`));
+});
+
+test('terrasses : store au-dessus du point le plus haut du trottoir sous lui (lambrequin ≥ 2 m)', () => {
+  const t = { fx: 0, fz: 0, dx: 1, dz: 0, nx: 0, nz: 1, width: 9, off: 0.11 }, out = 3.2;
+  for (const H of [plane(0.1, 0), plane(-0.12, 0.05), plane(0, -0.08), grid, plane(0, 0, 2)]) {
+    const y = awningY(H, t, out);
+    assert.ok(y >= H(0, 0) + t.off - 1e-9, 'jamais sous le pied de façade');
+    for (let s = -t.width / 2; s <= t.width / 2 + 1e-9; s += 0.25) for (let d = 0.05; d <= 0.05 + out + 1e-9; d += 0.25) {
+      const g = H(t.dx * s - t.nx * d, t.dz * s - t.nz * d) + t.off;
+      assert.ok(y + AWN_EDGE - g >= 2.0 + 0.11 - 0.06, `lambrequin à ${(y + AWN_EDGE - g).toFixed(2)} m (s ${s}, d ${d})`);
+    }
+  }
+  assert.ok(Math.abs(awningY(plane(0, 0, 2), t, out) - 2.11) < 1e-9); // plat : inchangé
 });
 
 test('furnitureFit : plan moyen exact sur un plan incliné, résidu sur une rupture de pente', () => {
