@@ -154,7 +154,8 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
     // ---------------- taxi libre : même module que le serveur, position fournie par getPos()
     [C.JOB_START](m) {
       const t = now(); // prime de pluie (contrat v7) : même ciel que le serveur, tiré de l'horloge locale
-      const res = jobs.jobStart(profile, session, { kind: m.kind, pos: pos(), city, now: t, rand, vehicleType: driving(state()), rain: WC.weatherAt(city, t) === 'rain' });
+      const res = jobs.jobStart(profile, session, { kind: m.kind, pos: pos(), city, now: t, rand, vehicleType: driving(state()), rain: WC.weatherAt(city, t) === 'rain',
+        event: m.kind === 'secours' ? m.event : undefined }); // missions de secours (lot D) : mêmes règles que le serveur
       if (!res.ok) return jobRefused(null, res);
       out(S.JOB, res.job);
     },
@@ -164,7 +165,8 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       if (!res.ok) return jobRefused(id ?? null, res);
       save();
       statsDirty = false;
-      out(S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null) });
+      out(S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null),
+        ...(res.kind === 'secours' ? { kind: 'secours', ev: res.ev.kind, done: res.done } : null) });
       sendProfile(res.delta, res.reason);
       if (res.delta) lb();
       sendJournal();

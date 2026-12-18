@@ -3,11 +3,14 @@
 // M / T / Tab sont seulement signalés (jamais consommés) : c'est l'interface qui les gère.
 // Contrat v6 : H = klaxon ('horn'), G = « Chiche ! » ('dare'), 1 à 4 = bulles express ('emote1'..'emote4') ;
 // au tactile, bouton klaxon (appui court = klaxon, appui long = roue des quatre bulles).
+// Camions pilotables : R = gyrophare et sirène ('siren'), croix directionnelle bas à la manette ; au tactile, bouton
+// sirène affiché seulement au volant d'un véhicule à gyrophare (spec.beacon).
 
 const EDGE_KEYS = {
   KeyF: 'vehicle', KeyE: 'interact', KeyC: 'camera', KeyM: 'map', KeyT: 'chat', Tab: 'menu', Space: 'jump',
   KeyH: 'horn', KeyG: 'dare', Digit1: 'emote1', Digit2: 'emote2', Digit3: 'emote3', Digit4: 'emote4',
   KeyP: 'photo', KeyN: 'track', // contrat v7 : mode photo, tracé (événements player:photo, player:track)
+  KeyR: 'siren', // camions pilotables : gyrophare + sirène du véhicule de service conduit (ctx.service.setSiren)
 };
 /** Textes des bulles express (k = 1..4), dans l'ordre du message réseau EMOTE. */
 export const EMOTE_LABELS = ['Chiche ?', 'Bravo !', 'Oups…', 'Suis-moi'];
@@ -103,7 +106,7 @@ export function createInput(ctx) {
   canvas?.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ------------------------------------------------------------------ tactile
-  let touchUI = null, touchHidden = false;
+  let touchUI = null, touchHidden = false, sirenBtn = null, sirenVis = false, sirenLit = false;
   const lookTouches = new Map();
   if (isTouch && ctx.uiRoot) touchUI = buildTouchUI();
   if (canvas) {
@@ -153,6 +156,10 @@ export function createInput(ctx) {
 .mzp-act{right:158px;bottom:92px;width:56px;height:56px}
 .mzp-horn{right:96px;bottom:166px;width:48px;height:48px;box-sizing:border-box;background:rgba(214,158,46,.5)}
 .mzp-horn svg{width:54%;height:54%}
+.mzp-siren{right:150px;bottom:160px;width:48px;height:48px;box-sizing:border-box;background:rgba(40,90,220,.55);display:none}
+.mzp-siren.vis{display:flex}
+.mzp-siren.lit{background:rgba(220,40,60,.72);box-shadow:0 0 14px rgba(80,140,255,.8)}
+.mzp-siren svg{width:56%;height:56%}
 .mzp-wheel{position:absolute;left:0;top:0;width:0;height:0;display:none}
 .mzp-wheel.on{display:block;animation:mzp-pop .12s ease-out}
 @keyframes mzp-pop{from{opacity:0}to{opacity:1}}
@@ -170,6 +177,7 @@ export function createInput(ctx) {
 .mzp-veh{right:86px;bottom:80px;width:60px;height:60px}
 .mzp-act{right:88px;bottom:148px;width:56px;height:56px}
 .mzp-horn{right:13px;bottom:156px;width:48px;height:48px}
+.mzp-siren{right:13px;bottom:212px;width:48px;height:48px}
 }
 `;
     root.appendChild(style);
@@ -201,6 +209,7 @@ export function createInput(ctx) {
       veh: '<svg viewBox="0 0 24 24"><path d="M3 16v-3l2.5-5.5h13L21 13v3M3 16h18M7 16v2M17 16v2M6 12h12"/></svg>',
       act: '<svg viewBox="0 0 24 24"><path d="M8 12V6a1.6 1.6 0 013.2 0v5M11.2 10V4.6a1.6 1.6 0 013.2 0V11M14.4 7a1.6 1.6 0 013.2 0v8a6 6 0 01-11 3.2L4 14.5a1.6 1.6 0 012.6-1.8L8 14"/></svg>',
       horn: '<svg viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10H4zM16 9.5a3.5 3.5 0 010 5M18.5 7a7 7 0 010 10"/></svg>',
+      siren: '<svg viewBox="0 0 24 24"><path d="M7 18v-6a5 5 0 0110 0v6M5 18h14M12 3v2M4.5 6l1.4 1.4M19.5 6l-1.4 1.4"/></svg>',
     };
     const mk = (cls, label, title, down, up) => {
       const b = document.createElement('div'); b.className = 'mzp-btn ' + cls; b.innerHTML = label; b.title = title; b.setAttribute('aria-label', title);
@@ -214,6 +223,8 @@ export function createInput(ctx) {
     mk('mzp-jump', ICON.jump, 'Saut / frein à main', () => { touch.jump = true; if (enabled()) fire('jump'); }, () => { touch.jump = false; });
     mk('mzp-veh', ICON.veh, 'Monter / descendre', () => { if (enabled()) fire('vehicle'); });
     mk('mzp-act', ICON.act, 'Interagir', () => { if (enabled()) fire('interact'); });
+    // gyrophare et sirène : visible seulement au volant d'un véhicule à gyrophare (voir update)
+    sirenBtn = mk('mzp-siren', ICON.siren, 'Gyrophare et sirène', () => { if (enabled()) fire('siren'); });
     // klaxon : appui court = klaxon ; appui long (350 ms) = roue des quatre bulles, on relâche sur une bulle pour l'envoyer
     const wheel = document.createElement('div'); wheel.className = 'mzp-wheel';
     const bubs = EMOTE_LABELS.map((txt, i) => {
@@ -285,6 +296,7 @@ export function createInput(ctx) {
     edge(4, 'camera');    // LB
     edge(0, 'jump');      // A / croix
     edge(12, 'horn');     // croix directionnelle, haut : klaxon
+    edge(13, 'siren');    // croix directionnelle, bas : gyrophare et sirène (véhicule de service)
     return {
       mx: dz(gp.axes[0] || 0), my: -dz(gp.axes[1] || 0),
       lx: dz(gp.axes[2] || 0), ly: dz(gp.axes[3] || 0),
@@ -327,6 +339,11 @@ export function createInput(ctx) {
       }
       // mode photo : les commandes tactiles mzp-* sont masquées (l'image doit être nue)
       if (touchUI) { const hide = !!ctx.player?.photo?.on; if (hide !== touchHidden) { touchHidden = hide; touchUI.style.display = hide ? 'none' : ''; if (hide) touchUI.cancel?.(); } }
+      if (sirenBtn) {
+        const vis = !!ctx.player?.vehicle?.spec?.beacon, lit = vis && !!ctx.service?.sirenOn;
+        if (vis !== sirenVis) { sirenVis = vis; sirenBtn.classList.toggle('vis', vis); }
+        if (lit !== sirenLit) { sirenLit = lit; sirenBtn.classList.toggle('lit', lit); }
+      }
       const gp = pollGamepad();
       // --- clavier
       const fwd = (k('KeyW', 'ArrowUp') ? 1 : 0) - (k('KeyS', 'ArrowDown') ? 1 : 0);

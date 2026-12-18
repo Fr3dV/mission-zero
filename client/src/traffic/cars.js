@@ -1809,8 +1809,8 @@ export function createCars(T) {
   /**
    * Véhicule de secours en intervention (secours.js) en (x, y, z), cap (fx, fz) : les voitures qui roulent dans le même
    * sens devant lui, à moins de `range` m et dans un couloir de 4,5 m de part et d'autre, se serrent à droite (écart
-   * réflexe de 1,2 m au plus, seulement s'il reste de la place sur leur chaussée) et roulent au pas (4 m/s) pendant
-   * `sec` s. Appelé quelques fois par seconde ; ne coûte rien sans véhicule de secours.
+   * réflexe de 1,2 m au plus, seulement s'il reste de la place sur leur chaussée) et roulent alors au pas (4 m/s) pendant
+   * `sec` s ; celles qui n'ont pas la place de se serrer gardent leur allure. Appelé quelques fois par seconde ; ne coûte rien sans véhicule de secours.
    */
   function giveWay(x, y, z, fx, fz, range, sec) {
     const rx = -fz, rz = fx;
@@ -1821,8 +1821,10 @@ export function createCars(T) {
       if (f < 1 || f > range) continue;
       const l = dx * rx + dz * rz;
       if (l > 4.5 || l < -4.5 || c.fx * fx + c.fz * fz < 0.5) continue;
-      if (c.giveT < sec) c.giveT = sec;
       if (c.dodgeTarget === 0 && c.phase === 0 && c.lc === 0 && c.merge === 0) { swerve(c, 1, x, z); if (c.dodgeTarget !== 0) c.swerveT = sec + 1; }
+      // au pas seulement si elle a pu se serrer : sans place pour s'écarter (rue étroite, file de droite pleine), elle
+      // garde son allure devant lui — avant, elle tombait à 4 m/s au milieu de sa voie et le camion du joueur la percutait
+      if (c.dodgeTarget > 0 && c.giveT < sec) c.giveT = sec;
     }
   }
 

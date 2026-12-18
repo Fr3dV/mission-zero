@@ -48,7 +48,7 @@ export const FEAT_OF = {
 // Messages client -> serveur
 export const C = {
   HELLO: 'hello', //            { v, name, room, city?, token?, near? }   (city absent = 'paris' ; near = code d'invitation, capacité 'near' : prime sur room quand le code est vivant)
-  STATE: 'st', //               { s: [x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor] }
+  STATE: 'st', //               { s: [x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor, beacon?] }   (beacon = 1 : gyrophare allumé, véhicule de service)
   PING: 'ping', //              { c: horloge client }
   CHAT: 'chat', //              { text }
   MISSION_START: 'mission_start', //       { id }   refusé (mission_result ok:false) : unknown_mission, wrong_city, locked, cooldown
@@ -122,7 +122,7 @@ export const S = {
   //   'défi du jour', 'journée complète', 'défis de la veille' (défis réussis mais pas réclamés avant 4 h, soldés d'office
   //   à la bascule), 'amende', 'peinture', 'chiche' (+ « virement à X », « virement de X » / « virement d'X »).
   PROFILE: 'profile', //  { me, delta?, reason? }
-  SNAPSHOT: 'snap', //    { ts, p: [[id, x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor], ...] }
+  SNAPSHOT: 'snap', //    { ts, p: [[id, x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor, beacon?], ...] }
   JOIN: 'join', //        { id, name, lvl?, st?, look? }   lvl = niveau, st = étoiles de Légende, look = { h: klaxon }
   LEAVE: 'leave', //      { id, name }
   CHAT: 'chat', //        { from, id?, text, system? }
@@ -235,6 +235,8 @@ export function encodeState(st) {
   const anim = Math.max(0, ANIMS.indexOf(st.anim));
   const out = [r1(num(st.x)), r1(num(st.y)), r1(num(st.z)), r2(num(st.yaw)), r1(num(st.speed)), mode, anim];
   if (mode === 1) out.push(st.vehicleType || null, normColor(st.vehicleColor));
+  // camions pilotables : gyrophare allumé (véhicule de service) = 1 en dixième position ; absent sinon (états inchangés)
+  if (mode === 1 && st.beacon) out.push(1);
   return out;
 }
 
@@ -243,7 +245,7 @@ export function decodeState(a, o = 0) {
   return {
     x: a[o], y: a[o + 1], z: a[o + 2], yaw: a[o + 3], speed: a[o + 4],
     mode: MODES[a[o + 5]] || 'foot', anim: ANIMS[a[o + 6]] || 'idle',
-    vehicleType: a[o + 7] || null, vehicleColor: a[o + 8] || null,
+    vehicleType: a[o + 7] || null, vehicleColor: a[o + 8] || null, beacon: a[o + 9] === 1,
   };
 }
 

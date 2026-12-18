@@ -44,6 +44,10 @@
 
 /* ---------- Grande carte : fiche d'un point, tiroir « Tracés » ---------- */
 .mz-map-info .mz-row.mza-info-row { flex-wrap: wrap; justify-content: flex-end; }
+/* nom du lieu toujours lisible en entier (« Centre de secours Saint-Honoré ») ; la légende s'efface sous la fiche */
+.mz-map-info-txt { flex: 1 1 auto; min-width: min(220px, 40vw); }
+.mz-map-info-txt strong { white-space: normal; overflow-wrap: anywhere; }
+.mz-map:has(.mz-map-info.is-on) .mz-map-legend { display: none; }
 .mza-tracks-btn { pointer-events: auto; flex: none; }
 .mza-tracks { position: absolute; left: 22px; top: 84px; bottom: 22px; z-index: 6; width: min(360px, calc(100vw - 44px)); display: flex; flex-direction: column; pointer-events: auto; color: var(--txt); background: rgba(var(--ink-rgb), .96); border: 1px solid rgba(var(--gold-rgb), .4); border-radius: 6px; box-shadow: 0 14px 40px rgba(0, 0, 0, .6); animation: mz-fade .18s ease both; }
 .mz-map.mza-tracks-on .mz-map-legend { display: none; }

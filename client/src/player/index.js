@@ -10,6 +10,7 @@ import { createWing } from './wing.js';
 import { createPhotoCam } from './photocam.js';
 import { createSafety } from './safety.js';
 import { clampToWorld, worldBox } from '../vehicles/physics.js';
+import { vehicleLabel } from '../gameplay/depotpure.js';
 
 export { createCharacter };
 
@@ -144,6 +145,9 @@ export function createPlayer(ctx) {
   function vehicleName(v) {
     const name = v.spec?.name;
     if (!name) return 'le véhicule';
+    // véhicules de service (camions pilotables) : « le camion de pompiers », « la voiture de police »…
+    const svc = vehicleLabel(v.typeId ?? v.spec.id);
+    if (svc) return svc;
     if (typeof v.spec.article === 'string') return v.spec.article + (/['’]$/.test(v.spec.article) ? '' : ' ') + name;
     if (/^[aeiouyhàâäéèêëîïôöùûü]/i.test(name)) return "l'" + name;
     return (MASCULINE.has(v.typeId ?? v.spec.id) ? 'le ' : 'la ') + name;
@@ -381,6 +385,7 @@ export function createPlayer(ctx) {
     return {
       x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, mode: p.mode, anim,
       vehicleType: v?.typeId || null, vehicleColor: v?.color || null,
+      beacon: !!(v && v.beacon && v.spec?.beacon), // camions pilotables : gyrophare allumé (vu par les autres joueurs)
     };
   }
 

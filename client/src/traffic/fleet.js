@@ -1,5 +1,8 @@
 // Trafic — flottes de secours : quels véhicules la police engage selon les képis, quels véhicules partent en
 // intervention (secours.js), et quelle sirène ils portent. Module pur (aucun import) : testé par fleet.test.js.
+// En fin de fichier, les règles pures des courses vers une scène (secours.js `dispatch`, testées par dispatch.test.js) :
+// service d'un type (serviceOf), place le long de la bordure (parkAlong), départ hors champ (pickStart), durée sur place
+// (sceneLimit), extinction (DOUSE_PER_SEC), courses simultanées (MAX_DISPATCH).
 //
 // Les identifiants de type (police_*, pompier_*) sont ceux du catalogue (shared/catalog.js). Tant qu'un type manque au
 // catalogue, ctx.vehicles.spawn retombe sur la citadine : l'appelant passe alors la couleur de repli du service
@@ -87,3 +90,64 @@ export function secoursDelay(r, quality) {
 }
 /** Allure de croisière (m/s) d'un véhicule d'intervention : les gros porteurs un peu moins vite. */
 export function secoursSpeed(typeId) { return typeId === 'pompier_echelle' || typeId === 'pompier_fpt' ? 12.5 : typeId === 'pompier_ccf' ? 13 : 14; }
+
+// ---------------------------------------------------------------- courses vers un événement (secours.js, dispatch)
+/** Service d'un type de véhicule : 'vsav' (ambulance des pompiers), 'pompiers', 'police' ou null. */
+export function serviceOf(typeId) {
+  const id = String(typeId || '');
+  if (id === 'pompier_vsav') return 'vsav';
+  if (id.startsWith('pompier')) return 'pompiers';
+  if (id.startsWith('police')) return 'police';
+  return null;
+}
+
+/**
+ * Abscisse (m, le long de la demi-arête) du centre d'un véhicule de demi-longueur hl garé près de `want`, dans [lo, hi],
+ * sans chevaucher les places déjà prises (`taken` : bornes à plat [a0, b0, a1, b1, …] des caisses garées ou en route vers
+ * cette rue), à `gap` m au moins de chacune. On préfère la place voulue, puis derrière une caisse déjà là (on n'a pas à
+ * la dépasser), puis devant (pénalité de 15 m). Rien ne tient : `want` ramené dans [lo, hi] (bornes croisées : leur milieu).
+ */
+export function parkAlong(want, lo, hi, hl, taken = [], gap = 3) {
+  if (lo > hi) lo = hi = (lo + hi) / 2;
+  const fits = (s) => {
+    if (s < lo - 1e-6 || s > hi + 1e-6) return false;
+    for (let k = 0; k + 1 < taken.length; k += 2) if (s + hl + gap > taken[k] + 1e-6 && s - hl - gap < taken[k + 1] - 1e-6) return false;
+    return true;
+  };
+  const w = Math.max(lo, Math.min(hi, want));
+  if (fits(w)) return w;
+  let best = NaN, bestC = Infinity;
+  for (let k = 0; k + 1 < taken.length; k += 2) {
+    const behind = taken[k] - gap - hl, ahead = taken[k + 1] + gap + hl;
+    if (fits(behind) && Math.abs(behind - want) <= bestC) { best = behind; bestC = Math.abs(behind - want); }
+    if (fits(ahead) && Math.abs(ahead - want) + 15 < bestC) { best = ahead; bestC = Math.abs(ahead - want) + 15; }
+  }
+  return bestC < Infinity ? best : w;
+}
+
+/**
+ * Point de départ d'une course : indice dans les candidats (d : distance par la route jusqu'à la scène, air : distance à
+ * vol d'oiseau du joueur, seen : dans le champ), -1 si aucun. De préférence hors champ, à au moins `airMin` m du joueur et
+ * à [dMin, dMax] m par la route (tirage uniforme avec r dans [0, 1)) ; sinon le plus lointain hors champ (au moins
+ * dFloor m) ; sinon le plus lointain tout court (au moins dFloor m).
+ */
+export function pickStart(d, air, seen, n, r, dMin = 150, dMax = 350, airMin = 70, dFloor = 25) {
+  let good = 0;
+  for (let i = 0; i < n; i++) if (!seen[i] && air[i] >= airMin && d[i] >= dMin && d[i] <= dMax) good++;
+  if (good) {
+    let k = Math.min(good - 1, Math.floor(Math.max(0, Math.min(0.999999, +r || 0)) * good));
+    for (let i = 0; i < n; i++) if (!seen[i] && air[i] >= airMin && d[i] >= dMin && d[i] <= dMax && k-- === 0) return i;
+  }
+  let best = -1;
+  for (let i = 0; i < n; i++) if (!seen[i] && d[i] >= dFloor && (best < 0 || d[i] > d[best])) best = i;
+  if (best >= 0) return best;
+  for (let i = 0; i < n; i++) if (d[i] >= dFloor && (best < 0 || d[i] > d[best])) best = i;
+  return best;
+}
+
+/** Durée (s) passée sur place au plus : 3 min pour un événement, 45 s pour une course de sonde (sans événement). */
+export function sceneLimit(hasEvent) { return hasEvent ? 180 : 45; }
+/** Feu éteint par la lance d'un équipage IA : fraction de feu ôtée par seconde (un feu plein s'éteint en ~25 s). */
+export const DOUSE_PER_SEC = 1 / 25;
+/** Courses dispatch simultanées au plus (en plus de l'intervention d'ambiance). */
+export const MAX_DISPATCH = 3;

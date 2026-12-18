@@ -8,6 +8,15 @@
 //                     exclusif avec session.mission (et avec un Chiche en cours : drapeau `busy` passé par l'appelant)
 //   session.jobLast = { at, chain } : fin de la course précédente (série de courses enchaînées)
 // Une course ne compte PAS dans stats.missionsDone. Une coupure perd session.job (le client l'annonce).
+//
+// Missions de secours (lot D, kind 'secours') : même canal (job_start / job_done / job_abort, session.job), autre
+// contrat. Le client propose un événement de la ville (ctx.cityEvents, purement local) ; le serveur ne peut pas le
+// vérifier, il juge donc ce qu'il connaît : le véhicule déclaré (modèle de service du catalogue), la scène à moins de
+// SECOURS_RANGE de sa position connue, l'arrivée près de la scène (ou de l'hôpital qu'IL a choisi pour une évacuation)
+// et un délai minimal réaliste (trajets à SECOURS_SPEED + durée minimale de l'action). Gains : SECOURS[clé].base selon
+// le type × niveau × série ; plafond horaire PARTAGÉ avec le taxi (journal.fareWin) ; série partagée (session.jobLast).
+//   session.job = { id, kind: 'secours', ev: {id, kind, x, z}, service, key, scene: {x, z, r}, to: {x, z, label, r},
+//                   evac, fare, minSec, startedAt, chain }
 import * as ECO from './economy.js';
 import * as J from './journal.js';
 import * as CAT from './catalog.js';
@@ -156,6 +165,7 @@ let seq = 0;
  */
 export function jobStart(p, session, opts = {}) {
   const { kind, pos, city, now, rand = Math.random, vehicleType, busy, rain } = opts;
+  if (kind === 'secours') return secoursStart(p, session, opts);
   if (kind !== 'taxi') return fail('bad_kind', 'Activité inconnue.');
   if (session.mission || busy) return fail('busy', "Terminez d'abord votre activité en cours.");
   if (!finitePos(pos)) return fail('no_pos', 'Position inconnue : roulez un instant puis réessayez.');
@@ -189,6 +199,7 @@ export function jobComplete(p, session, opts = {}) {
   const { pos, now, hits, id } = opts;
   const job = session.job;
   if (!job || (id != null && String(id) !== job.id)) return fail('no_job', 'Aucune course en cours.');
+  if (job.kind === 'secours') return secoursComplete(p, session, job, opts);
   if (!finitePos(pos) || Math.hypot(pos.x - job.to.x, pos.z - job.to.z) > job.to.r) return fail('too_far', "Vous n'êtes pas encore à destination.");
   const elapsed = (now - job.startedAt) / 1000;
   if (elapsed + DURATION_TOLERANCE_SEC < job.minSec) { session.job = null; return fail('too_fast', 'Course terminée trop vite : rien à encaisser.'); }
@@ -221,4 +232,132 @@ export function jobAbort(session) {
   const had = !!session.job;
   session.job = null;
   return { ok: true, had };
+}
+
+// ---------------------------------------------------------------- missions de secours (lot D)
+
+export const SECOURS_RANGE = 900; // m : la scène doit être à moins de 900 m de la position connue à l'acceptation
+export const SECOURS_SCENE_R = 45; // m : rayon d'arrivée autour de la scène (le client agit à moins de 30 m ; marge de retard)
+export const HOSPITAL_R = 45; // m : rayon d'arrivée à l'hôpital (évacuation)
+export const SECOURS_SPEED = 45; // m/s : un trajet plus rapide est refusé ('too_fast')
+export const EVAC_PER_M = 0.12, EVAC_MAX = 300; // évacuation : + 0,12 Ƶ par mètre scène -> hôpital, plafonné à 300 Ƶ
+export const EVAC_HIT_COST = 0.06, EVAC_HIT_FLOOR = 0.7; // chaque choc avec un patient à bord retire 6 % (jamais sous 70 %)
+/**
+ * Activités par « type d'événement : service du véhicule ». base = gain au niveau 1 (Ƶ, hors série) ; actSec = durée
+ * minimale de l'action sur place (le client en demande davantage) ; evac = suivie d'un trajet vers l'hôpital ;
+ * roam = rayon d'arrivée élargi autour de la scène (poursuite) ; done = titre de la carte de fin.
+ */
+export const SECOURS = {
+  'feu:pompiers': { base: 520, actSec: 3, done: 'Feu éteint !' },
+  'chat:pompiers': { base: 380, actSec: 4, done: 'Chat sauvé !' },
+  'malaise:vsav': { base: 420, actSec: 3, evac: true, done: "Patient à l'hôpital !" },
+  'accident:vsav': { base: 480, actSec: 3, evac: true, done: "Passager à l'hôpital !" },
+  'accident:police': { base: 320, actSec: 3, done: 'Zone balisée !' },
+  'fuyard:police': { base: 650, actSec: 2, roam: 1500, done: 'Arrêté !' }, // roam : le fuyard file, l'arrestation vaut dans 1 500 m
+};
+export const SECOURS_KINDS = ['feu', 'chat', 'malaise', 'accident', 'fuyard'];
+const SERVICE_TEXT = { pompiers: 'les pompiers', vsav: 'une ambulance', police: 'la police' };
+const KIND_SERVICES = Object.fromEntries(SECOURS_KINDS.map((k) => [k, Object.keys(SECOURS).filter((key) => key.startsWith(k + ':')).map((key) => key.slice(k.length + 1))]));
+
+/** Service d'un modèle conduit : 'police' | 'pompiers' | 'vsav' (ambulance) | null (pas un véhicule de service). */
+export function serviceOf(typeId) {
+  const spec = own(CAT.SERVICE_VEHICLE_BY_ID, typeId);
+  if (!spec?.service) return null;
+  return typeId === 'pompier_vsav' ? 'vsav' : spec.service;
+}
+
+/** Hôpitaux de la ville : [{ id, label, x, z }] (places.HOSPITALS ; liste vide sinon). */
+export const HOSPITALS_BY_CITY = Object.fromEntries(Object.entries(PLACES_BY_CITY).map(([c, pl]) => [c,
+  (Array.isArray(pl.HOSPITALS) ? pl.HOSPITALS : []).filter((h) => h && Number.isFinite(h.x) && Number.isFinite(h.z))]));
+/** Hôpital le plus proche de `pos` dans `city` : { id, label, x, z, dist } ou null. */
+export function nearestHospital(city, pos) {
+  if (!finitePos(pos)) return null;
+  let best = null, bd = Infinity;
+  for (const h of own(HOSPITALS_BY_CITY, city) || []) { const d = Math.hypot(h.x - pos.x, h.z - pos.z); if (d < bd) { bd = d; best = h; } }
+  return best ? { ...best, dist: bd } : null;
+}
+
+/** Gain nominal d'une mission de secours (hors série et plafond) : base × niveau (+ prime d'évacuation au mètre). */
+export function secoursReward(key, level, evacDist = 0) {
+  const def = own(SECOURS, key);
+  if (!def) return 0;
+  const evac = def.evac ? Math.min(EVAC_MAX, EVAC_PER_M * Math.max(0, +evacDist || 0)) : 0;
+  return Math.round((def.base + evac) * levelMult(level));
+}
+
+/** Événement annoncé par le client : { id (≤ 32 car.), kind, x, z } nettoyé, ou null. */
+function cleanEvent(ev) {
+  if (!ev || typeof ev !== 'object') return null;
+  const kind = typeof ev.kind === 'string' && SECOURS_KINDS.includes(ev.kind) ? ev.kind : null;
+  const x = +ev.x, z = +ev.z;
+  if (!kind || !Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 1e5 || Math.abs(z) > 1e5) return null;
+  const id = typeof ev.id === 'string' || typeof ev.id === 'number' ? String(ev.id).slice(0, 32) : '';
+  return { id, kind, x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10 };
+}
+
+/**
+ * Acceptation d'une mission de secours (appelée par jobStart quand kind === 'secours'). `opts.event` = { id, kind, x, z }.
+ * Refus : 'busy', 'no_pos', 'bad_event', 'no_vehicle' (pas au volant d'un véhicule de service), 'wrong_service'
+ * (ce véhicule ne traite pas ce type d'événement), 'out_of_range' (scène à plus de SECOURS_RANGE), 'done' (événement
+ * déjà traité), 'no_spot' (aucun hôpital pour une évacuation).
+ * @returns {{ ok: true, job: { id, kind: 'secours', ev, service, scene, to, evac, fare, chain, done } }}  job = charge de S.JOB
+ */
+function secoursStart(p, session, opts) {
+  const { pos, city, now, vehicleType, busy } = opts;
+  if (session.mission || busy) return fail('busy', "Terminez d'abord votre activité en cours.");
+  if (!finitePos(pos)) return fail('no_pos', 'Position inconnue : roulez un instant puis réessayez.');
+  const ev = cleanEvent(opts.event);
+  if (!ev) return fail('bad_event', 'Appel radio incompréhensible.');
+  const service = serviceOf(vehicleType);
+  if (!service) return fail('no_vehicle', "Il faut être au volant d'un véhicule de secours.");
+  const key = `${ev.kind}:${service}`, def = own(SECOURS, key);
+  if (!def) return fail('wrong_service', `Ce n'est pas un appel pour ce véhicule : il faut ${(KIND_SERVICES[ev.kind] || []).map((s) => SERVICE_TEXT[s]).join(' ou ')}.`);
+  const dist = Math.hypot(ev.x - pos.x, ev.z - pos.z);
+  if (dist > SECOURS_RANGE) return fail('out_of_range', "Trop loin : d'autres équipes s'en chargent.");
+  const last = session.jobLast;
+  if (ev.id && last?.ev === ev.id) return fail('done', 'Cette intervention est déjà terminée.');
+  const scene = { x: ev.x, z: ev.z, r: SECOURS_SCENE_R };
+  let to = { x: ev.x, z: ev.z, label: '', r: def.roam || SECOURS_SCENE_R }, evacDist = 0;
+  if (def.evac) {
+    const h = nearestHospital(city, scene);
+    if (!h) return fail('no_spot', 'Aucun hôpital dans cette ville.');
+    to = { x: h.x, z: h.z, label: h.label, r: HOSPITAL_R };
+    evacDist = h.dist;
+  }
+  const chain = last && now - last.at >= 0 && now - last.at <= CHAIN_WINDOW_MS ? last.chain + 1 : 1;
+  const id = `s${Math.floor(now).toString(36)}${(++seq % 1296).toString(36)}`;
+  const fare = secoursReward(key, ECO.levelOf(p), evacDist);
+  const minSec = (dist + evacDist) / SECOURS_SPEED + def.actSec;
+  session.job = { id, kind: 'secours', ev, service, key, scene, to, evac: !!def.evac, fare, minSec, startedAt: now, chain }; // remplace une éventuelle activité
+  return { ok: true, job: { id, kind: 'secours', ev, service, scene, to, evac: !!def.evac, fare, chain, done: def.done } };
+}
+
+/**
+ * Fin d'une mission de secours (appelée par jobComplete). Arrivée exigée à moins de to.r de `to` (la scène, ou
+ * l'hôpital d'une évacuation) : sinon 'too_far' et la mission est CONSERVÉE. Plus rapide que le délai minimal :
+ * 'too_fast' (annulée). hits = chocs déclarés (0..5) : seule une évacuation en pâtit (patient à bord).
+ * @returns {{ ok: true, id, kind: 'secours', ev, fare, tip: 0, chain, capped, total, delta, done, reason }}
+ */
+function secoursComplete(p, session, job, opts) {
+  const { pos, now, hits } = opts;
+  if (!finitePos(pos) || Math.hypot(pos.x - job.to.x, pos.z - job.to.z) > job.to.r) {
+    return fail('too_far', job.evac ? "Le patient attend d'être à l'hôpital." : "Vous n'êtes pas sur les lieux.");
+  }
+  const elapsed = (now - job.startedAt) / 1000;
+  if (elapsed + DURATION_TOLERANCE_SEC < job.minSec) { session.job = null; return fail('too_fast', 'Intervention trop rapide pour être vraie : rien à encaisser.'); }
+  session.job = null;
+  const h = Math.max(0, Math.min(MAX_HITS, Math.floor(+hits) || 0));
+  const care = job.evac ? Math.max(EVAC_HIT_FLOOR, 1 - EVAC_HIT_COST * h) : 1;
+  const nominal = Math.round(job.fare * care * chainMult(job.chain));
+  // plafond d'une heure glissante, PARTAGÉ avec le taxi (même fenêtre du journal)
+  const j = J.ensureJournal(p);
+  if (!(now - j.fareWin.at >= 0 && now - j.fareWin.at < HOUR_MS)) j.fareWin = { at: now, paid: 0 };
+  const cap = hourCap(ECO.levelOf(p)), room = Math.max(0, cap - j.fareWin.paid);
+  const capped = nominal > room;
+  const total = Math.min(capped ? room + Math.round((nominal - room) * OVER_CAP_RATIO) : nominal, Math.max(0, HARD_CAP_RATIO * cap - j.fareWin.paid));
+  const delta = ECO.credit(p, total);
+  j.fareWin.paid += delta;
+  session.jobLast = { at: now, chain: job.chain, ev: job.ev.id || null };
+  const def = own(SECOURS, job.key);
+  return { ok: true, id: job.id, kind: 'secours', ev: job.ev, fare: job.fare, tip: 0, chain: job.chain, capped, total: delta, delta, done: def?.done || 'Mission réussie !', reason: 'mission de secours' };
 }

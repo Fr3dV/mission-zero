@@ -149,6 +149,18 @@ export const PUBLIC_GARAGES = [
 ];
 
 /**
+ * Hôpitaux (missions de secours, lot D) : arrivée d'une évacuation en ambulance. Format : { id, label, x, z } ; vrais
+ * hôpitaux, point saisi SUR la rue carrossable qui borde l'entrée ; label avec son article (« vers l'… »).
+ */
+export const HOSPITALS = [
+  { id: 'tls_hop_purpan', label: "l'hôpital Purpan", ...G(43.60799, 1.40197) }, // avenue du Professeur-Jean-Dausset
+  { id: 'tls_hop_rangueil', label: "l'hôpital de Rangueil", ...G(43.55842, 1.45365) }, // avenue du Professeur-Jean-Poulhès
+  { id: 'tls_hop_la_grave', label: "l'hôpital de La Grave", ...G(43.59939, 1.43178) }, // rue des Dames-de-la-Porte
+  { id: 'tls_hop_ducuing', label: "l'hôpital Joseph-Ducuing", ...G(43.59403, 1.42658) }, // rue de Cugnaux
+  { id: 'tls_hop_pasteur', label: 'la clinique Pasteur', ...G(43.60463, 1.41799) }, // boulevard Richard-Wagner
+];
+
+/**
  * Points de rendez-vous (contrat v6) : destinations des courses de taxi libre et des « Chiche ! », tirées par le
  * serveur. Format : { id, label, x, z, lm? }.
  *   - lieux réels, saisis en latitude / longitude SUR l'axe d'une rue carrossable au niveau du sol (ni pont, ni
@@ -325,4 +337,21 @@ export const BELVEDERES = [
   BV('tls_bv_ariane', 'tls_citeespace', "Cité de l'espace — portique d'Ariane", 46, G(43.58556, 1.49301)),
   BV('tls_bv_teleo', 'tls_teleo', 'Téléo — grand pylône', 70.4, G(43.55517, 1.43357)),
   BV('tls_bv_tour', 'tls_tourcontrole', 'Tour de contrôle de Blagnac — galerie', 38),
+];
+
+// ---- Casernes de pompiers et commissariats (camions pilotables) ---------------------------------
+// Bâtiments réels (OpenStreetMap : amenity=fire_station / police, dans l'emprise de la carte). `park` = place de
+// stationnement devant le dépôt : centre de la file de véhicules garés le long du trottoir, côté bâtiment, cap dans
+// le sens de la circulation, side = côté du trottoir (+1 à droite du cap) ; calculée par tools/osm/depots.mjs sur le
+// graphe routier et vérifiée par client/src/gameplay/depots.test.mjs (à relancer si la carte change).
+// kind : 'caserne' | 'commissariat' ; ccf = caserne de périphérie (camion feux de forêt) ; big = grand commissariat (camion).
+const DEP = (id, kind, name, lat, lon, park, extra = {}) => {
+  const b = G(lat, lon), p = park || { x: b.x, z: b.z, yaw: 0, side: 1 };
+  return { id, kind, name, lat, lon, bx: b.x, bz: b.z, x: p.x, z: p.z, yaw: p.yaw, side: p.side, ...extra };
+};
+export const DEPOTS = [
+  DEP('tls_cs_lougnon', 'caserne', 'Centre de secours Lougnon', 43.59506, 1.45557, { x: 1018.3, z: 1038.8, yaw: 3.139, side: 1 }),
+  DEP('tls_cs_carsalade', 'caserne', 'Centre de secours Carsalade', 43.55667, 1.40376, { x: -3201.1, z: 5240.7, yaw: -2.041, side: 1 }, { ccf: true }),
+  DEP('tls_cp_centre', 'commissariat', 'Commissariat central', 43.60174, 1.45030, { x: 475.1, z: 306.5, yaw: -0.021, side: 1 }, { big: true }),
+  DEP('tls_cp_embouchure', 'commissariat', "Commissariat de l'Embouchure", 43.61556, 1.43328, { x: -836.1, z: -1194.8, yaw: -0.915, side: -1 }),
 ];

@@ -462,6 +462,8 @@ export function createNet(ctx) {
         id: m.id, kind: m.kind || 'taxi', mood: m.mood || 'normal', to: isObj(m.to) ? m.to : null, fare: num(m.fare), parSec: num(m.parSec),
         chain: m.chain || 1, taxi: !!m.taxi, startAt: performance.now(), bonus: m.bonus || null,
       };
+      // mission de secours (lot D) : événement, service, scène, évacuation, titre de fin
+      if (job.kind === 'secours') Object.assign(job, { ev: isObj(m.ev) ? m.ev : null, service: m.service || null, scene: isObj(m.scene) ? m.scene : null, evac: !!m.evac, done: m.done || '' });
       store.set({ job });
       bus.emit('job:start', job);
     },
@@ -470,7 +472,8 @@ export function createNet(ctx) {
       // 'too_far' conserve la course ; un refus de prise en charge (id nul) ne touche pas à la course en cours
       if (cur && (ok || (id != null && id === cur.id && m.code !== 'too_far'))) store.set({ job: null });
       const fare = num(m.fare), tip = num(m.tip);
-      bus.emit('job:result', { ok, id, fare, tip, chain: m.chain || 0, capped: !!m.capped, code: m.code || null, reason: m.reason || '', total: Number.isFinite(m.total) ? m.total : ok ? fare + tip : 0, air: !!m.air });
+      bus.emit('job:result', { ok, id, fare, tip, chain: m.chain || 0, capped: !!m.capped, code: m.code || null, reason: m.reason || '', total: Number.isFinite(m.total) ? m.total : ok ? fare + tip : 0, air: !!m.air,
+        kind: m.kind || null, done: m.done || '' }); // kind 'secours' : mission de secours (lot D)
     },
     [S.DARE](m) {
       const dare = dareState(m);
@@ -723,7 +726,9 @@ export function createNet(ctx) {
   bus.on('intent:jobStart', (p) => {
     // un refus revient toujours par job:result, comme ceux du serveur (c'est le gameplay qui l'affiche)
     if ((session || offline) && !has('taxi')) return jobRefused('unavailable', UNAVAILABLE);
-    if (!transmit(C.JOB_START, { kind: p?.kind || 'taxi' })) jobRefused('offline', NO_LINK);
+    // mission de secours (lot D) : l'événement local part avec la demande { id, kind, x, z }
+    const msg = p?.kind === 'secours' && isObj(p.event) ? { kind: 'secours', event: { id: p.event.id, kind: p.event.kind, x: num(p.event.x), z: num(p.event.z) } } : { kind: p?.kind || 'taxi' };
+    if (!transmit(C.JOB_START, msg)) jobRefused('offline', NO_LINK);
   });
   bus.on('intent:jobDone', (p) => {
     if (!has('taxi')) return;

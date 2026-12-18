@@ -1,5 +1,5 @@
 // Physique arcade des véhicules : modèle « bicyclette » à deux essieux avec pneus saturants,
-// transfert de masse, boîte de vitesses, frein à main, collisions décor (cercles) et voiture↔voiture.
+// transfert de masse, boîte de vitesses, frein à main, collisions décor (chapelet de cercles + coins) et voiture↔voiture.
 // Conventions : yaw = 0 regarde −Z ; avant = (−sin yaw, −cos yaw) ; droite = (cos yaw, −sin yaw).
 import { STEP_UP } from '@shared/terrain.js';
 
@@ -17,6 +17,22 @@ export const SAFE_DROP_V = 5.4;   // vitesse verticale d'une chute de 1,5 m : en
 const DRIFT_MIN_V = 3;        // vitesse (m/s) sous laquelle l'angle de dérive publié (vehicle.driftAngle) est nul
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+// Contour de collision : un chapelet de cercles (rayon = demi-largeur) le long de la caisse, assez serrés pour que le
+// flanc n'entre pas de plus de HULL_SAG dans un mur entre deux cercles (3 suffisent pour une citadine, 9 pour la grande
+// échelle de 10 m), plus quatre petits cercles aux coins (sinon un coin avant dépasse de 0,41 × demi-largeur).
+const HULL_SAG = 0.1;         // enfoncement maximal (m) du flanc entre deux cercles
+const CORNER_R = 0.4;         // rayon (m) des cercles de coin (plafonné à 45 % de la demi-largeur)
+/** Chapelet de collision d'une caisse : offsets le long de l'axe (+ = avant) et cercles de coin [avant, latéral, rayon]. */
+export function hullCircles(length, width) {
+  const cr = width * 0.5, off = Math.max(0, length * 0.5 - cr);
+  const gap = 2 * Math.sqrt(Math.max(1e-4, 2 * cr * HULL_SAG - HULL_SAG * HULL_SAG));
+  const n = Math.max(3, 1 + Math.ceil((2 * off) / gap));
+  const circ = [];
+  for (let i = 0; i < n; i++) circ.push(off - (2 * off * i) / (n - 1));
+  const rc = Math.min(CORNER_R, cr * 0.45), ca = length * 0.5 - rc, cl = cr - rc;
+  const corners = [ca, cl, rc, ca, -cl, rc, -ca, cl, rc, -ca, -cl, rc];
+  return { circ, cr, corners };
+}
 
 // Transmission et répartition des masses par modèle (cg = position du centre de gravité, 0 = nez, 1 = poupe).
 const SETUP = {
@@ -126,8 +142,7 @@ export function initPhysics(v, info, def) {
   const a = clamp(info.cgToFront + cgZ, L * 0.3, L * 0.7), b = L - a;
   const R = s.electric ? null : RATIOS[set.gears || 6];
   const topF = s.electric ? 0.5 : gearForce(R, R.length - 1, 1);
-  const cr = s.width * 0.5;
-  const off = s.length * 0.5 - cr;
+  const hull = hullCircles(s.length, s.width), cr = hull.cr;
   v.mass = MASS[s.id] || 1500;
   v.vel = { x: 0, z: 0 };
   v.yawRate = 0; v.steerAngle = 0; v.rpm = 0; v.gear = 0; v.slip = 0; v.damage = 0;
@@ -135,7 +150,7 @@ export function initPhysics(v, info, def) {
     a, b, L, hcg: 0.3 + s.height * 0.18, k2: a * b, kc2: (s.length * s.length + s.width * s.width) / 12,
     mass: MASS[s.id] || s.length * s.width * s.height * 130,
     rear: set.rear, R, cd: (topF * s.accel) / (s.maxSpeed * s.maxSpeed), revTop: 0, gfMax: 0,
-    circ: [off, 0, -off], cr, reach: s.length * 0.5 + 0.3,
+    circ: hull.circ, corners: hull.corners, cr, reach: s.length * 0.5 + 0.3,
     steer: 0, ax: 0, ay: 0, shiftT: 0, rev: false, sleeping: true, crashT: 0, kinT: -1,
     spin: 0, slipR: 0, slipF: 0, lock: false, gx: 0, gz: 0, brakeOn: false,
     fxm: null, hit: null, scrape: 0, wob: 0, pending: null, brokeShape: null, brokeT: 0,
@@ -292,7 +307,7 @@ function substep(v, h, c, ctx) {
 }
 
 /**
- * Collision contre le décor : trois cercles le long de la caisse.
+ * Collision contre le décor : chapelet de cercles le long de la caisse, puis petits cercles aux quatre coins.
  * Obstacle fixe : choc inélastique (restitution ~0,15) avec frottement et lacet induit.
  * Obstacle cassable (ctx.world.onImpact → broke) : la voiture traverse en perdant la fraction `absorb` de sa vitesse.
  * Le choc le plus fort de la frame est mémorisé dans p.hit (pour les dégâts et l'événement vehicle:crash).
@@ -301,18 +316,22 @@ function collideStatic(v, ctx) {
   const p = v.phys, col = ctx.collision;
   let impact = 0;
   const y = v.pos.y + 0.6;                                  // hauteur réelle (roues + 0,6 m) : parapets, piles et murs propres à un niveau
-  for (let i = 0; i < 3; i++) {
-    const o = p.circ[i];
-    const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
-    const cx = v.pos.x + fx * o, cz = v.pos.z + fz * o;
-    const r = col.resolveCircle(cx, cz, p.cr, y);
+  const nc = p.circ.length, nAll = nc + (p.corners ? p.corners.length / 3 : 0);
+  for (let i = 0; i < nAll; i++) {
+    const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), rx = -fz, rz = fx;
+    let o, l = 0, rad = p.cr;
+    if (i < nc) o = p.circ[i];
+    else { const k = (i - nc) * 3; o = p.corners[k]; l = p.corners[k + 1]; rad = p.corners[k + 2]; }
+    const ox = fx * o + rx * l, oz = fz * o + rz * l;          // centre du cercle relatif au centre de la caisse
+    const cx = v.pos.x + ox, cz = v.pos.z + oz;
+    const r = col.resolveCircle(cx, cz, rad, y);
     if (!r.hit) continue;
     // objet qui vient de céder : on ne se ré-accroche jamais à lui (même si sa collision tarde à disparaître)
     if (p.brokeT > 0 && r.shape && r.shape === p.brokeShape) continue;
     const dx = r.x - cx, dz = r.z - cz, dl = Math.hypot(dx, dz);
     let nx, nz;
     if (dl > 1e-5) { nx = dx / dl; nz = dz / dl; } else { nx = r.nx; nz = r.nz; }
-    const px = fx * o - nx * p.cr, pz = fz * o - nz * p.cr;      // point de contact relatif au centre
+    const px = ox - nx * rad, pz = oz - nz * rad;              // point de contact relatif au centre
     const wy = v.yawRate;
     const vpx = v.vel.x + wy * pz, vpz = v.vel.z - wy * px;
     const vn = vpx * nx + vpz * nz;
@@ -529,9 +548,9 @@ export function collideVehicles(list, isDynamic, onCrash) {
       const afx = -Math.sin(A.yaw), afz = -Math.cos(A.yaw), bfx = -Math.sin(B.yaw), bfz = -Math.cos(B.yaw);
       let best = 0, bax = 0, baz = 0, bbx = 0, bbz = 0;
       const rs = pa.cr + pb.cr;
-      for (let ia = 0; ia < 3; ia++) {
+      for (let ia = 0; ia < pa.circ.length; ia++) {
         const ax = A.pos.x + afx * pa.circ[ia], az = A.pos.z + afz * pa.circ[ia];
-        for (let ib = 0; ib < 3; ib++) {
+        for (let ib = 0; ib < pb.circ.length; ib++) {
           const bx = B.pos.x + bfx * pb.circ[ib], bz = B.pos.z + bfz * pb.circ[ib];
           const pen = rs - Math.hypot(ax - bx, az - bz);
           if (pen > best) { best = pen; bax = ax; baz = az; bbx = bx; bbz = bz; }

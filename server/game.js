@@ -16,7 +16,7 @@ import * as jobs from '../shared/jobs.js';
 import * as CORE from '../shared/content-core.js';
 import * as MISSIONS from '../shared/missions.js';
 import { CITIES, DEFAULT_CITY, sanitizeCity, geoFor } from '../shared/cities.js';
-import { VEHICLES, VEHICLE_BY_ID, STARTER_VEHICLE } from '../shared/catalog.js';
+import { VEHICLES, VEHICLE_BY_ID, SERVICE_VEHICLE_BY_ID, STARTER_VEHICLE } from '../shared/catalog.js';
 import { filterText, hasProfanity } from './chat-filter.js';
 import * as TRACKS from './tracks.js';
 import * as WC from '../shared/worldclock.js';
@@ -710,7 +710,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
 
   function onState(conn, m) {
     const s = m.s;
-    if (!Array.isArray(s) || s.length < 7 || s.length > 9) return;
+    if (!Array.isArray(s) || s.length < 7 || s.length > 10) return;
     for (let i = 0; i < 7; i++) if (typeof s[i] !== 'number' || !Number.isFinite(s[i])) return;
     const B = conn.room.bounds; // emprise de la ville de la salle
     const x = clamp(s[0], B.minX - BOUNDS_MARGIN, B.maxX + BOUNDS_MARGIN);
@@ -764,7 +764,13 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     }
     const st = [conn.account.profile.id, x, clamp(s[1], -60, 500), z, Math.round(Math.atan2(Math.sin(s[3]), Math.cos(s[3])) * 100) / 100,
       clamp(s[4], -SPEED_CAP, SPEED_CAP), mode, anim];
-    if (mode === 1) st.push(typeof s[7] === 'string' && Object.hasOwn(VEHICLE_BY_ID, s[7]) ? s[7] : STARTER_VEHICLE, normColor(s[8]));
+    if (mode === 1) {
+      // modèle conduit : catalogue du joueur, ou véhicule de service emprunté devant une caserne / un commissariat
+      // (camions pilotables) — jamais possédé : il ne vaut que pour l'affichage chez les autres et les contrôles d'activité
+      const svc = typeof s[7] === 'string' && Object.hasOwn(SERVICE_VEHICLE_BY_ID, s[7]);
+      st.push(typeof s[7] === 'string' && (Object.hasOwn(VEHICLE_BY_ID, s[7]) || svc) ? s[7] : STARTER_VEHICLE, normColor(s[8]));
+      if (svc && s[9] === 1) st.push(1); // gyrophare allumé (modèles de service seulement)
+    }
     conn.state = st;
 
     // ---- contrat v6 : rien de ce qui suit ne sauvegarde ni n'alloue au rythme des états
@@ -956,6 +962,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     }
   }
 
+  // missions de secours (lot D) : annonce à la salle, par type d'événement
+  const SECOURS_NEWS = { feu: 'incendie maîtrisé', chat: 'chat sauvé', malaise: "patient conduit à l'hôpital", accident: 'accident pris en charge', fuyard: 'fuyard arrêté' };
   const jobRefused = (conn, id, res) => send(conn, S.JOB_RESULT, { ok: false, id, fare: 0, tip: 0, chain: 0, capped: false, code: res.code, reason: res.text });
   const nearText = (city, pos) => { const l = jobs.nearestLandmark(city, pos); return l ? `, près ${ofPlace(l.name)}` : ''; };
 
@@ -1138,6 +1146,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       const dare = inDare(room, p.id);
       const res = jobs.jobStart(p, conn.account.session, {
         kind: m.kind, pos: conn.pos, city: room.city, now: t, rand, vehicleType: st && st[6] === 1 ? st[8] : null,
+        event: m.kind === 'secours' ? m.event : undefined, // missions de secours (lot D) : { id, kind, x, z } de l'événement local
         busy: dare && room.dare.phase === 'open', // inscrit à un Chiche : 'busy' ; pendant la course, prendre un client vaut forfait
         rain: feats.includes('sky') && WC.weatherAt(room.city, t) === 'rain', // contrat v7 : prime de pluie (même ciel pour tous)
       });
@@ -1150,9 +1159,11 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       const res = jobs.jobComplete(p, conn.account.session, { pos: conn.pos, now: t, hits: m.hits, id });
       if (!res.ok) return jobRefused(conn, id ?? null, res);
       saveAccount(conn.account);
-      send(conn, S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null) });
+      send(conn, S.JOB_RESULT, { ok: true, id: res.id, fare: res.fare, tip: res.tip, chain: res.chain, capped: res.capped, total: res.total, ...(res.air ? { air: true } : null),
+        ...(res.kind === 'secours' ? { kind: 'secours', ev: res.ev.kind, done: res.done } : null) });
       sendProfile(conn, res.delta, res.reason);
       sendJournal(conn);
+      if (res.kind === 'secours') system(conn.room, `${p.name} : ${SECOURS_NEWS[res.ev.kind] || 'intervention réussie'} !`, conn);
     },
     [C.JOB_ABORT](conn) { jobs.jobAbort(conn.account.session); },
 

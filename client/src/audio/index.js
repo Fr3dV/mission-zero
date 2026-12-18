@@ -28,6 +28,9 @@ const TICK_MAX = 8;          // tics de style par seconde, au plus
 const HONK_FAR_VOL = 0.55;   // plafond de volume du klaxon d'un ami (le sien reste à 1)
 const SIREN_RANGE = 220;     // m : au-delà, la sirène d'un véhicule d'urgence est inaudible
 const SOUND_SPEED = 343;     // m/s : effet Doppler de la sirène (vitesse radiale lissée, écart plafonné à ±6 %)
+// Sirène du véhicule que conduit le joueur (camions pilotables, ctx.service.sirenOn) : niveau fixe, au centre, sans
+// Doppler — plus forte en caméra extérieure (on l'entend du dehors) qu'en vue capot (étouffée par la cabine).
+const OWN_SIREN_OUT = 0.1, OWN_SIREN_CAB = 0.06;
 const HONK_RANGE = 140;      // m : portée du klaxon d'un ami (celle de outFor dans 'honk') ; au-delà, rien n'est synthétisé
 const BLIP_RANGE = 120;      // m : portée de la bulle sonore d'un ami
 const PAIR_MS = 80;          // ms : fenêtre d'appariement des deux vehicle:crash d'un même choc voiture contre voiture
@@ -738,6 +741,14 @@ export function createAudio(ctx) {
       const dx = sv.pos.x - listener.x, dz = sv.pos.z - listener.z, d2 = dx * dx + dz * dz;
       if (d2 < bd) { bd = d2; best = sv; }
     }
+    // autres joueurs au volant d'un véhicule de service, gyrophare allumé (relevés par ctx.service, camions pilotables)
+    const ss = ctx.service?.sirens;
+    if (ss) for (let i = 0; i < ss.length; i++) {
+      const v = ss[i];
+      if (!v || !v.pos || !v.beacon) continue;
+      const dx = v.pos.x - listener.x, dz = v.pos.z - listener.z, d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; best = v; }
+    }
     sirenD = Math.sqrt(bd);
     return best;
   }
@@ -806,8 +817,14 @@ export function createAudio(ctx) {
       // niveau selon sa distance, panoramique selon sa position, tonalité selon son service (v.siren), hauteur selon sa
       // vitesse radiale (Doppler)
       let siren = 0;
-      const sv = nearestSiren();
-      if (sv && sirenD < SIREN_RANGE) {
+      const own = ctx.service?.sirenOn && veh && veh.beacon ? veh : null;
+      const sv = own || nearestSiren();
+      if (own) {
+        // sirène du joueur : elle couvre les autres ; tonalité de son service, au centre, hauteur nominale
+        siren = player?.camera?.viewName === 'capot' ? OWN_SIREN_CAB : OWN_SIREN_OUT; sirenPan = 0;
+        if (own !== sirenVeh) { sirenVeh = own; sirenRad = 0; G.siren.setTone(own.siren || 'police', t); }
+        G.siren.setPitch(1, t);
+      } else if (sv && sirenD < SIREN_RANGE) {
         const d = sirenD, k = 1 - Math.max(0, d - 15) / (SIREN_RANGE - 15); siren = 0.015 + 0.13 * k * k;
         const dx = sv.pos.x - listener.x, dz = sv.pos.z - listener.z;
         sirenPan = Math.max(-1, Math.min(1, (dx * right.x + dz * right.z) / Math.max(d, 6))) * 0.85;

@@ -3,7 +3,10 @@
 // et vehicles (spawn / setTransform / remove), importés ou appelés défensivement.
 // Contrat v6 (lot player) : chutes visibles (au PASSAGE à 'lying' l'avatar est renversé une fois, puis 'getup'),
 // 'stumble', bulles express et onde de klaxon sur net:emote, étoiles de Légende « pseudo ★n » refaites sur net:look.
+// Camions pilotables : un joueur au volant d'un véhicule de service (police_*, pompier_*) est vu avec ce modèle et son
+// gyrophare (état `beacon`, allumé/éteint) ; sa sirène porte la tonalité du service (v.siren, lue par le module audio).
 import * as playerModule from '../player/index.js';
+import { sirenKind } from '../traffic/fleet.js';
 import { createBubble } from '../player/bubbles.js';
 import { INTERP_DELAY_MS, decodeState } from '@shared/protocol.js';
 
@@ -227,7 +230,7 @@ export function createRemotes(ctx, players) {
     const near = k < 0.5 ? a : b;
     return {
       x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), speed: lerp(a.speed, b.speed, k),
-      mode: near.mode, anim: near.anim, vehicleType: near.vehicleType, vehicleColor: near.vehicleColor,
+      mode: near.mode, anim: near.anim, vehicleType: near.vehicleType, vehicleColor: near.vehicleColor, beacon: near.beacon,
     };
   }
 
@@ -255,6 +258,9 @@ export function createRemotes(ctx, players) {
       const v = inCar ? ensureVehicle(e, s) : (dropVehicle(e), null);
       if (v) {
         try { v.setTransform(s.x, s.z, s.yaw, s.speed); } catch { /* module véhicules en cours de réécriture */ }
+        // gyrophare d'un véhicule de service (jamais sur un modèle sans rampe)
+        const on = !!s.beacon && !!v.spec?.beacon;
+        if (!!v.beacon !== on && v.setBeacon) { v.setBeacon(on); v.siren = on ? sirenKind(v.typeId) : null; }
         y = v.pos?.y ?? ctx.heightAt?.(s.x, s.z) ?? s.y;
         top = (v.spec?.height || 1.5) + 0.35;
         if (e.char) e.char.group.visible = false;

@@ -9,7 +9,7 @@
 // Boucle fun (contrat v6) — organisation interne. Chaque sous-module est une fabrique createXxx(g) rangée dans
 // g.<nom> par use() et mise à jour chaque image dans l'ordre d'enregistrement. L'objet `g` porte l'API interne :
 //   g.missions (missionRunner), g.estate, g.advisor, g.style (figures et combos), g.heat (képis et poursuite),
-//   g.taxi (taxi libre), g.dare (Chiche), g.nav (GPS : set / clear / dest), g.route (itinéraire du joueur : à pied
+//   g.taxi (taxi libre), g.duty (missions de secours au volant, lot D : duty.js), g.dare (Chiche), g.nav (GPS : set / clear / dest), g.route (itinéraire du joueur : à pied
 //   sans les sens uniques — g.routerFoot —, au volant par g.router), g.touch() (écran tactile : pas de libellé de touche),
 //   g.markers (couches de marqueurs), g.save (sauvegarde locale du compte), g.toast, g.playerPos, lanePoint…
 //   g.activities : fournisseurs de l'activité en cours ({ kind, on() -> bool, get() -> { id, title, canAbort } | null, abort() }) ;
@@ -30,11 +30,14 @@ import { createAdvisor } from './advisor.js';
 import { createStyle } from './style.js';
 import { createHeat } from './heat.js';
 import { createTaxi } from './taxi.js';
+import { createDuty } from './duty.js';
 import { createDare } from './dare.js';
 import { createTrack } from './track.js';
 import { createStart } from './start.js';
 import { createBelvederes } from './belvederes.js';
 import { createAir } from './air.js';
+import { createCityEvents } from './events.js';
+import { createDepots } from './depots.js';
 import { COLLECTIBLES, COLLECTIBLE, SPAWN, PLACE, RDV_POINTS } from './places.js';
 import { de, typo } from './text.js';
 
@@ -269,8 +272,8 @@ export function createGameplay(ctx) {
 
   // ---------------------------------------------------------------- GPS / navigation
   // sources de guidage : destination posée à la main < départ suivi < activité en cours (mission, course de taxi, Chiche)
-  const PRIO = { manual: 0, track: 1, start: 1, job: 2, dare: 2, mission: 2, run: 2 };
-  const RIBBON = { mission: 0xffd60a, dare: 0xffd60a, job: 0x3ddc84 }; // ruban jaune (mission, Chiche), vert (course), bleu sinon
+  const PRIO = { manual: 0, track: 1, start: 1, job: 2, dare: 2, mission: 2, run: 2, duty: 2 };
+  const RIBBON = { mission: 0xffd60a, dare: 0xffd60a, job: 0x3ddc84, duty: 0xff5a3c }; // ruban jaune (mission, Chiche), vert (course), bleu sinon
   let emitting = false;
   const nav = {
     // left = ce qu'il reste à parcourir le long du ruban (m), tenu à jour par updateNav ; length = longueur à l'instant du calcul
@@ -444,11 +447,17 @@ export function createGameplay(ctx) {
   const missions = use('missions', createMissionRunner);
   const estate = use('estate', createEstate);
   const advisor = use('advisor', createAdvisor);
+  // lot A : événements de la ville (ctx.cityEvents, créé ici pour que les sous-modules suivants le trouvent ; voir events.js)
+  use('events', createCityEvents);
   // style avant heat : heat.js lit g.style (figure 'cavale', combo confisqué) et style.js lit store.heat (bonus de poursuite)
   use('style', createStyle);
   use('heat', createHeat);
   // taxi et Chiche après heat : leurs interdits ('job', 'dare') s'ajoutent à celui de la poursuite, déjà inscrit
+  // camions pilotables : casernes, commissariats, gyrophare et sirène du joueur ; crée ctx.service (voir depots.js),
+  // avant les sous-modules qui le lisent (missions de secours)
+  use('depots', createDepots);
   use('taxi', createTaxi);
+  use('duty', createDuty); // missions de secours au volant (lot D) : après le taxi, son interdit 'job' coupe les clients dans un véhicule de service
   use('dare', createDare);
   use('track', createTrack);
   /** Le joueur est-il libre (ni mission, ni course, ni Chiche, ni brouillon ou course de tracé, ni poursuite) ? */
@@ -738,6 +747,8 @@ export function createGameplay(ctx) {
     get style() { return g.style?.state ?? store.style; },
     get heat() { return g.heat?.state ?? store.heat; },
     get job() { return g.taxi?.state ?? store.job ?? null; },
+    /** Mission de secours (lot D) : { phase, offer, job } | null — voir duty.js. */
+    get duty() { return g.duty?.state ?? null; },
     get dare() { return g.dare?.state ?? store.dare ?? null; },
     /** Points de rendez-vous de la ville (taxi, Chiche) : [{ id, label, x, z }]. */
     rdvPoints: RDV_POINTS,

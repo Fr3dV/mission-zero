@@ -10,8 +10,11 @@
 //   trams       : caisses de tramway actives { active, x, y, z, fx, fz, speed } (rails kind 'tram' ; vide à Paris)
 //   police      : { start(level), setLevel(level), stall(sec), stop(), active, engaged, dist, units } (contrat v6, voir police.js) ;
 //                 seul chemin de commande des unités de police — le trafic n'écoute pas `heat:change`
-//   secours     : interventions d'ambiance (pompiers, police) { trigger(typeId?), stop(), active, vehicle, type, next, runs }
-//                 (voir secours.js) ; sondes : ?secours=now|<typeId>|0, window.__mz.secours(typeId?), window.__mz.police(level)
+//   secours     : interventions d'ambiance et courses vers les événements (pompiers, ambulances, police)
+//                 { trigger(typeId?), stop(), active, vehicle, type, next, runs, dispatch(typeId, {x, y?, z, eventId}), dispatched }
+//                 (voir secours.js) ; sondes : ?secours=now|<typeId>|0, ?dispatch=<typeId>, window.__mz.secours(typeId?),
+//                 window.__mz.dispatch(typeId, x?, z?, eventId?), window.__mz.police(level)
+//   giveWay(x, y, z, fx, fz, range, sec) : les voitures IA devant ce point se rangent (sirène du joueur, camions pilotables)
 //   stats       : { cars, peds, parked, trams, police, ms, msMax, buildMs, graphBytes, carDens, pedDens, carTarget, pedTarget }
 // Événements : écoute `env:time`, `vehicle:hit`, `vehicle:crash`, `player:horn` ; émet `traffic:honk {x, y, z, vehicle}`,
 //   `pedestrian:hit {x, y, z, speed, vehicle, severity: 'bump'|'knockdown', pedestrian}`,
@@ -118,6 +121,7 @@ export function createTraffic(ctx) {
   if (typeof window !== 'undefined') {
     const mz = window.__mz || (window.__mz = {});
     mz.secours = (typeId) => (secours ? secours.api.trigger(typeId) : false);
+    mz.dispatch = (typeId, x, z, eventId) => (secours ? secours.probe(typeId, x, z, eventId) : null);
     mz.police = (level) => (police ? (level > 0 ? police.api.start(level) : (police.api.stop(), false)) : false);
   }
 
@@ -217,6 +221,8 @@ export function createTraffic(ctx) {
     update,
     /** Vol de voiture (contrat v3) : relâche une voiture conduite par l'IA et fait descendre son conducteur. */
     ejectDriver(vehicle, opts) { return cars ? cars.ejectDriver(vehicle, opts) : false; },
+    /** Sirène (secours, gyrophare du joueur) : les voitures IA devant (x, z), dans le sens (fx, fz), se rangent `sec` s. */
+    giveWay(x, y, z, fx, fz, range, sec) { if (cars) cars.giveWay(x, y, z, fx, fz, range, sec); },
     setDensity(d) { density = Math.max(0, Math.min(1, +d || 0)); applyTargets(); },
     cars: cars ? cars.active : [],
     pedestrians: peds ? peds.list : [],

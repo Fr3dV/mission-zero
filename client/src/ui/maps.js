@@ -150,6 +150,10 @@ export function createMaps(ctx, api) {
   function refreshMarkers() {
     const out = [];
     for (const l of ctx.LANDMARKS || []) if (!l.hidden) out.push({ t: 'landmark', x: l.x, z: l.z, label: l.name, sub: 'Monument' });
+    // camions pilotables : casernes de pompiers et commissariats (ctx.service.depots), sur les deux cartes
+    let deps = null;
+    try { deps = ctx.service?.depots || null; } catch { deps = null; }
+    if (Array.isArray(deps)) for (const d of deps) if (isFinite(d?.x) && isFinite(d?.z)) out.push({ t: 'depot', x: d.x, z: d.z, label: d.name, id: d.id, kind: d.kind, sub: d.kind === 'caserne' ? 'Caserne de pompiers · camions à emprunter' : 'Commissariat · voitures de police à emprunter' });
     for (const d of dealerList()) if (isFinite(d?.x) && isFinite(d?.z)) out.push({ t: 'dealer', x: d.x, z: d.z, label: d.name || (d.brand ? `Concession ${d.brand}` : 'Concession'), brand: d.brand, sub: 'Concession automobile' });
     const owners = store.propertyOwners || {}, mine = store.me?.properties || [];
     for (const p of propertyList()) {
@@ -231,8 +235,14 @@ export function createMaps(ctx, api) {
     if (c && isFinite(c.x) && isFinite(c.z)) out.push({ t: 'car', x: c.x, z: c.z, label: c.label || 'Votre voiture', sub: VEHICLE_BY_ID[c.typeId]?.name || 'Votre voiture' });
     const o = j && j.phase === 'offer' ? j.offer : null;
     if (o && isFinite(o.x) && isFinite(o.z)) out.push({ t: 'client', x: o.x, z: o.z, label: 'Client', sub: 'Course de taxi' });
+    // lot A : événements de la ville (ctx.cityEvents.list) — flamme, chat, croix, sirène, note de musique
+    let evs = null;
+    try { evs = ctx.cityEvents?.list || null; } catch { evs = null; }
+    if (Array.isArray(evs)) for (const e of evs) if (e && isFinite(e.x) && isFinite(e.z)) out.push({ t: 'event', kind: e.kind, st: e.state, x: e.x, z: e.z, label: e.label || 'Événement', id: e.id, sub: e.state === 'done' ? 'Terminé' : e.state === 'claimed' ? 'Secours en route' : 'Événement en cours' });
     return out;
   }
+  // couleurs des pastilles d'événements (lot A)
+  const EVENT_COL = { feu: '#ff5a1f', chat: '#f2a93b', malaise: '#e5484d', accident: '#e5484d', fuyard: '#3f7dff', concert: '#9b5de5' };
   /** Unités de police en poursuite (ctx.traffic.police.units : véhicules avec .pos {x, z}) — minicarte seulement. */
   const policeMk = { t: 'police', x: 0, z: 0 };
   function eachPolice(fn) {
@@ -271,6 +281,17 @@ export function createMaps(ctx, api) {
       const q = r * 0.9;
       g.beginPath(); g.rect(x - q, y - q, q * 2, q * 2); g.fillStyle = '#7aa8ff'; g.fill(); g.strokeStyle = pal.bg; g.stroke();
       g.fillStyle = pal.bg; g.fillRect(x - q * 0.62, y - q * 0.1, q * 1.24, q * 0.42); g.fillRect(x - q * 0.36, y - q * 0.5, q * 0.72, q * 0.44);
+    } else if (m.t === 'depot') {
+      // caserne : carré rouge à échelle blanche ; commissariat : carré bleu à écusson blanc
+      const q = r * 0.9, fire = m.kind === 'caserne';
+      g.beginPath(); g.rect(x - q, y - q, q * 2, q * 2); g.fillStyle = fire ? '#d7263d' : '#2f5bd3'; g.fill(); g.strokeStyle = '#fff'; g.stroke();
+      g.fillStyle = '#fff';
+      if (fire) {
+        g.fillRect(x - q * 0.5, y - q * 0.62, q * 0.2, q * 1.24); g.fillRect(x + q * 0.3, y - q * 0.62, q * 0.2, q * 1.24);
+        for (let k = 0; k < 3; k++) g.fillRect(x - q * 0.4, y - q * 0.42 + k * q * 0.38, q * 0.8, q * 0.14);
+      } else {
+        g.beginPath(); g.moveTo(x, y - q * 0.62); g.lineTo(x + q * 0.52, y - q * 0.38); g.lineTo(x + q * 0.42, y + q * 0.2); g.lineTo(x, y + q * 0.62); g.lineTo(x - q * 0.42, y + q * 0.2); g.lineTo(x - q * 0.52, y - q * 0.38); g.closePath(); g.fill();
+      }
     } else if (m.t === 'car') {
       // « Votre voiture » : pastille verte (la couleur de ce qui est à vous) à silhouette de voiture
       g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = GREEN; g.fill(); g.strokeStyle = pal.bg; g.stroke();
@@ -278,6 +299,31 @@ export function createMaps(ctx, api) {
     } else if (m.t === 'client') {
       // client de taxi : point vert cerclé de blanc (même vert que son faisceau dans la ville)
       g.beginPath(); g.arc(x, y, r * 0.8, 0, 6.3); g.fillStyle = CLIENT; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 2; g.stroke();
+    } else if (m.t === 'event') {
+      // événement de la ville (lot A) : pastille colorée et pictogramme blanc ; terminé = estompé
+      const c = EVENT_COL[m.kind] || '#e5484d', k = m.kind;
+      g.save(); if (m.st === 'done') g.globalAlpha = 0.45;
+      g.beginPath(); g.arc(x, y, r, 0, 6.3); g.fillStyle = c; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
+      g.fillStyle = '#fff'; g.strokeStyle = '#fff';
+      if (k === 'feu') {
+        g.beginPath(); g.moveTo(x, y - r * 0.68); g.quadraticCurveTo(x + r * 0.62, y - r * 0.05, x + r * 0.4, y + r * 0.42); g.quadraticCurveTo(x, y + r * 0.72, x - r * 0.4, y + r * 0.42);
+        g.quadraticCurveTo(x - r * 0.6, y, x - r * 0.12, y - r * 0.3); g.quadraticCurveTo(x - r * 0.05, y - r * 0.05, x, y - r * 0.68); g.fill();
+      } else if (k === 'chat') {
+        g.beginPath(); g.arc(x, y + r * 0.12, r * 0.42, 0, 6.3); g.fill();
+        g.beginPath(); g.moveTo(x - r * 0.42, y - r * 0.02); g.lineTo(x - r * 0.36, y - r * 0.62); g.lineTo(x - r * 0.08, y - r * 0.26); g.closePath(); g.fill();
+        g.beginPath(); g.moveTo(x + r * 0.42, y - r * 0.02); g.lineTo(x + r * 0.36, y - r * 0.62); g.lineTo(x + r * 0.08, y - r * 0.26); g.closePath(); g.fill();
+      } else if (k === 'fuyard') {
+        g.beginPath(); g.arc(x, y + r * 0.1, r * 0.4, Math.PI, 0); g.lineTo(x + r * 0.4, y + r * 0.3); g.lineTo(x - r * 0.4, y + r * 0.3); g.closePath(); g.fill();
+        g.fillRect(x - r * 0.55, y + r * 0.34, r * 1.1, r * 0.18);
+      } else if (k === 'concert') {
+        g.beginPath(); g.ellipse(x - r * 0.16, y + r * 0.36, r * 0.24, r * 0.17, -0.4, 0, 6.3); g.fill();
+        g.fillRect(x + r * 0.02, y - r * 0.58, r * 0.12, r * 0.96);
+        g.beginPath(); g.moveTo(x + r * 0.08, y - r * 0.58); g.quadraticCurveTo(x + r * 0.42, y - r * 0.4, x + r * 0.46, y - r * 0.12); g.lineWidth = r * 0.14; g.stroke();
+      } else {
+        const a = r * 0.5, b = r * 0.17; g.fillRect(x - b, y - a, b * 2, a * 2); g.fillRect(x - a, y - b, a * 2, b * 2);
+      }
+      if (m.st === 'claimed') { g.beginPath(); g.arc(x, y, r + 2.5, 0, 6.3); g.strokeStyle = c; g.lineWidth = 1.5; g.stroke(); }
+      g.restore();
     } else if (m.t === 'police') {
       g.beginPath(); g.arc(x, y, r * 0.72, 0, 6.3); g.fillStyle = POLICE; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
     } else if (m.t === 'player') {
@@ -436,7 +482,7 @@ export function createMaps(ctx, api) {
         ['me', 'Vous'], ['player', 'Joueurs'], ['landmark', 'Monuments'], ['mission', 'Mission disponible'],
         ['locked', 'Mission verrouillée'], ['wait', 'Mission en attente'],
         ['free', 'Bien à vendre'], ['mine', 'Votre bien'], ['car', 'Votre voiture'], ['dealer', 'Concessions'], ['gps', 'Destination'],
-        ['belv', 'Belvédère'], ['flag', 'Drapeau de tracé'],
+        ['belv', 'Belvédère'], ['flag', 'Drapeau de tracé'], ['caserne', 'Caserne de pompiers'], ['commissariat', 'Commissariat'],
       ].map(([k, t]) => h('div', { class: 'mz-leg' }, h('canvas', { width: 36, height: 36, dataset: { k } }), t))),
       h('div', { class: 'mz-leg-grid mz-leg-base' }, legendBase.map(([kind, col, t, w]) => h('div', { class: 'mz-leg' }, h('i', { class: 'mz-leg-line' + (kind === 'dash' ? ' is-dash' : ''), style: `--c:${col};--w:${w}px` }), t)))),
     h('div', { class: 'mz-map-credit', text: sources }),
@@ -446,6 +492,7 @@ export function createMaps(ctx, api) {
     if (k === 'me') arrow(g, 18, 18, 12, 0);
     else if (k === 'free' || k === 'mine') glyph(g, { t: 'property', st: k }, 18, 18, 11);
     else if (k === 'locked' || k === 'wait') glyph(g, { t: 'mission', ms: k }, 18, 18, 12);
+    else if (k === 'caserne' || k === 'commissariat') glyph(g, { t: 'depot', kind: k }, 18, 18, 11);
     else glyph(g, { t: k }, 18, k === 'gps' ? 20 : 18, k === 'gps' ? 12 : 11);
   });
 
@@ -746,7 +793,7 @@ export function createMaps(ctx, api) {
     }
     const pm = playerMarkers();
     for (const mk of pm) { const [sx, sy] = w2s(mk.x, mk.z); glyph(g, mk, sx, sy, 7.5); label(mk.label, sx, sy - 16, pal.player, `600 12px ${SANS}`, true); }
-    for (const mk of liveMarkers()) { const [sx, sy] = w2s(mk.x, mk.z); glyph(g, mk, sx, sy, 8); label(mk.label, sx, sy - 17, mk.t === 'car' ? GREEN : CLIENT, `600 12px ${SANS}`, true); }
+    for (const mk of liveMarkers()) { const [sx, sy] = w2s(mk.x, mk.z); glyph(g, mk, sx, sy, 8); label(mk.label, sx, sy - 17, mk.t === 'car' ? GREEN : mk.t === 'event' ? EVENT_COL[mk.kind] || CLIENT : CLIENT, `600 12px ${SANS}`, true); }
     if (big.sel && big.sel.t === 'place') { const [sx, sy] = w2s(big.sel.x, big.sel.z); glyph(g, big.sel, sx, sy, 8); }
     for (const c of list) if (c.n === 1 && c.mk === big.sel) label(c.mk.label, c.x, c.y + 19, '#fff', `600 12px ${SANS}`, true);
     for (const c of list) if (c.n === 1 && c.mk.t === 'landmark' && c.mk !== big.sel) label(c.mk.label, c.x, c.y + 19, pal.accent, `600 12px ${SANS}`, false);
@@ -817,6 +864,8 @@ export function createMaps(ctx, api) {
   }
 
   // ---------- Recherche d'un lieu ----------
+  // mots-clés des casernes et commissariats (le nom officiel « Centre de secours … » ne dit pas « pompiers »)
+  const DEPOT_KEYS = { caserne: 'caserne pompiers pompier centre de secours camion', commissariat: 'commissariat police poste de police' };
   let places = null;
   function buildPlaces() {
     const out = [], seen = new Set();
@@ -825,7 +874,8 @@ export function createMaps(ctx, api) {
       const n = norm(label), key = sub + '|' + n;
       if (!n || seen.has(key)) return;
       seen.add(key);
-      out.push({ label, sub, n, x, z, rank, ...extra });
+      // s = texte cherché : le nom, plus des mots-clés (une caserne se trouve aussi par « pompiers »)
+      out.push({ label, sub, n, s: extra?.keys ? n + ' ' + norm(extra.keys) : n, x, z, rank, ...extra });
     };
     for (const l of ctx.LANDMARKS || []) if (!l.hidden) add(l.name, 'Monument', l.x, l.z, 0, { zoom: 0.9 });
     for (const p of wd.pois?.pois || []) {
@@ -836,6 +886,7 @@ export function createMaps(ctx, api) {
     for (const d of districts) add(d.name, 'Quartier', d.x, d.z, 1, { zoom: 0.3 });
     for (const d of zones) add(d.name, 'Zone d’activité', d.x, d.z, 4, { zoom: 0.5 });
     for (const mk of markers) if (mk.t === 'dealer' || mk.t === 'property') add(mk.label, mk.t === 'dealer' ? 'Concession' : 'Bien immobilier', mk.x, mk.z, 3, { zoom: 1 });
+    for (const mk of markers) if (mk.t === 'depot') add(mk.label, mk.kind === 'caserne' ? 'Caserne de pompiers' : 'Commissariat', mk.x, mk.z, 2, { zoom: 1, keys: DEPOT_KEYS[mk.kind] || '' });
     const { polys, roads } = data;
     for (let i = 0; i < polys.n; i++) {
       const k = polys.k[i], name = polys.src[i].name;
@@ -856,9 +907,9 @@ export function createMaps(ctx, api) {
     const toks = n.split(' '), res = [];
     for (const p of places) {
       let ok = true;
-      for (const t of toks) if (!p.n.includes(t)) { ok = false; break; }
+      for (const t of toks) if (!p.s.includes(t)) { ok = false; break; }
       if (!ok) continue;
-      const sc = (p.n.startsWith(n) ? 0 : (' ' + p.n).includes(' ' + n) ? 2 : 8) + p.rank + p.n.length * 0.01;
+      const sc = (p.n.startsWith(n) ? 0 : (' ' + p.s).includes(' ' + n) ? 2 : 8) + p.rank + p.n.length * 0.01;
       res.push([sc, p]);
     }
     res.sort((a, b) => a[0] - b[0]);

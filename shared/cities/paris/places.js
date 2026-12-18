@@ -104,6 +104,17 @@ export const PUBLIC_GARAGES = [
 ];
 
 /**
+ * Hôpitaux (missions de secours, lot D) : arrivée d'une évacuation en ambulance. Format : { id, label, x, z } ; vrais
+ * hôpitaux de l'emprise, point saisi SUR la rue carrossable qui borde l'entrée ; label avec son article (« vers l'… »).
+ */
+export const HOSPITALS = [
+  { id: 'hop_hotel_dieu', label: "l'Hôtel-Dieu", ...G(48.85484, 2.34785) }, // rue de la Cité
+  { id: 'hop_lariboisiere', label: "l'hôpital Lariboisière", ...G(48.88192, 2.35270) }, // rue Ambroise-Paré
+  { id: 'hop_necker', label: "l'hôpital Necker", ...G(48.84675, 2.31639) }, // rue de Sèvres
+  { id: 'hop_fernand_widal', label: "l'hôpital Fernand-Widal", ...G(48.88104, 2.35901) }, // rue Demarquay
+];
+
+/**
  * Points de rendez-vous (contrat v6) : destinations des courses de taxi libre et des « Chiche ! », tirées par le
  * serveur. Format : { id, label, x, z, lm? }.
  *   - lieux réels, saisis en latitude / longitude SUR l'axe d'une rue carrossable au niveau du sol (ni pont, ni
@@ -256,3 +267,24 @@ export const BELVEDERES = [
  * shared/belvederes.test.js le vérifie et compare ces valeurs à la grille à 0,5 m près (à régénérer si le relief change).
  */
 export const BELVEDERE_GROUND = { bv_sacrecoeur: 90.2 };
+
+// ---- Casernes de pompiers et commissariats (camions pilotables) ---------------------------------
+// Bâtiments réels (OpenStreetMap : amenity=fire_station / police, dans l'emprise de la carte). `park` = place de
+// stationnement devant le dépôt : centre de la file de véhicules garés le long du trottoir, côté bâtiment, cap dans
+// le sens de la circulation, side = côté du trottoir (+1 à droite du cap) ; calculée par tools/osm/depots.mjs sur le
+// graphe routier et vérifiée par client/src/gameplay/depots.test.mjs (à relancer si la carte change).
+// kind : 'caserne' | 'commissariat' ; ccf = caserne de périphérie (camion feux de forêt) ; big = grand commissariat (camion).
+const DEP = (id, kind, name, lat, lon, park, extra = {}) => {
+  const b = G(lat, lon), p = park || { x: b.x, z: b.z, yaw: 0, side: 1 };
+  return { id, kind, name, lat, lon, bx: b.x, bz: b.z, x: p.x, z: p.z, yaw: p.yaw, side: p.side, ...extra };
+};
+export const DEPOTS = [
+  DEP('par_cs_champerret', 'caserne', 'Centre de secours Champerret', 48.88495, 2.28819, { x: -2432.1, z: -2169.4, yaw: -0.805, side: 1 }, { ccf: true }),
+  DEP('par_cs_boursault', 'caserne', 'Centre de secours Boursault', 48.88401, 2.31959, { x: -101.1, z: -2060.1, yaw: -2.572, side: 1 }),
+  DEP('par_cs_blanche', 'caserne', 'Centre de secours Blanche', 48.87858, 2.33211, { x: 824.0, z: -1428.5, yaw: -0.577, side: -1 }),
+  DEP('par_cs_sainthonore', 'caserne', 'Centre de secours Saint-Honoré', 48.86556, 2.33555, { x: 986.5, z: 22.6, yaw: 0.275, side: 1 }),
+  DEP('par_cs_colombier', 'caserne', 'Caserne du Vieux-Colombier', 48.85120, 2.33152, { x: 763.3, z: 1579.2, yaw: -1.956, side: 1 }),
+  DEP('par_cp_7e', 'commissariat', 'Commissariat du 7e arrondissement', 48.86201, 2.31219, { x: -700.6, z: 396.6, yaw: 3.068, side: -1 }),
+  DEP('par_cp_17e', 'commissariat', 'Commissariat du 17e arrondissement', 48.88508, 2.32210, { x: 80.2, z: -2180.1, yaw: -2.458, side: 1 }),
+  DEP('par_cp_prefecture', 'commissariat', 'Préfecture de police', 48.85436, 2.34674, { x: 1919.0, z: 1270.1, yaw: 2.771, side: 1 }, { big: true }),
+];

@@ -14,6 +14,8 @@ const dampAngle = (cur, target, rate, dt) => cur + wrap(target - cur) * (1 - Mat
 
 export const CAMERA_VIEWS = ['proche', 'loin', 'capot'];
 const BASE_FOV = 60;
+// poursuite repoussée par un mur : marge (m) autour de la caisse et hauteur (m) au-dessus du toit où la caméra monte
+const CAM_BODY_MARGIN = 0.5, CAM_ROOF_CLEAR = 0.9;
 const KICK_MAX = 8;                        // degrés de champ ajoutés au plus par les coups cumulés
 const SWAY_MAX = 0.6, SWAY_MIN = 0.08, SWAY_FULL = 0.55; // m ; angle de dérive (rad) où le décalage commence / est complet
 const ORBIT_MAX = 3.4, ORBIT_SWEEP = 2.6;  // s (le contrat dit 3,5 au plus, image de fin comprise) ; rad parcourus par une orbite de durée maximale
@@ -72,7 +74,7 @@ export function createCameraRig(ctx, player, input) {
   const look = new V3(), fromPos = new V3(), fromLook = new V3(), want = new V3(), target = new V3();
   let focusS = 0, fx0 = 0, fz0 = 0, downS = 0, orbitYaw = 0, orbitPitch = 0, chaseYaw = 0, limit = 99, blend = 1, hasPos = false;
   let distV = 7, spSmooth = 0, accSmooth = 0, lastSpeed = 0, reverseT = 0, shakeT = 0, backSmooth = 0;
-  let kickAmt = 0, swayS = 0, motion = null, glideS = 0;
+  let kickAmt = 0, swayS = 0, motion = null, glideS = 0, liftS = 0;
   const O = { on: false, x: 0, y: 0, z: 0, t: 0, dur: 3, a0: 0, r: 7, sweep: 0, act0: 0, lim: 99 };
 
   /** Intensité des effets de caméra : 1 = complets, 0,5 = discrets, 0 = coupés (réglage ou prefers-reduced-motion). */
@@ -226,6 +228,12 @@ export function createCameraRig(ctx, player, input) {
         limit = free < limit ? Math.max(free, limit - 30 * dt) : Math.min(free, limit + 6 * dt);
         const d = Math.min(distV, Math.max(limit, 1.6));
         want.set(target.x + dx * d, target.y + dy * d, target.z + dz * d);
+        // caméra repoussée par un mur au-dessus de l'emprise de la caisse (camion de 8–10 m en rue étroite) : elle
+        // monte au-dessus du toit au lieu d'entrer dans la cabine
+        const ra = yaw - v.yaw, ext = 0.5 * len * Math.abs(Math.cos(ra)) + 0.5 * (spec.width || 1.8) * Math.abs(Math.sin(ra)) + CAM_BODY_MARGIN;
+        const liftT = d * cp < ext ? Math.max(0, vy + hgt + CAM_ROOF_CLEAR - want.y) : 0;
+        liftS = damp(liftS, liftT, 8, dt); if (liftT === 0 && liftS < 1e-3) liftS = 0;
+        want.y += liftS;
         // dérive : la caméra glisse du côté opposé à la glisse (elle passe derrière la trajectoire), 0,6 m au plus
         const da = v.driftAngle || 0, am = Math.abs(da);
         let sw = 0;
