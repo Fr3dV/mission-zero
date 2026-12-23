@@ -44,6 +44,7 @@ test('secours (client) : durées — lance 10 s (FPT), 7 s (échelle), 14 s (CCF
 test('secours (client) : textes de la radio et de fin', () => {
   assert.equal(D.offerText({ kind: 'feu', label: 'Incendie rue Lepic' }, 377), 'Radio : incendie rue Lepic à 380 m');
   assert.equal(D.offerText({ kind: 'chat' }, 2), 'Radio : chat coincé dans un arbre à 10 m');
+  assert.equal(D.offerShort({ kind: 'feu', label: 'Incendie rue Lepic' }, 377), 'Incendie à 380 m', 'au tactile : sans la rue');
   assert.equal(D.eventLabel({}), 'Intervention');
   assert.equal(D.doneTitle('feu', 'pompiers'), 'Feu éteint !');
   assert.equal(D.doneTitle('fuyard', 'police', 'Bravo !'), 'Bravo !');

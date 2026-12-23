@@ -386,6 +386,7 @@ export function createPlayer(ctx) {
       x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, mode: p.mode, anim,
       vehicleType: v?.typeId || null, vehicleColor: v?.color || null,
       beacon: !!(v && v.beacon && v.spec?.beacon), // camions pilotables : gyrophare allumé (vu par les autres joueurs)
+      siren: !!ctx.service?.sirenOn,               // … avec ou sans sirène (camion d'une intervention : lumières seules)
     };
   }
 

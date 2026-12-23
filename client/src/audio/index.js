@@ -741,11 +741,11 @@ export function createAudio(ctx) {
       const dx = sv.pos.x - listener.x, dz = sv.pos.z - listener.z, d2 = dx * dx + dz * dz;
       if (d2 < bd) { bd = d2; best = sv; }
     }
-    // autres joueurs au volant d'un véhicule de service, gyrophare allumé (relevés par ctx.service, camions pilotables)
+    // autres joueurs au volant d'un véhicule de service, sirène allumée (relevés par ctx.service, camions pilotables)
     const ss = ctx.service?.sirens;
     if (ss) for (let i = 0; i < ss.length; i++) {
       const v = ss[i];
-      if (!v || !v.pos || !v.beacon) continue;
+      if (!v || !v.pos || !v.beacon || v.sirenMute) continue;
       const dx = v.pos.x - listener.x, dz = v.pos.z - listener.z, d2 = dx * dx + dz * dz;
       if (d2 < bd) { bd = d2; best = v; }
     }

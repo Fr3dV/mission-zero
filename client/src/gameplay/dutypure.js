@@ -59,6 +59,8 @@ export function eventLabel(ev, lower = false) {
 }
 /** Texte de la radio : « Radio : incendie rue Lepic à 380 m » (dist : par la route, celle que le GPS affichera). */
 export const offerText = (ev, dist) => `Radio : ${eventLabel(ev, true)} à ${distText(dist)}`;
+/** Invite tactile (colonne étroite entre le compteur et les boutons) : sans la rue, que le message radio vient de dire. */
+export const offerShort = (ev, dist) => `${KIND_LABEL[ev?.kind] || eventLabel(ev)} à ${distText(dist)}`;
 /** Point de départ de la lance : canon au-dessus de la cabine, ou en haut de l'échelle (écrit dans out, rendu). */
 export function nozzle(v, out) {
   const sy = Math.sin(v.yaw || 0), cy = Math.cos(v.yaw || 0), spec = v.spec || {};

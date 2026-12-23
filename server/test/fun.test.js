@@ -141,7 +141,7 @@ test('welcome v6 : capacités, journal, records, gazette, apparence des joueurs 
     const b = await join(app, { name: 'Bob' });
     const w = b.welcome;
     assert.deepEqual(w.feat, FEATS);
-    assert.deepEqual(w.feat, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky']);
+    assert.deepEqual(w.feat, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky', 'depot']);
     assert.deepEqual(w.players, [{ name: 'Étoile', id: star.id, lvl: 6, st: 1, look: { h: 'legende' } }]);
     assert.deepEqual([w.fresh, w.best, w.away, w.dare], [true, {}, null, null]);
     const j = w.journal;

@@ -79,7 +79,7 @@ test('protocole v6 : constantes C et S du contrat, version 1, capacités', () =>
   // un type par message dans chaque sens
   assert.equal(new Set(Object.values(C)).size, Object.values(C).length);
   assert.equal(new Set(Object.values(S)).size, Object.values(S).length);
-  assert.deepEqual(PROTO.FEATS, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky']);
+  assert.deepEqual(PROTO.FEATS, ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky', 'depot']);
   assert.deepEqual(PROTO.FEATS_OFFLINE, ['fun1', 'taxi', 'heat', 'paint', 'roof', 'wing', 'voices', 'photo', 'sky', 'offline']);
 });
 

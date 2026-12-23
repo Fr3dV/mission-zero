@@ -230,7 +230,7 @@ export function createRemotes(ctx, players) {
     const near = k < 0.5 ? a : b;
     return {
       x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k), z: lerp(a.z, b.z, k), yaw: lerpAngle(a.yaw, b.yaw, k), speed: lerp(a.speed, b.speed, k),
-      mode: near.mode, anim: near.anim, vehicleType: near.vehicleType, vehicleColor: near.vehicleColor, beacon: near.beacon,
+      mode: near.mode, anim: near.anim, vehicleType: near.vehicleType, vehicleColor: near.vehicleColor, beacon: near.beacon, siren: near.siren,
     };
   }
 
@@ -261,6 +261,7 @@ export function createRemotes(ctx, players) {
         // gyrophare d'un véhicule de service (jamais sur un modèle sans rampe)
         const on = !!s.beacon && !!v.spec?.beacon;
         if (!!v.beacon !== on && v.setBeacon) { v.setBeacon(on); v.siren = on ? sirenKind(v.typeId) : null; }
+        v.sirenMute = on && s.siren === false; // lumières seules (camion d'une intervention) : muet pour l'audio
         y = v.pos?.y ?? ctx.heightAt?.(s.x, s.z) ?? s.y;
         top = (v.spec?.height || 1.5) + 0.35;
         if (e.char) e.char.group.visible = false;

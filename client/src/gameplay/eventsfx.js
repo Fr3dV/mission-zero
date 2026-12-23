@@ -2,20 +2,27 @@
 // triangle de signalisation, guitare. Aucun lien avec le gameplay : events.js décide, ce module dessine.
 //
 // Contrat : createEventsFx(ctx) -> {
-//   fire(x, y, z, nx, nz, k, dt, camD, acc)  flammes + fumée sortant d'une fenêtre (normale de façade nx, nz ; k = intensité 0..1)
+//   fire(w, k, dt, camD, acc, main)      feu à la fenêtre w (nappe de flammes, langues, braises, fumée ; k = intensité 0..1 ;
+//                                        main false : fenêtre voisine, sans colonne de fumée ni lueur propres)
+//   scorch(w, soot, k)                   mur autour de la fenêtre w pour CETTE image : suie (0..1) et baie embrasée (k) ou noircie
+//   hiss(w, dt, k, acc)                  vapeur blanche : l'eau touche le feu
 //   steam(x, y, z, dt, k, acc)           fumée blanche résiduelle (feu éteint)
+//   (w : { x, y, z centre de la baie au nu du mur, nx, nz normale vers la rue, hw, hh demi-largeur et demi-hauteur de la baie,
+//    lft, rgt, up place libre du mur à gauche, à droite et au-dessus (m, depuis le centre), seed })
 //   hood(x, y, z, dt, acc)               petite fumée de capot (accident)
 //   (acc : objet de l'appelant qui garde les restes d'émission d'une image à l'autre — aucune allocation)
 //   note(x, y, z)                        une note de musique qui s'envole (concert)
 //   glow(x, y, z, size, r, g, b, a)      lueur additive pour CETTE image (à rappeler chaque image)
 //   spray(key, from|null, to)            jet d'eau entre deux points (from null : coupe le jet) ; expire sans rappel en 60 s
 //   cutNear(x, y, z, r)                  coupe les jets qui visent à moins de r m de ce point
-//   makeCat(), makeTriangle(), makeGuitar(), makeWindow()   objets 3D (géométries et matériaux partagés)
+//   makeCat(), makeTriangle(), makeGuitar()   objets 3D (géométries et matériaux partagés)
 //   update(dt)                           simule et téléverse les particules ; stats ; dispose()
 // }
 // Particules : trois tampons d'instances (fumée, eau, notes ; flammes ; lueurs additives), quads
 // orientés vers la caméra dans le vertex shader, atlas canvas 2 × 2 dessiné une fois. Tableaux typés préalloués,
 // rien n'est alloué par image ; aucune lumière dynamique (les flammes dépassent 1 : le bloom fait la lueur).
+// Feu : deux tampons de plus (createQuads), un quad par fenêtre — « murs » (suie et baie embrasée, posé sur la façade) et
+// « nappes » (rideau de flammes procédural, tourné vers la caméra autour de la verticale) ; un appel de rendu chacun.
 
 const TILE_PUFF = 0, TILE_FLAME = 1, TILE_DROP = 2, TILE_NOTE = 3;
 const JET_TTL = 60;            // s : un jet non rappelé s'éteint seul
@@ -94,6 +101,7 @@ function makeAtlas(THREE) {
   noteP(); g.fillStyle = '#fff'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 7; g.stroke();
   g.restore();
   const tex = new THREE.CanvasTexture(cv);
+  tex.flipY = false; // (les cases sont comptées depuis le haut du canvas : retournée, l'atlas donnait des notes de musique à la place des flammes)
   tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter;
   return tex;
 }
@@ -134,8 +142,8 @@ function createPool(THREE, scene, tex, max, additive, name, order) {
       const i = n++;
       P.x[i] = x; P.y[i] = y; P.z[i] = z; P.vx[i] = vx; P.vy[i] = vy; P.vz[i] = vz; P.age[i] = 0; P.life[i] = life;
       P.s0[i] = s0; P.s1[i] = s1; P.a[i] = a; P.r[i] = r; P.g[i] = g; P.b[i] = b; P.tile[i] = tile;
-      P.rot[i] = Math.random() * 6.283; P.rv[i] = (Math.random() - 0.5) * (tile === TILE_PUFF ? 0.5 : tile === TILE_NOTE ? 0.8 : 0);
-      if (tile === TILE_FLAME || tile === TILE_DROP) P.rot[i] = tile === TILE_FLAME ? (Math.random() - 0.5) * 0.35 : 0;
+      P.rot[i] = Math.random() * 6.283; P.rv[i] = (Math.random() - 0.5) * (tile === TILE_PUFF ? 0.5 : tile === TILE_NOTE ? 0.3 : 0);
+      if (tile !== TILE_PUFF) P.rot[i] = tile === TILE_DROP ? 0 : (Math.random() - 0.5) * 0.35; // (flammes et notes : droites, à peine penchées)
       P.gr[i] = gr; P.drag[i] = drag;
       return true;
     },
@@ -191,15 +199,171 @@ function createPool(THREE, scene, tex, max, additive, name, order) {
   return pool;
 }
 
+// ---- feu : murs noircis et nappes de flammes. Un petit bruit lissé répétable (64 × 64) sert aux deux.
+const WALL_VERT = /* glsl */`
+attribute vec4 iA;   // centre de la baie x, y, z ; graine
+attribute vec4 iB;   // normale x, z ; demi-largeur, demi-hauteur de la baie
+attribute vec4 iC;   // place du mur à gauche, à droite, au-dessus ; suie 0..1
+attribute float iK;  // feu 0..1
+varying vec2 vQ; varying vec4 vB; varying vec4 vS;
+#include <fog_pars_vertex>
+void main() {
+  vec3 n = vec3(iB.x, 0.0, iB.y), t = vec3(iB.y, 0.0, -iB.x);
+  float dn = iB.w + 1.4;
+  vQ = vec2(mix(-iC.x, iC.y, position.x + 0.5), mix(-dn, iC.z, position.y + 0.5));
+  vec3 p = iA.xyz + t * vQ.x + vec3(0.0, vQ.y, 0.0) + n * 0.05;
+  vB = vec4(iB.zw, iC.z, iA.w); vS = vec4(iC.w, iK, iC.xy);
+  vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`;
+const WALL_FRAG = /* glsl */`
+uniform sampler2D uNoise; uniform float uT, uGain;
+varying vec2 vQ; varying vec4 vB; varying vec4 vS;
+#include <fog_pars_fragment>
+void main() {
+  float hw = vB.x, hh = vB.y, soot = vS.x, k = vS.y;
+  float n = texture2D(uNoise, vQ * 0.13 + vB.w).r, n2 = texture2D(uNoise, vQ * vec2(0.5, 0.17) + vB.w * 1.7).r;
+  // halo autour de la baie, puis panache qui monte et s'élargit au-dessus du linteau
+  vec2 d2 = max(abs(vQ) - vec2(hw, hh), 0.0);
+  float d = length(d2), up = max(vQ.y - hh * 0.3, 0.0), len = (1.6 + 4.0 * soot) * (0.75 + 0.5 * n);
+  float halo = 1.0 - smoothstep(0.0, 0.4 + 1.5 * soot * (0.5 + n), d);
+  float half_ = hw + 0.4 + up * 0.26 + (n - 0.5) * 0.9;
+  float plume = step(0.001, up) * (1.0 - smoothstep(half_ * 0.45, half_ + 0.55, abs(vQ.x))) * (1.0 - smoothstep(len * 0.35, len, up));
+  float a = clamp(max(halo * 0.9, plume * (0.78 + 0.45 * n2)), 0.0, 0.93) * smoothstep(0.0, 0.25, soot);
+  // jamais de bord net au bout du mur
+  a *= smoothstep(0.0, 0.3, vQ.x + vS.z) * smoothstep(0.0, 0.3, vS.w - vQ.x) * smoothstep(0.0, 0.5, vB.z - vQ.y) * smoothstep(0.0, 0.5, vQ.y + hh + 1.4);
+  vec3 c = vec3(0.016, 0.013, 0.011) * (0.7 + 0.8 * n2);
+  // baie : vitres éclatées, pièce en feu (ou noire une fois éteinte), restes du châssis
+  float w = max(fwidth(vQ.x) + fwidth(vQ.y), 0.001);
+  float in_ = smoothstep(-w, w, hw - abs(vQ.x)) * smoothstep(-w, w, hh - abs(vQ.y)) * smoothstep(0.02, 0.12, soot);
+  if (in_ > 0.0) {
+    float f1 = texture2D(uNoise, vec2(vQ.x * 0.32 + vB.w, vQ.y * 0.2 - uT * 0.55)).r, f2 = texture2D(uNoise, vec2(vQ.x * 0.7 - vB.w, vQ.y * 0.45 - uT * 0.95)).r;
+    float h = clamp((f1 * 0.65 + f2 * 0.35) * 1.5 - 0.1 - 0.28 * (vQ.y / hh), 0.0, 1.0);
+    vec3 fire = mix(vec3(0.75, 0.07, 0.008), mix(vec3(2.0, 0.52, 0.045), vec3(2.9, 1.75, 0.5), smoothstep(0.55, 0.95, h)), smoothstep(0.1, 0.55, h));
+    float bar = max(1.0 - smoothstep(0.03, 0.03 + w, abs(vQ.x)), 1.0 - smoothstep(0.025, 0.025 + w, abs(vQ.y - hh * 0.42)));
+    vec3 room = mix(vec3(0.012, 0.01, 0.009), fire, smoothstep(0.02, 0.35, k)) * (1.0 - 0.9 * bar);
+    c = mix(c, room, in_); a = mix(a, 0.97, in_);
+  }
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(c * uGain, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`;
+const SHEET_VERT = /* glsl */`
+attribute vec4 iA;   // pied de la nappe x, y, z ; graine
+attribute vec4 iB;   // normale x, z ; largeur, hauteur
+attribute vec4 iC;   // - ; - ; - ; -
+attribute float iK;  // feu 0..1
+varying vec2 vQ; varying vec2 vS;
+#include <fog_pars_vertex>
+void main() {
+  vec3 n = vec3(iB.x, 0.0, iB.y);
+  vec3 to = cameraPosition - iA.xyz; float dh = max(length(to.xz), 0.01); to.xz /= dh;
+  vec3 right = vec3(to.z, 0.0, -to.x);
+  // vue de biais, la nappe se resserre (elle sort du mur) ; vue d'en bas, elle se couche un peu vers la rue
+  float face = abs(to.x * n.x + to.z * n.z), tilt = clamp(to.y / max(dh, 1.0) * 0.16, -0.2, 0.0);
+  vQ = vec2(position.x * 2.0, position.y + 0.5); vS = vec2(iA.w, iK);
+  vec3 p = iA.xyz + right * (position.x * iB.z * (0.72 + 0.28 * face)) + vec3(0.0, vQ.y * iB.w, 0.0);
+  p += n * (0.2 + vQ.y * (0.3 + (0.06 - tilt) * iB.w)) + vec3(0.55, 0.0, 0.3) * vQ.y * vQ.y * 0.08 * iB.w;
+  vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mvPosition;
+  #include <fog_vertex>
+}`;
+const SHEET_FRAG = /* glsl */`
+uniform sampler2D uNoise; uniform float uT, uGain;
+varying vec2 vQ; varying vec2 vS;
+#include <fog_pars_fragment>
+void main() {
+  float x = vQ.x, y = vQ.y, s = vS.x;
+  float n1 = texture2D(uNoise, vec2(x * 0.17 + s, y * 0.24 - uT * 0.42)).r;
+  float n2 = texture2D(uNoise, vec2(x * 0.42 - s * 1.3, y * 0.5 - uT * 0.88)).r;
+  float n3 = texture2D(uNoise, vec2(x * 0.9 + s * 2.1, y * 1.1 - uT * 1.5)).r;
+  float n = n1 * 0.5 + n2 * 0.33 + n3 * 0.17;
+  // silhouette : large au pied, effilée en haut, déchirée par le bruit de plus en plus fort avec la hauteur
+  float xw = x + (n1 - 0.5) * 0.55 * y;
+  float prof = (0.4 + 0.6 * smoothstep(0.02, 0.34, y)) * pow(max(1.0 - y, 0.0), 0.5);
+  float h = (prof - abs(xw)) * 1.7 + (n - 0.5) * (0.9 + 2.0 * y) - 0.12 * y;
+  h *= smoothstep(0.0, 0.1, y - 0.06 * n2) * smoothstep(0.0, 0.14, 1.0 - y) * smoothstep(0.0, 0.12, 1.0 - abs(x));
+  float a = smoothstep(0.02, 0.2, h) * 0.97;
+  if (a < 0.01) discard;
+  // couleur : bord rouge orangé, corps orange veiné, cœur jaune (presque blanc seulement au pied)
+  float hot = h * (0.62 - 0.3 * y) + (n2 * 0.6 + n3 * 0.4 - 0.5) * 1.1;
+  vec3 c = mix(vec3(1.15, 0.085, 0.006), vec3(1.9, 0.36, 0.022), smoothstep(-0.1, 0.22, hot));
+  c = mix(c, vec3(2.5, 0.95, 0.09), smoothstep(0.25, 0.62, hot));
+  c = mix(c, vec3(3.0, 2.1, 0.7), smoothstep(0.72, 1.25, hot));
+  gl_FragColor = vec4(c * uGain, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+  #include <fog_fragment>
+}`;
+/** Bruit de valeur lissé, répétable, 2 octaves (texture d'un canal, faite une fois). */
+function makeNoise(THREE) {
+  const N = 64, L = new Float32Array(N * N), data = new Uint8Array(N * N * 4);
+  let q = 11; const r = () => { q = (q * 16807) % 2147483647; return q / 2147483647; };
+  for (const [c, amp] of [[8, 0.65], [16, 0.35]]) {
+    const g = new Float32Array(c * c); for (let i = 0; i < g.length; i++) g[i] = r();
+    const f = c / N, sm = (u) => u * u * (3 - 2 * u);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const gx = x * f, gy = y * f, x0 = gx | 0, y0 = gy | 0, u = sm(gx - x0), v = sm(gy - y0), x1 = (x0 + 1) % c, y1 = (y0 + 1) % c;
+      L[y * N + x] += amp * ((g[y0 * c + x0] * (1 - u) + g[y0 * c + x1] * u) * (1 - v) + (g[y1 * c + x0] * (1 - u) + g[y1 * c + x1] * u) * v);
+    }
+  }
+  let lo = 1, hi = 0; for (const v of L) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  for (let i = 0; i < L.length; i++) { const v = Math.round(((L[i] - lo) / (hi - lo)) * 255); data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v; data[i * 4 + 3] = 255; }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.magFilter = THREE.LinearFilter; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.generateMipmaps = true; tex.needsUpdate = true;
+  return tex;
+}
+/** Quads instanciés redonnés à chaque image (add) puis téléversés (flush) : tableaux préalloués, un appel de rendu. */
+function createQuads(THREE, scene, uniforms, vert, frag, max, name, order) {
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));
+  geo.setIndex([0, 1, 2, 0, 2, 3]);
+  const at = (n) => new THREE.InstancedBufferAttribute(new Float32Array(max * n), n).setUsage(THREE.DynamicDrawUsage);
+  const A = at(4), B = at(4), C = at(4), K = at(1);
+  geo.setAttribute('iA', A); geo.setAttribute('iB', B); geo.setAttribute('iC', C); geo.setAttribute('iK', K);
+  geo.instanceCount = 0;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog]), vertexShader: vert, fragmentShader: frag,
+    transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+  });
+  Object.assign(mat.uniforms, uniforms); // (temps et bruit partagés par les deux matériaux)
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = name; mesh.frustumCulled = false; mesh.renderOrder = order; mesh.castShadow = mesh.receiveShadow = false; mesh.visible = false;
+  scene.add(mesh);
+  let n = 0;
+  return {
+    get count() { return geo.instanceCount; },
+    add(a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3, k) {
+      if (n >= max) return;
+      const o = n * 4, a = A.array, b = B.array, c = C.array;
+      a[o] = a0; a[o + 1] = a1; a[o + 2] = a2; a[o + 3] = a3; b[o] = b0; b[o + 1] = b1; b[o + 2] = b2; b[o + 3] = b3;
+      c[o] = c0; c[o + 1] = c1; c[o + 2] = c2; c[o + 3] = c3; K.array[n++] = k;
+    },
+    flush() {
+      geo.instanceCount = n; mesh.visible = n > 0;
+      if (n) A.needsUpdate = B.needsUpdate = C.needsUpdate = K.needsUpdate = true; // (quelques quads : tampon entier)
+      n = 0;
+    },
+    dispose() { mesh.removeFromParent(); geo.dispose(); mat.dispose(); },
+  };
+}
+
 export function createEventsFx(ctx) {
   const { THREE, scene } = ctx;
   const low = ctx.quality === 'low', mid = ctx.quality === 'medium';
   const tex = makeAtlas(THREE);
   // fumée / eau / notes : fusion normale ; flammes : fusion normale, couleurs > 1 (lisibles sur une façade claire en plein
   // jour, le bloom fait la lueur) ; lueurs : additive
-  const soft = createPool(THREE, scene, tex, low ? 150 : mid ? 260 : 360, false, 'evenements:fumee', 23);
-  const flame = createPool(THREE, scene, tex, low ? 60 : mid ? 100 : 140, false, 'evenements:flammes', 24);
-  const hot = createPool(THREE, scene, tex, 24, true, 'evenements:lueurs', 25);
+  const soft = createPool(THREE, scene, tex, low ? 170 : mid ? 300 : 420, false, 'evenements:fumee', 23);
+  const flame = createPool(THREE, scene, tex, low ? 70 : mid ? 120 : 170, false, 'evenements:flammes', 25);
+  const hot = createPool(THREE, scene, tex, 24, true, 'evenements:lueurs', 26);
+  // feu : murs noircis (avant les particules) et nappes de flammes (entre la fumée et les langues) ; 3 fenêtres par feu
+  const noise = makeNoise(THREE), uT = { value: 0 }, uNoise = { value: noise }, uGain = { value: 1 }; // uGain : flammes retenues la nuit (exposition plus forte)
+  const walls = createQuads(THREE, scene, { uT, uNoise, uGain }, WALL_VERT, WALL_FRAG, 32, 'evenements:murs', 2);
+  const sheets = createQuads(THREE, scene, { uT, uNoise, uGain }, SHEET_VERT, SHEET_FRAG, 16, 'evenements:nappes', 24);
   const rate = low ? 0.55 : mid ? 0.8 : 1;
   /** Nombre de particules à émettre cette image pour un débit (par s) ; reste accumulé dans o[f] (objet de l'appelant). */
   function due(o, f, perSec, dt) {
@@ -211,51 +375,75 @@ export function createEventsFx(ctx) {
   const rnd = (a, b) => a + Math.random() * (b - a);
   let night = 0; // 0 jour .. 1 nuit (lu par la fumée : plus sombre la nuit, éclairée par les flammes)
 
+  /** Mur autour d'une fenêtre pour cette image : suie (0..1) et baie embrasée (k) ou noire. */
+  function scorch(w, soot, k) {
+    if (soot > 0.01) walls.add(w.x, w.y, w.z, w.seed, w.nx, w.nz, w.hw, w.hh, Math.min(w.lft, w.hw + 2.6), Math.min(w.rgt, w.hw + 2.6), Math.min(w.up, w.hh + 6), soot, k);
+  }
   /**
-   * Feu à une fenêtre : flammes qui lèchent la façade, colonne de fumée qui penche avec le vent (visible à 400 m et plus).
-   * camD = distance caméra : au-delà de 260 m, quelques grandes flammes (lisibles au-dessus des toits) au lieu des petites,
-   * et la fumée en plus grosses bouffées ; dès 150 m, la colonne grossit et fonce (un filet gris pâle ne se voyait pas).
+   * Feu à une fenêtre : nappe de flammes qui déborde de la baie et lèche le mur (3 à 7 m), langues qui s'en détachent,
+   * braises, fumée noire et épaisse au ras du linteau, colonne qui penche avec le vent (visible à 400 m et plus).
+   * camD = distance caméra : la nappe grossit au-delà de 120 m (la couleur reste lisible au-dessus des toits) et les petites
+   * particules disparaissent (langues et braises au-delà de 110 m) ; dès 150 m, la colonne est plus large et plus haute.
    */
-  function fire(x, y, z, nx, nz, k, dt, camD, acc) {
+  function fire(w, k, dt, camD, acc, main) {
     if (!(k > 0.01)) return;
-    const far = camD > 260, tx = -nz, tz = nx; // tangente à la façade
-    if (!far) {
-      const nf = due(acc, 'f', (low ? 20 : 40) * k * rate, dt);
+    const { x, y, z, nx, nz, hw, hh } = w, tx = -nz, tz = nx; // tangente à la façade
+    const grow = 1 + Math.max(0, Math.min(1, (camD - 120) / 260)) * 0.7, big = main ? 1 : 0.72;
+    const H = (hh * 1.2 + 1.2 + 4.6 * k) * big * grow, W = (hw * 2 + 0.9 + 2.0 * k) * big * grow;
+    sheets.add(x + nx * 0.6, y - hh * 1.05, z + nz * 0.6, w.seed, nx, nz, W, H, 0, 0, 0, 0, k);
+    if (camD < 110) {
+      const nf = due(acc, 'f', (main ? 9 : 4) * k * rate, dt);
       for (let i = 0; i < nf; i++) {
-        const l = rnd(-0.8, 0.8), up = rnd(-0.8, 0.5), yel = Math.random() < 0.4;
-        flame.emit(x + tx * l + nx * rnd(0.2, 0.5), y + up, z + tz * l + nz * rnd(0.2, 0.5),
-          nx * rnd(0.3, 0.9) + tx * rnd(-0.25, 0.25), rnd(2.2, 3.6) * (0.6 + 0.4 * k), nz * rnd(0.3, 0.9) + tz * rnd(-0.25, 0.25),
-          rnd(0.6, 1.05), rnd(1.8, 2.6) * (0.55 + 0.6 * k), rnd(0.4, 0.7), 0.95,
-          yel ? 1.6 : 1.45, yel ? 0.62 : 0.2, yel ? 0.07 : 0.015, TILE_FLAME, -0.6, 0.8);
+        const l = rnd(-1, 1) * W * 0.28, up = rnd(0.1, 0.6) * H;
+        flame.emit(x + tx * l + nx * rnd(0.5, 0.9), y + up, z + tz * l + nz * rnd(0.5, 0.9),
+          nx * rnd(0.2, 0.7) + WIND_X * 0.5, rnd(2.8, 4.6), nz * rnd(0.2, 0.7) + WIND_Z * 0.5,
+          rnd(0.45, 0.8), rnd(1.0, 1.7) * (0.5 + 0.5 * k), 0.25, 0.9, 1.7, 0.42, 0.03, TILE_FLAME, -0.6, 0.6);
       }
-    } else {
-      // de loin : quelques grandes flammes, peu nombreuses (le détail ne se voit plus, la couleur si)
-      const nf = due(acc, 'f', 3 * k, dt);
-      for (let i = 0; i < nf; i++) {
-        flame.emit(x + nx * 0.6 + tx * rnd(-0.6, 0.6), y + rnd(-0.4, 0.4), z + nz * 0.6 + tz * rnd(-0.6, 0.6),
-          nx * 0.5, rnd(2.5, 3.5), nz * 0.5, rnd(0.8, 1.1), rnd(3.5, 4.5) * (0.6 + 0.4 * k), rnd(1.4, 2), 0.95,
-          1.6, 0.45, 0.04, TILE_FLAME, -0.6, 0.8);
+      // braises : points vifs qui montent en tourbillonnant, puis retombent
+      const ne = due(acc, 'e', (main ? 15 : 5) * k * rate, dt);
+      for (let i = 0; i < ne; i++) {
+        flame.emit(x + tx * rnd(-1, 1) * (hw + 0.5) + nx * 0.8, y + rnd(0, 0.7) * H, z + tz * rnd(-1, 1) * (hw + 0.5) + nz * 0.8,
+          nx * rnd(0.2, 1.8) + tx * rnd(-1.2, 1.2) + WIND_X, rnd(2, 5.5), nz * rnd(0.2, 1.8) + tz * rnd(-1.2, 1.2) + WIND_Z,
+          rnd(1.3, 2.8), rnd(0.14, 0.26), 0.07, 1, 3.4, 1.15, 0.12, TILE_DROP, rnd(0.3, 2.2), 0.25);
       }
     }
-    // fumée : sombre quand le feu est fort, plus claire (vapeur) quand il faiblit ; de loin, plus grosse et plus dense
-    const wide = camD > 150;
-    const ns = due(acc, 's', (far ? 3.2 : low ? 3.2 : 5) * (0.45 + 0.55 * k) * (low ? 1 : rate), dt);
-    const grey = 0.12 + (1 - k) * 0.45, lit = 1 - night * 0.72;
+    // fumée : noire quand le feu est fort, plus grise quand il faiblit
+    const wide = camD > 150, lit = 1 - night * 0.72, grey = 0.06 + (1 - k) * 0.2;
+    // au ras de la fenêtre : bouffées épaisses et courtes, poussées le long du mur (derrière les flammes)
+    if (camD < 260) {
+      const nb = due(acc, 'b', (main ? 7 : 3) * (0.35 + 0.65 * k) * rate, dt);
+      for (let i = 0; i < nb; i++) {
+        const c = grey * rnd(0.7, 1.6) * lit, l = rnd(-1, 1) * (hw + 0.5);
+        soft.emit(x + tx * l + nx * rnd(0.3, 0.9), y + hh + rnd(-0.2, 1.6), z + tz * l + nz * rnd(0.3, 0.9), nx * rnd(0.1, 0.5) + WIND_X * 0.4, rnd(2.6, 4.2), nz * rnd(0.1, 0.5) + WIND_Z * 0.4,
+          rnd(2.4, 3.8), rnd(2, 3), rnd(5, 7.5) * (0.6 + 0.4 * k), rnd(0.55, 0.75), c, c * 0.95, c * 0.92, TILE_PUFF, -0.05, 0.1);
+      }
+    }
+    if (!main) return;
+    const ns = due(acc, 's', (low ? 3.2 : 4.6) * (0.45 + 0.55 * k) * (low ? 1 : rate), dt);
     for (let i = 0; i < ns; i++) {
-      const c = grey * rnd(0.85, 1.15) * lit;
-      soft.emit(x + nx * 0.9 + tx * rnd(-0.5, 0.5), y + rnd(1.0, 1.8), z + nz * 0.9 + tz * rnd(-0.5, 0.5),
-        nx * rnd(0.5, 1.0) + WIND_X * 0.3, rnd(2.2, 3.2), nz * rnd(0.5, 1.0) + WIND_Z * 0.3,
-        far ? rnd(15, 19) : low ? rnd(9, 12) : rnd(12, 16), far ? rnd(3.5, 4.5) : rnd(2.2, 3.0), far ? rnd(20, 26) : wide ? rnd(15, 19) : rnd(11, 15),
-        wide ? rnd(0.7, 0.85) : rnd(0.55, 0.75), c, c * 0.97, c * 0.95, TILE_PUFF, -0.05, 0.08);
+      const c = grey * rnd(0.85, 1.25) * lit;
+      soft.emit(x + nx * 0.9 + tx * rnd(-0.6, 0.6), y + hh + rnd(1.0, 2.2), z + nz * 0.9 + tz * rnd(-0.6, 0.6),
+        nx * rnd(0.4, 0.9) + WIND_X * rnd(0.3, 1.1), rnd(3.0, 4.2) * (wide ? 1.5 : 1), nz * rnd(0.4, 0.9) + WIND_Z * rnd(0.3, 1.1),
+        low ? rnd(10, 13) : rnd(13, 17), wide ? rnd(5, 7) : rnd(2.8, 3.8), (wide ? rnd(27, 35) : rnd(12, 16)) * (0.6 + 0.4 * k),
+        wide ? rnd(0.8, 0.92) : rnd(0.68, 0.85), c, c * 0.97, c * 0.95, TILE_PUFF, -0.05, 0.06);
     }
-    // vent : les bouffées en vol dérivent un peu (drag faible, vitesse horizontale initiale portée par WIND_*)
     // lueur : douce le jour, franche la nuit (sprite additif ; le bloom fait le reste) ; la nuit, le bas de la colonne de
     // fumée rougeoie au-dessus des toits (repère lisible de loin, même pour une fenêtre basse)
-    const ga = (0.1 + night * 0.4) * k;
-    hot.stat(x + nx * 0.9, y + 0.3, z + nz * 0.9, (far ? 14 : 7) * (0.6 + 0.4 * k), 1.6, 0.4, 0.06, ga, TILE_PUFF);
+    const ga = (0.1 + night * 0.16) * k;
+    hot.stat(x + nx * 1.2, y + 1.2, z + nz * 1.2, (camD > 260 ? 16 : 10) * (0.6 + 0.4 * k), 1.6, 0.4, 0.06, ga, TILE_PUFF);
     if (night > 0.3) {
-      hot.stat(x + nx * 2.5, y - 2.5, z + nz * 2.5, 16 * k, 1.0, 0.42, 0.12, 0.12 * night * k, TILE_PUFF);
-      hot.stat(x + nx * 2 + WIND_X * 2, y + 7, z + nz * 2 + WIND_Z * 2, (wide ? 26 : 18) * k, 1.0, 0.38, 0.1, 0.16 * night * k, TILE_PUFF);
+      hot.stat(x + nx * 2.5, y - 2.5, z + nz * 2.5, 16 * k, 1.0, 0.42, 0.12, 0.08 * night * k, TILE_PUFF);
+      hot.stat(x + nx * 2 + WIND_X * 2, y + 8, z + nz * 2 + WIND_Z * 2, (wide ? 28 : 20) * k, 1.0, 0.38, 0.1, 0.09 * night * k, TILE_PUFF);
+    }
+  }
+  /** Vapeur blanche qui jaillit quand l'eau touche le feu (devant les flammes : réserve « flammes »). */
+  function hiss(w, dt, k, acc) {
+    const n = due(acc, 'w', (low ? 7 : 12) * rate, dt), c = 0.95 * (1 - night * 0.55);
+    for (let i = 0; i < n; i++) {
+      const l = rnd(-1, 1) * (w.hw + 0.5);
+      flame.emit(w.x - w.nz * l + w.nx * rnd(0.6, 1.1), w.y + rnd(-0.6, 1) * w.hh, w.z + w.nx * l + w.nz * rnd(0.6, 1.1),
+        w.nx * rnd(0.6, 1.8) + WIND_X * 0.4, rnd(1.8, 3.4), w.nz * rnd(0.6, 1.8) + WIND_Z * 0.4,
+        rnd(1.6, 2.8), rnd(0.9, 1.5), rnd(3.4, 5.2) * (0.7 + 0.3 * k), 0.62, c, c, c, TILE_PUFF, -0.04, 0.35);
     }
   }
   /** Vapeur blanche après l'extinction (k décroît de 1 à 0). */
@@ -301,8 +489,8 @@ export function createEventsFx(ctx) {
     const vx = dx / T, vz = dz / T, vy = dy / T + 0.5 * G * T;
     const n = due(j, 'a', (low ? 26 : 46) * rate, jdt);
     for (let i = 0; i < n; i++) {
-      const s = rnd(0.96, 1.04);
-      soft.emit(j.fx, j.fy, j.fz, vx * s + rnd(-0.25, 0.25), vy * s + rnd(-0.2, 0.2), vz * s + rnd(-0.25, 0.25), T * rnd(0.97, 1.06), 0.36, 0.95, 0.86, 0.86, 0.93, 1, TILE_DROP, G, 0); // (gouttes un peu grosses : jet lisible en plein jour)
+      const s = rnd(0.96, 1.04), u = Math.random() * jdt; // (u : départs étalés dans l'image, jet continu et non en chapelet)
+      soft.emit(j.fx + vx * u, j.fy + vy * u, j.fz + vz * u, vx * s + rnd(-0.25, 0.25), (vy - G * u) * s + rnd(-0.2, 0.2), vz * s + rnd(-0.25, 0.25), T * rnd(0.97, 1.06) - u, 0.36, 0.95, 0.9, 0.6, 0.8, 1, TILE_DROP, G, 0); // (gouttes un peu grosses et bleutées : jet lisible en plein jour, même devant une façade blanche)
     }
     // brume à l'impact
     const m = due(j, 'm', (low ? 3 : 6) * rate, jdt);
@@ -336,9 +524,10 @@ export function createEventsFx(ctx) {
     add(S.ear, S.fur, 0.07, 0.55, -0.24, 0, 0, -0.25);
     add(S.eye, S.dark, -0.05, 0.47, -0.355);
     add(S.eye, S.dark, 0.05, 0.47, -0.355);
-    for (const [x, z] of [[-0.08, -0.12], [0.08, -0.12], [-0.08, 0.18], [0.08, 0.18]]) add(S.leg, S.fur, x, 0.09, z);
+    const legs = []; // (avant gauche, avant droite, arrière gauche, arrière droite)
+    for (const [x, z] of [[-0.08, -0.12], [0.08, -0.12], [-0.08, 0.18], [0.08, 0.18]]) legs.push(add(S.leg, S.fur, x, 0.09, z));
     const tail = add(S.tail, S.fur, 0, 0.32, 0.26, 0.9, 0, 0);
-    g.userData.tail = tail;
+    g.userData.tail = tail; g.userData.legs = legs;
     return g;
   }
   /** Triangle de signalisation rouge (≈ 0,45 m), posé debout. Origine au sol. */
@@ -374,41 +563,23 @@ export function createEventsFx(ctx) {
     gtr.name = 'evenement:guitare'; box.name = 'evenement:etui';
     return { guitar: gtr, box };
   }
-  /** Fenêtre embrasée (plan émissif, à orienter selon la façade) : un matériau partagé dont l'intensité vacille. */
-  function makeWindow() {
-    if (!shared.win) {
-      const geo = new THREE.PlaneGeometry(1.3, 1.7);
-      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 0.45, 0.06), toneMapped: false });
-      const sootGeo = new THREE.PlaneGeometry(2.4, 3.6); sootGeo.translate(0, 1.0, 0);
-      const soot = new THREE.MeshBasicMaterial({ color: '#111', transparent: true, opacity: 0.55, depthWrite: false });
-      shared.win = { geo, mat, sootGeo, soot };
-    }
-    const g = new THREE.Group();
-    const sootM = new THREE.Mesh(shared.win.sootGeo, shared.win.soot); sootM.position.z = 0.04; sootM.renderOrder = 2;
-    const w = new THREE.Mesh(shared.win.geo, shared.win.mat); w.position.z = 0.06;
-    g.add(sootM, w);
-    g.name = 'evenement:fenetre';
-    g.userData.glass = w;
-    return g;
-  }
 
-  let flick = 0;
   return {
-    fire, steam, hood, note, glow, spray, cutNear, makeCat, makeTriangle, makeGuitar, makeWindow,
+    fire, scorch, hiss, steam, hood, note, glow, spray, cutNear, makeCat, makeTriangle, makeGuitar,
     /** Facteur de nuit 0..1 (fumée plus sombre, lueurs plus fortes). */
-    setNight(k) { night = Math.max(0, Math.min(1, k)); },
+    setNight(k) { night = Math.max(0, Math.min(1, k)); uGain.value = 1 - 0.45 * night; },
     get jets() { return jets.size; },
     update(dt) {
       updateJets(dt);
       soft.update(dt);
       flame.update(dt);
       hot.update(dt);
-      // vacillement de la fenêtre embrasée (matériau partagé)
-      if (shared.win) { flick += dt; const f = 0.8 + 0.2 * Math.sin(flick * 13) * Math.sin(flick * 7.3 + 1); shared.win.mat.color.setRGB(2.0 * f, 0.45 * f, 0.06 * f); }
+      uT.value = (uT.value + dt) % 1000;
+      walls.flush(); sheets.flush();
     },
-    get stats() { return { soft: soft.count, flame: flame.count, jets: jets.size }; },
+    get stats() { return { soft: soft.count, flame: flame.count, jets: jets.size, windows: sheets.count, walls: walls.count }; },
     dispose() {
-      soft.dispose(); flame.dispose(); hot.dispose(); tex.dispose(); jets.clear();
+      soft.dispose(); flame.dispose(); hot.dispose(); walls.dispose(); sheets.dispose(); tex.dispose(); noise.dispose(); jets.clear();
     },
   };
 }

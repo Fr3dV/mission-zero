@@ -13,7 +13,7 @@ register('data:text/javascript,' + encodeURIComponent(`
     if (spec.startsWith('@shared/')) return next(new URL('../../../shared/' + spec.slice(8), ${JSON.stringify(import.meta.url)}).href, ctx);
     return next(spec, ctx);
   }`));
-const { serviceOf, vehicleLabel, lineupOf, lineupLength, slotsOf, frontOf, findCurbSpot, DEPOT_GAP } = await import('./depotpure.js');
+const { serviceOf, vehicleLabel, lineupOf, lineupLength, slotsOf, frontOf, findCurbSpot, sideSpot, DEPOT_GAP } = await import('./depotpure.js');
 const { SERVICE_VEHICLES, SERVICE_VEHICLE_BY_ID } = await import('../../../shared/catalog.js');
 const { encodeState, decodeState } = await import('../../../shared/protocol.js');
 const { geoFor } = await import('../../../shared/cities.js');
@@ -114,4 +114,20 @@ test(`${CITY} : places à jour avec tools/osm/depots.mjs (même graphe routier)`
     assert.ok(Math.hypot(spot.x - d.x, spot.z - d.z) < 0.2 && Math.abs(spot.yaw - d.yaw) < 2e-3 && spot.side === d.side,
       `${d.id} : relancer node tools/osm/depots.mjs ${CITY} (attendu ${spot.x.toFixed(1)}, ${spot.z.toFixed(1)}, ${spot.yaw.toFixed(3)})`);
   }
+});
+
+test(`${CITY} : place occupée, chaque véhicule trouve une place voisine sur la même bordure (sideSpot)`, () => {
+  for (const d of DEPOTS) {
+    const slots = slotsOf(d);
+    for (const s of slots) {
+      const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw), along = (x, z) => (x - s.x) * fx + (z - s.z) * fz, side = (x, z) => (x - s.x) * -fz + (z - s.z) * fx;
+      // même règle qu'en jeu : à l'écart des autres places de la file, et de la voiture qui occupe celle-ci
+      const clear = (x, z) => Math.abs(along(x, z)) > s.hl + 2.6 && slots.every((q) => q === s || Math.hypot(x - q.x, z - q.z) > s.hl + q.hl + DEPOT_GAP);
+      const spot = sideSpot(G, s, d.side, curbSlot, clear);
+      assert.ok(spot, `${d.id}/${s.typeId} : une place voisine`);
+      assert.ok(Math.abs(along(spot.x, spot.z)) <= 39 && Math.abs(side(spot.x, spot.z)) < 1.5, `${d.id}/${s.typeId} : même bordure (${side(spot.x, spot.z).toFixed(2)} m de côté)`);
+      assert.equal(sideSpot(G, s, d.side, curbSlot, () => false), null, 'tout est pris : pas de place');
+    }
+  }
+  assert.equal(sideSpot(null, slotsOf(DEPOTS[0])[0], 1, curbSlot, () => true), null);
 });

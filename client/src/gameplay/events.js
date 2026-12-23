@@ -33,6 +33,7 @@ import { createSpeech } from '../traffic/speech.js';
 import { applyDamage } from '../vehicles/damage.js';
 import { KIND_PEDESTRIAN, KIND_QUAY, F_TUNNEL, F_BRIDGE, F_ELEV, F_SERVICE, F_NOAI, F_UTURN, F_FAST } from '../traffic/graph.js';
 import { createEventsFx } from './eventsfx.js';
+import { heOf, layoutOf, shopBays } from '../world/facade.js';
 
 export const KINDS = ['feu', 'accident', 'chat', 'malaise', 'fuyard', 'concert'];
 const WEIGHTS = { feu: 3, accident: 2.5, chat: 2, malaise: 2, fuyard: 1.3, concert: 1.6 };
@@ -52,11 +53,16 @@ const NEAR_BUILD = 190, NEAR_DROP = 300; // m (caméra) : personnages et accesso
 const TALK_R = 70;                     // m (caméra) : bulles
 const UPDATE_R = 95;                   // m (caméra) : animation des personnages
 const FIRE_GROW = 90;                  // s pour qu'un feu passe de 0,6 à 1 sans intervention
-const GETAWAY_LIFE = 120;              // s : le voleur disparaît s'il n'est pas rattrapé
+const SHOVE_MAX = 6;        // s : au plus, une voiture accidentée percutée reste livrée à la physique
+const SOOT_LIFE = 240, SOOT_FADE = 25, SOOT_MAX = 6; // s de suie visible après un feu, s d'effacement, murs noircis au plus
+const GETAWAY_LIFE = 120;              // s : le voleur disparaît s'il n'est pas rattrapé (compté depuis l'appel accepté par le joueur)
+const GETAWAY_HOLD = 60;               // m : tant que le joueur le talonne d'aussi près, il ne s'échappe pas, délai dépassé ou non
 const PLAYER_LIFE = 300;               // s de vie au moins une fois réclamé par le joueur
 const AI_RETAKE = 60;                  // s : événement rendu (release) — les secours IA ne sont rappelés qu'après ce délai
+const AI_AGAIN = 3;                    // s : véhicule des secours IA barré en route — rappel d'un autre
 const LOST_SEEN = 220;                 // m (caméra) : secours IA jamais arrivés (AI_LOST) — en deçà, l'événement est rendu, pas « traité »
 const BOARD_V = 1.3, BOARD_MAX = 8;    // m/s (au moins) et s au plus : la personne prise en charge monte dans l'ambulance
+const LEAF_R = 3.2, LEAF_LO = 4.2, LEAF_HI = 13; // m : houppier d'un arbre courant (world/vegetation.js, échelle ≈ 0,85)
 const FUYARD_BLOCK = 110;              // m devant le voleur : barrage de police (secours IA), le voleur s'y arrête
 const FUYARD_STOP = 4;                 // s après l'arrivée de la police au barrage : voleur arrêté ('done' par 'ai')
 
@@ -124,6 +130,157 @@ export function nearestOpen(list, service, x, z, maxD = Infinity) {
 export const canAnnounce = (dist, now, last) => dist < TOAST_R && (!(last > -Infinity) || now - last >= TOAST_GAP);
 /** Cap (yaw) pour regarder de (x, z) vers (tx, tz) : avant = (-sin yaw, -cos yaw). */
 export const yawTo = (x, z, tx, tz) => Math.atan2(-(tx - x), -(tz - z));
+
+/**
+ * Fenêtres dessinées d'une face d'immeuble (miroir de mzLayout et du fragment d'étage, world/facade.js) : largeur L de la
+ * face, hauteur h des données, style brut -> { rdc, nF, fH, nB (baies), bw (pas), hw, hh (demi-baie), cy (centre de la baie
+ * au-dessus du plancher), he (égout) }. Baie k : (k + 0,5)·bw depuis le bord ; étage i : rdc + i·fH + cy depuis la base.
+ */
+export function windowGrid(L, h, styleRaw) {
+  const he = heOf(h, styleRaw), { rdc, nF, fH } = layoutOf(he, styleRaw), house = styleRaw > 5.5 && (styleRaw < 6.5 || styleRaw > 8.5);
+  const st = styleRaw > 4.5 ? (styleRaw < 5.5 ? 1 : house ? 2 : 4) : styleRaw, nS = shopBays(L, styleRaw);
+  const nB = house ? (L < 3 ? 1 : nS) : L < 3.4 ? 1 : nS * 2, bw = Math.max(L, 0.01) / nB;
+  const hw = st > 2.5 ? Math.min(1.05, bw * 0.36) : Math.min(0.62, bw * 0.27), y0 = st > 2.5 ? 0.95 : 0.26, y1 = fH - (st > 2.5 ? 0.5 : 0.62);
+  return { rdc, nF, fH, nB, bw, hw, hh: Math.max(0.4, (y1 - y0) / 2), cy: (y0 + y1) / 2, he };
+}
+/** Intensité du feu à la fenêtre n (0 : la première ; 1, 2 : les voisines, prises quand le feu grandit). */
+export const windowFire = (n, fire) => (n === 0 ? fire : fire * Math.max(0, Math.min(1, (fire - (n === 1 ? 0.68 : 0.84)) / 0.12)));
+
+/**
+ * Descente du chat, t s après son sauvetage : il rentre le long de la branche, descend le tronc tête en bas, puis trotte
+ * jusqu'à la personne. P : { ax, ay, az (branche), tx, tz, ty (pied du tronc), r (rayon), ox, oz (du tronc vers la rue,
+ * unitaire), gx, gz, gy (arrivée) }. Écrit dans out { x, y, z, yaw, pitch, walk, end } et le retourne (aucune allocation).
+ */
+export function catPath(t, P, out) {
+  const bx = P.tx + P.ox * P.r, bz = P.tz + P.oz * P.r, topY = P.ay - 0.35, T1 = 1.1, T2 = Math.max(1, (topY - P.ty) / 2.4);
+  const d3 = Math.hypot(P.gx - bx, P.gz - bz), T3 = Math.max(0.4, d3 / 1.5);
+  out.end = false; out.walk = 1; out.pitch = 0;
+  if (t < T1) {
+    const k = Math.max(0, t / T1);
+    out.x = P.ax + (bx - P.ax) * k; out.z = P.az + (bz - P.az) * k; out.y = P.ay + (topY - P.ay) * k * k; out.yaw = Math.atan2(P.ox, P.oz);
+  } else if (t < T1 + T2) {
+    const k = (t - T1) / T2;
+    out.x = bx; out.z = bz; out.y = topY + (P.ty + 0.12 - topY) * k; out.yaw = Math.atan2(-P.ox, -P.oz); out.pitch = -Math.PI / 2 * Math.min(1, (1 - k) / 0.08);
+  } else {
+    const k = Math.min(1, (t - T1 - T2) / T3);
+    out.x = bx + (P.gx - bx) * k; out.z = bz + (P.gz - bz) * k; out.y = P.ty + (P.gy - P.ty) * k + Math.abs(Math.sin(k * T3 * 7)) * 0.05 * (k < 1 ? 1 : 0);
+    out.yaw = yawTo(bx, bz, P.gx, P.gz); out.end = k >= 1; out.walk = out.end ? 0 : 1;
+  }
+  return out;
+}
+
+// Voleur et piétons : demi-largeur de sa voiture plus celle d'un passant, marge où il s'arrête, marge où il passe au pas,
+// et écarts permis vers la rue (gauche) et vers le trottoir (droite), en m.
+const PED_W = 1.2, PED_STOP = 0.25, PED_SLOW = 0.95, OFF_L = 0.75, OFF_R = 0.3, PED_LOOK = 34, PED_CRAWL = 4.5;
+const PARK_W = 2, PARK_OFF = 1.7; // voiture garée : écart entre axes pour passer, déport maximal (m)
+const _pp = { along: 0, lat: 0 };
+/** Point (x, z) vu de l'itinéraire R (à partir de R.s, sur PED_LOOK m) : distance à parcourir et écart latéral (> 0 à droite). */
+export function alongPath(R, x, z, out) {
+  let best = 1e9;
+  out.along = -1; out.lat = 1e9;
+  for (let j = R.i; j < R.pN - 1 && R.pS[j] < R.s + PED_LOOK; j++) {
+    const ax = R.pX[j], az = R.pZ[j], ux = R.pX[j + 1] - ax, uz = R.pZ[j + 1] - az, l = Math.hypot(ux, uz);
+    if (l < 1e-3) continue;
+    const raw = ((x - ax) * ux + (z - az) * uz) / l, t = j === R.i ? Math.min(l, raw) : Math.max(0, Math.min(l, raw)); // (derrière lui : négatif)
+    const ex = x - ax - ux / l * t, ez = z - az - uz / l * t, d = Math.hypot(ex, ez);
+    if (d < best) { best = d; out.along = R.pS[j] + t - R.s; out.lat = (ex * -uz + ez * ux) >= 0 ? d : -d; }
+  }
+  return out;
+}
+/**
+ * Conduite du voleur parmi les piétons, trottoirs et sorties de virage compris (ils ne le voient pas venir : c'est à lui de
+ * les éviter). Met à jour R.off, l'écart de la voiture par rapport à son itinéraire, et retourne la vitesse à ne pas dépasser.
+ * leftFree : personne en face ni à côté sur sa gauche ; park : écart à gauche (m) qu'exige une voiture garée. Aucune allocation.
+ */
+export function dodgePeds(R, peds, leftFree, dt, park = 0) {
+  let vt = 1e9, wantL = 0, wantR = 0;
+  if (R.off === undefined) { R.off = 0; R.offV = 0; }
+  if (peds) for (let k = 0; k < peds.length; k++) {
+    const q = peds[k];
+    if (!q.active) continue;
+    const dx = q.x - R.x, dz = q.z - R.z;
+    if (dx * dx + dz * dz > PED_LOOK * PED_LOOK) continue;
+    const a = alongPath(R, q.x, q.z, _pp), along = a.along;
+    let lat = a.lat, cross = false; // cross : il coupe l'itinéraire (on freine, on ne s'écarte pas : ce serait du côté où il va)
+    if (along < -3.2 || lat > 5 || lat < -5) continue;
+    // où sera-t-il quand la voiture arrivera à sa hauteur ?
+    const sp = q.idle ? 0 : q.cur || 0;
+    if (sp > 0 && along > 0) {
+      const tta = Math.min(1.8, along / Math.max(R.speed, 4));
+      const b = alongPath(R, q.x - Math.sin(q.yaw) * sp * tta, q.z - Math.cos(q.yaw) * sp * tta, _pp).lat;
+      const near = lat * b < 0 ? 0 : Math.abs(b) < Math.abs(lat) ? b : lat;
+      cross = Math.abs(b - lat) > 0.6;
+      lat = near;
+    }
+    const need = PED_W + PED_SLOW - Math.abs(lat);
+    if (need > 0 && along < 24 && !cross) { if (lat >= 0) wantL = Math.max(wantL, need); else wantR = Math.max(wantR, need); }
+    if (along < 0.3) continue; // déjà à côté : on garde l'écart, freiner n'y changerait rien
+    const free = Math.abs(lat - R.off) - PED_W, gap = Math.max(0, along - 2.9);
+    if (free < PED_STOP && !(R.stuck > 3 && free > -0.3 && !q.onRoad)) vt = Math.min(vt, gap <= 0.6 ? 0 : Math.sqrt(2 * 5 * (gap - 0.6)));
+    else if (free < PED_SLOW) vt = Math.min(vt, Math.sqrt(PED_CRAWL * PED_CRAWL + 2 * 5 * gap));
+  }
+  // un passant de chaque côté : tout droit, au pas
+  let goal = 0;
+  if (R.off < -0.25) leftFree = true; // écart engagé : on ne se rabat pas sur celui qu'on dépasse
+  if (park > 0) goal = leftFree ? -park : 0;
+  else if (wantL > 0 && wantR > 0) goal = 0;
+  else if (wantL > 0) goal = leftFree ? -Math.min(OFF_L, wantL) : 0;
+  else if (wantR > 0) goal = Math.min(OFF_R, wantR);
+  const lim = Math.min(1.5, R.speed * 0.22) * dt, step = Math.max(-lim, Math.min(lim, goal - R.off));
+  R.off += step; R.offV = dt > 0 ? step / dt : 0;
+  return vt;
+}
+
+const runnable = (Gr, o) => !!Gr.hDrive[o] && Gr.hKind[o] !== KIND_PEDESTRIAN && !(Gr.hFlag[o] & (F_NOAI | F_UTURN | F_SERVICE));
+const liveCache = new WeakMap(); // graphe -> Uint8Array
+/**
+ * Demi-arêtes d'où une fuite peut continuer sans fin : on retire de proche en proche celles qui ne mènent qu'à un cul-de-sac
+ * (impasse, rue qui finit sur une voie piétonne ou de desserte, bord de la carte). Avant, le voleur s'y engageait et
+ * s'arrêtait au bout, immobile jusqu'à la fin de la poursuite. Calculé une fois par ville, à la première fuite.
+ */
+export function liveEdges(Gr) {
+  let live = liveCache.get(Gr);
+  if (live) return live;
+  const { hTo, hFrom, outStart, outList } = Gr, H = hTo.length, out = new Int32Array(H), dead = [];
+  live = new Uint8Array(H);
+  for (let h = 0; h < H; h++) if (runnable(Gr, h)) live[h] = 1;
+  for (let h = 0; h < H; h++) {
+    if (!live[h]) continue;
+    for (let q = outStart[hTo[h]]; q < outStart[hTo[h] + 1]; q++) { const o = outList[q]; if (o !== (h ^ 1) && live[o]) out[h]++; }
+  }
+  for (let h = 0; h < H; h++) if (live[h] && !out[h]) { live[h] = 0; dead.push(h); }
+  while (dead.length) {
+    const o = dead.pop(), n = hFrom[o];
+    for (let q = outStart[n]; q < outStart[n + 1]; q++) { const p = outList[q] ^ 1; if (p !== (o ^ 1) && live[p] && --out[p] === 0) { live[p] = 0; dead.push(p); } }
+  }
+  liveCache.set(Gr, live);
+  return live;
+}
+const cand = [], wts = [];
+/**
+ * Rue suivante du voleur après la demi-arête h : tout droit de préférence, et loin du joueur p. Jamais vers une impasse s'il
+ * a le choix ; au fond d'une impasse, il fait demi-tour. -1 : aucune issue. r : tirage 0..1.
+ */
+export function nextRun(Gr, h, p, r) {
+  const { hTo, hUx, hUz, outStart, outList, nx, nz, hDrive } = Gr, n = hTo[h], live = liveEdges(Gr);
+  const ox = p ? nx[n] - p.x : 0, oz = p ? nz[n] - p.z : 0, ol = Math.hypot(ox, oz) || 1;
+  for (let pass = 0; pass < 3; pass++) { // 0 : rues qui continuent ; 1 : impasses ; 2 : dessertes, demi-tours
+    if (pass === 1 && live[h ^ 1]) return h ^ 1; // (plutôt revenir sur ses pas que s'enfermer)
+    cand.length = 0; wts.length = 0;
+    let tot = 0;
+    for (let q = outStart[n]; q < outStart[n + 1]; q++) {
+      const o = outList[q];
+      if (o === (h ^ 1) || !(pass === 0 ? live[o] : pass === 1 ? runnable(Gr, o) : hDrive[o])) continue;
+      const dot = hUx[o] * hUx[h] + hUz[o] * hUz[h], away = (hUx[o] * ox + hUz[o] * oz) / ol, w = 0.15 + 2.5 * Math.max(0, dot) ** 2 + 1.5 * Math.max(0, away);
+      cand.push(o); wts.push(w); tot += w;
+    }
+    if (!cand.length) continue;
+    r *= tot;
+    for (let k = 0; k < cand.length; k++) { r -= wts[k]; if (r <= 0) return cand[k]; }
+    return cand[cand.length - 1];
+  }
+  return hDrive[h ^ 1] ? h ^ 1 : -1;
+}
 
 // répliques (familiales, jamais de blessure montrée)
 const LINES = {
@@ -240,6 +397,44 @@ export function createCityEvents(g) {
     }
     return gy + 12;
   }
+  /**
+   * Fenêtre dessinée la plus proche du point (x, z) d'une façade d'immeuble (repère exact du bâtiment : le feu sort d'une
+   * vraie baie, la suie est à plat sur le mur), et ses voisines où le feu peut gagner (nb : à côté, au-dessus).
+   * (px, pz) : direction de la rue vers la façade. null : immeuble inconnu, face mitoyenne ou de biais, trop bas.
+   */
+  function realWindows(x, z, px, pz, gy) {
+    const b = ctx.world?._bld;
+    if (!b?.forEachAt || !b.footingOf || !b.rect) return null;
+    const { RAW, COS, SIN, SC } = b.rect;
+    let bi = -1, bd = 1.2, lx = 0, lz = 0;
+    b.forEachAt(x, z, (i) => {
+      const o = i * 6, dx = x - RAW[o], dz = z - RAW[o + 1], u = dx * COS[i] - dz * SIN[i], v = dx * SIN[i] + dz * COS[i];
+      const e = Math.min(RAW[o + 2] * 0.5 * SC[i] - Math.abs(u), RAW[o + 3] * 0.5 * SC[i] - Math.abs(v));
+      if (e >= 0 && e < bd) { bd = e; bi = i; lx = u; lz = v; }
+    });
+    const ft = bi >= 0 ? b.footingOf(bi) : null;
+    if (!ft) return null;
+    const o = bi * 6, w = RAW[o + 2] * SC[bi], d = RAW[o + 3] * SC[bi], h = Math.min(Math.max(RAW[o + 5], 3.2), 90), c = COS[bi], s = SIN[bi];
+    const onX = w * 0.5 - Math.abs(lx) < d * 0.5 - Math.abs(lz), fx0 = onX ? Math.sign(lx) || 1 : 0, fz0 = onX ? 0 : Math.sign(lz) || 1;
+    if (ft.blind & (1 << (onX ? (fx0 > 0 ? 0 : 1) : fz0 > 0 ? 2 : 3))) return null; // pignon mitoyen : pas de fenêtre
+    const nx = fx0 * c + fz0 * s, nz = -fx0 * s + fz0 * c;     // normale (monde) ; tangente locale (fz0, -fx0)
+    if (-(nx * px + nz * pz) < 0.5) return null;
+    const L = onX ? d : w, half = (onX ? w : d) * 0.5, g0 = windowGrid(L, h, ft.style);
+    const win = (k, i) => {
+      if (k < 0 || k >= g0.nB || i < 0 || i >= g0.nF) return null;
+      const t = (k + 0.5) * g0.bw - L / 2, ax = fx0 * half + fz0 * t, az = fz0 * half - fx0 * t;
+      const X = RAW[o] + ax * c + az * s, Z = RAW[o + 1] - ax * s + az * c, v = g0.rdc + i * g0.fH + g0.cy;
+      if (inBld(X + nx * 0.8, Z + nz * 0.8, 0)) return null; // baie masquée par un immeuble voisin
+      return { x: X, y: ft.base + v, z: Z, nx, nz, hw: g0.hw, hh: g0.hh, lft: t + L / 2, rgt: L / 2 - t, up: g0.he - v, seed: Math.random() };
+    };
+    const k = Math.max(0, Math.min(g0.nB - 1, Math.floor((fz0 * lx - fx0 * lz + L / 2) / g0.bw)));
+    // étages hauts (au-dessus des houppiers, lisible du bout de la rue), mais avec un étage au-dessus s'il y en a au moins
+    // quatre : les flammes et la suie lèchent alors le mur, et le feu a où monter ; deux étages une fois sur deux dès six
+    const n = Math.min(7, g0.nF), r = Math.random(), i = n - 1 - (n >= 4 ? 1 : 0) - (n >= 6 && r < 0.5 ? 1 : 0), f = win(k, i);
+    if (!f || f.y < gy + 4) return null;
+    f.nb = [win(k, i + 1), win(k + 1, i), win(k - 1, i), win(k + 1, i + 1)].filter(Boolean).slice(0, 2);
+    return f;
+  }
   /** Fenêtre d'une façade réelle vue depuis la rue : marche du bord de la chaussée vers les immeubles (24 m au plus). */
   function findFacade(ax, az, px, pz, half) {
     for (let d = half + 1; d < half + 24; d += 0.5) {
@@ -251,12 +446,14 @@ export function createCityEvents(g) {
       const fxp = ax + px * lo, fzp = az + pz * lo, gy = groundAt(fxp - px * 0.6, fzp - pz * 0.6);
       const top = buildingTop(ax + px * (hi + 2), az + pz * (hi + 2), gy), H = top - gy;
       if (!(H >= 8)) return null;
-      // plutôt dans les étages hauts : au-dessus des houppiers des alignements, lisible du bout de la rue
+      const real = realWindows(ax + px * (hi + 0.05), az + pz * (hi + 0.05), px, pz, gy);
+      if (real) { real.gy = gy; real.d = lo; return real; }
+      // (immeuble sans grille connue) plutôt dans les étages hauts : au-dessus des houppiers des alignements, lisible du bout de la rue
       const floors = Math.max(1, Math.min(6, Math.floor((H - 4) / 3)));
       // (un étage plus bas une fois sur deux, seulement s'il en reste deux au-dessous : une fenêtre à 5 m ne se voit pas de loin)
       let wy = gy + 4 + 3 * Math.max(0, floors - 1 - (floors >= 3 && Math.random() < 0.5 ? 1 : 0)) + 1.4;
       if (wy > top - 1.6) wy = top - 1.6;
-      return { x: fxp, z: fzp, y: wy, gy, d: lo };
+      return { x: fxp, z: fzp, y: wy, gy, d: lo, nx: -px, nz: -pz, hw: 0.55, hh: 0.95, lft: 1.2, rgt: 1.2, up: top - wy, seed: Math.random(), nb: [] };
     }
     return null;
   }
@@ -288,6 +485,20 @@ export function createCityEvents(g) {
       for (let k = I.start[c]; k < I.start[c + 1]; k++) { const i = I.items[k], tx = I.T[2 * i], tz = I.T[2 * i + 1]; if ((tx - x) ** 2 + (tz - z) ** 2 < r * r) cb(tx, tz); }
     }
   }
+  /** Un houppier (LEAF_*, taille courante) cache-t-il le point b depuis le point a ? Coordonnées du monde. */
+  function leafy(ax, ay, az, bx, by, bz) {
+    const ux = bx - ax, uz = bz - az, L2 = ux * ux + uz * uz;
+    if (!(L2 > 1)) return false;
+    let hid = false;
+    eachTree((ax + bx) / 2, (az + bz) / 2, Math.sqrt(L2) / 2 + LEAF_R, (tx, tz) => {
+      if (hid) return;
+      const t = Math.max(0, Math.min(1, ((tx - ax) * ux + (tz - az) * uz) / L2)), d = Math.hypot(ax + ux * t - tx, az + uz * t - tz);
+      if (d > LEAF_R) return;
+      const y = ay + (by - ay) * t - baseHeightAt(tx, tz);
+      if (y > LEAF_LO && y < LEAF_HI) hid = true;
+    });
+    return hid;
+  }
   /** Arbre réel et planté (collision 'tree' présente) près du trottoir : { x, z, y (pied), scale } | null. */
   function findTree(cx, cz, Gr, ax, az, ux, uz, px, pz, half) {
     let best = null, bd = Infinity;
@@ -317,6 +528,7 @@ export function createCityEvents(g) {
     const Gr = G();
     if (!Gr || !Gr.edgeCount) return null;
     const { hDrive, hKind, hFlag, hLen, hUx, hUz, hFrom, nx, nz, hWidth } = Gr;
+    let leafSpot = null; // premier lieu trouvé dont un arbre cache la fenêtre : à défaut de mieux
     for (let attempt = 0; attempt < 60; attempt++) {
       if (!Gr.randomEdgeNear(cx, cz, rMin, rMax, tmpE, 4)) continue;
       const e = tmpE.e;
@@ -326,6 +538,7 @@ export function createCityEvents(g) {
       const kd = hKind[h];
       if (kd === KIND_PEDESTRIAN || kd > KIND_QUAY) continue;
       if ((hFlag[h] | hFlag[h ^ 1]) & (F_TUNNEL | F_BRIDGE | F_ELEV | F_SERVICE | F_NOAI | F_UTURN | F_FAST)) continue;
+      if (kind === 'fuyard' && !liveEdges(Gr)[h]) { if (liveEdges(Gr)[h ^ 1]) h ^= 1; else continue; } // il lui faut une issue
       const L = hLen[h];
       if (L < 30) continue;
       const s = Math.max(13, Math.min(L - 13, h & 1 ? L - tmpE.s : tmpE.s));
@@ -343,7 +556,12 @@ export function createCityEvents(g) {
         const sx = ax + px * (half + 1.6), sz = az + pz * (half + 1.6);
         if (isWater(sx, sz) || inBld(sx, sz, 0.6) || Gr.onCarriageway(sx, sz, 0)) continue;
         const spot = { h, s, ax, az, ux, uz, px, pz, half, side, sx, sz, sy: groundAt(sx, sz), street: streetOf(Gr, e), facade: null, tree: null };
-        if (kind === 'feu') { spot.facade = findFacade(ax, az, px, pz, half); if (!spot.facade) continue; }
+        if (kind === 'feu') {
+          const f = spot.facade = findFacade(ax, az, px, pz, half);
+          if (!f) continue;
+          // de préférence une fenêtre visible depuis la chaussée, pas derrière un arbre d'alignement
+          if (leafy(ax, groundAt(ax, az) + 3, az, f.x, f.y, f.z)) { leafSpot ||= spot; continue; }
+        }
         if (kind === 'chat') {
           spot.tree = findTree(sx, sz, Gr, ax, az, ux, uz, px, pz, half);
           if (!spot.tree) continue;
@@ -356,7 +574,7 @@ export function createCityEvents(g) {
         return spot;
       }
     }
-    return null;
+    return leafSpot;
   }
 
   // ------------------------------------------------------------------ mise en scène
@@ -419,14 +637,43 @@ export function createCityEvents(g) {
     } catch { /* module véhicules différent : pas de bosses */ }
   }
 
+  // Voiture accidentée percutée : le module véhicules garde l'impulsion du choc en attente ; on la rend un instant à la
+  // physique (freins serrés), puis on la repose là où elle s'arrête. driver 'choc' : F ne peut pas la prendre entre-temps.
+  const SHOVE = { throttle: 0.06, brake: 0.6, steer: 0, handbrake: true, blinker: 'hazard' }; // (filet de gaz : le frein n'enclenche pas la marche arrière)
+  const REST = { throttle: 0, brake: 0, steer: 0, handbrake: false, blinker: 'hazard' };
+  function shoved(e) {
+    const v = e?.vehicle;
+    if (!v || !v.remote || typeof v.id !== 'string' || !v.id.startsWith('evt:') || v.driver) return;
+    for (const st of stages.values()) if (st.hoodCar && st.cars.includes(v)) return shove(st, v);
+    for (const st of leaving) if (st.hoodCar && st.cars.includes(v)) return shove(st, v);
+  }
+  function shove(st, v) {
+    v.remote = false; v.driver = 'choc';
+    v.setControls?.(SHOVE);
+    st.shove.push({ v, t: 0, calm: 0 });
+  }
+  bus?.on?.('vehicle:hit', shoved);
+  function stepShoved(ev, st, dt) {
+    for (let i = st.shove.length - 1; i >= 0; i--) {
+      const m = st.shove[i], v = m.v;
+      m.t += dt;
+      m.calm = Math.hypot(v.vel.x, v.vel.z) < 0.25 && Math.abs(v.yawRate) < 0.15 ? m.calm + dt : 0;
+      if (v === st.hoodCar) hoodAt(ev, st); // la fumée du capot suit la voiture
+      if (m.t < 0.3 || (m.calm < 0.2 && m.t < SHOVE_MAX)) continue;
+      v.remote = true; v.driver = null;
+      v.setControls?.(REST);
+      v.setTransform(v.pos.x, v.pos.z, v.yaw, 0, v.pos.y);
+      st.shove.splice(i, 1);
+    }
+  }
+  function hoodAt(ev, st) {
+    const v = st.hoodCar, k = st.hoodF * v.spec.length * 0.45;
+    ev.fx.x = v.pos.x - Math.sin(v.yaw) * k; ev.fx.y = v.pos.y + 1.0; ev.fx.z = v.pos.z - Math.cos(v.yaw) * k;
+  }
+
   /** Mise en scène « de loin » (créée tout de suite) : fenêtre embrasée, voitures accidentées, voiture du voleur. */
   function stageFar(ev, st, spot) {
     const { px, pz, ux, uz } = spot;
-    if (ev.kind === 'feu' && fx) {
-      const w = fx.makeWindow();
-      addObj(st, w, ev.fx.x - px * 0.02, ev.fx.y, ev.fx.z - pz * 0.02, Math.atan2(-px, -pz));
-      st.win = w;
-    }
     if (ev.kind === 'accident') {
       const Gr = G(), h = spot.h, lane = (Gr.hOff0?.[h] || 1.6) + Math.max(0, (Gr.hLanes?.[h] || 1) - 1) * (Gr.hLaneW?.[h] || 3);
       const yaw = Math.atan2(-ux, -uz), rx = -uz, rz = ux; // droite du sens de marche
@@ -446,8 +693,7 @@ export function createCityEvents(g) {
         const tx = bx - ux * 14 + rx * 0.4, tz = bz - uz * 14 + rz * 0.4;
         addObj(st, fx.makeTriangle(), tx, groundAt(tx, tz) + 0.02, tz, yaw + Math.PI);
       }
-      const hc = st.hoodCar;
-      if (hc) { const f = hc === B ? 1 : -1, yv = hc.yaw; ev.fx = { x: hc.pos.x - Math.sin(yv) * f * hc.spec.length * 0.45, y: hc.pos.y + 1.0, z: hc.pos.z - Math.cos(yv) * f * hc.spec.length * 0.45 }; }
+      if (st.hoodCar) { st.hoodF = B ? 1 : -1; hoodAt(ev, st); }
     }
     if (ev.kind === 'fuyard') startGetaway(ev, st, spot);
   }
@@ -480,9 +726,10 @@ export function createCityEvents(g) {
       const c = ev.fx;
       addObj(st, cat, c.x, c.y - 0.05, c.z, yawTo(c.x, c.z, sx, sz));
       st.cat = cat;
-      const kx = sx + ux * 0.8, kz = sz + uz * 0.8;
+      // (à 1,6 m du pied de l'arbre : le chat descend le long du tronc, pas sur sa tête)
+      const ka = walkable(sx + ux * 1.6, sz + uz * 1.6) ? 1.6 : 0.8, kx = sx + ux * ka, kz = sz + uz * ka;
       person(st, { name: 'enfant', age: 9 }, kx, kz, yawTo(kx, kz, c.x, c.z), 'point', LINES.chat);
-      const mx = sx - ux * 1.1 + px * 0.4, mz = sz - uz * 1.1 + pz * 0.4;
+      const mx = sx - ux * 1.4 + px * 0.4, mz = sz - uz * 1.4 + pz * 0.4;
       if (walkable(mx, mz)) person(st, { name: 'mamie', age: 72, gender: 'f' }, mx, mz, yawTo(mx, mz, c.x, c.z), 'idle', LINES.chat);
     } else if (ev.kind === 'malaise') {
       const ix = sx + px * 0.9, iz = sz + pz * 0.9; // côté façade
@@ -529,7 +776,7 @@ export function createCityEvents(g) {
     st.objs.length = 0;
     if (st.seated) { try { const v = st.getaway; if (v && v.occupant === st.seated) v.occupant = null; st.seated.dispose(); } catch { /* */ } st.seated = null; }
     for (const v of st.cars) { try { ctx.vehicles?.remove?.(v); } catch { /* déjà retiré */ } }
-    st.cars.length = 0;
+    st.cars.length = 0; st.shove.length = 0;
     st.getaway = null;
   }
 
@@ -537,7 +784,7 @@ export function createCityEvents(g) {
   const CAP = 200;
   function startGetaway(ev, st, spot) {
     const Gr = G();
-    const R = st.run = { pX: new Float32Array(CAP), pY: new Float32Array(CAP), pZ: new Float32Array(CAP), pS: new Float32Array(CAP), pN: 0, lastH: -1, i: 0, s: 0, speed: 0, yaw: 0, x: 0, y: 0, z: 0, dx: 0, dz: -1, stuck: 0, giveT: 0, stopped: false };
+    const R = st.run = { pX: new Float32Array(CAP), pY: new Float32Array(CAP), pZ: new Float32Array(CAP), pS: new Float32Array(CAP), pH: new Int32Array(CAP), pN: 0, lastH: -1, i: 0, s: 0, speed: 0, yaw: 0, x: 0, y: 0, z: 0, dx: 0, dz: -1, stuck: 0, giveT: 0, stopped: false, off: 0, offV: 0 };
     const h = spot.h, L = Gr.hLen[h], off = Gr.hOff0?.[h] || 1.6;
     // départ : sur la voie, à hauteur du trottoir du lieu
     const pushP = (x, z, hh, s) => {
@@ -545,7 +792,7 @@ export function createCityEvents(g) {
       const y = baseHeightAt(x, z) + Gr.eleAt(hh, s);
       let ss = 0;
       if (R.pN) { ss = R.pS[R.pN - 1] + Math.hypot(x - R.pX[R.pN - 1], z - R.pZ[R.pN - 1]); if (ss - R.pS[R.pN - 1] < 0.05) return; }
-      R.pX[R.pN] = x; R.pY[R.pN] = y; R.pZ[R.pN] = z; R.pS[R.pN] = ss; R.pN++;
+      R.pX[R.pN] = x; R.pY[R.pN] = y; R.pZ[R.pN] = z; R.pS[R.pN] = ss; R.pH[R.pN] = hh; R.pN++;
     };
     R.push = pushP;
     pushP(Gr.pointX(h, spot.s, off), Gr.pointZ(h, spot.s, off), h, spot.s);
@@ -565,27 +812,21 @@ export function createCityEvents(g) {
     // victime : sur le trottoir du lieu de départ, tournée vers la voiture qui s'en va
     st.vx = spot.sx; st.vz = spot.sz; st.vyaw = yawTo(spot.sx, spot.sz, spot.ax + spot.ux * 20, spot.az + spot.uz * 20);
   }
-  const cand = [], wts = [];
   function extendRun(R, len) {
     const Gr = G();
     if (!Gr) return;
-    const { hTo, hFrom, hUx, hUz, hLen, hDrive, hKind, hFlag, outStart, outList, nx, nz } = Gr;
+    const { hFrom, hUx, hUz, hLen, nx, nz } = Gr;
+    // tampon presque plein : le chemin déjà parcouru est oublié (avant, l'itinéraire s'arrêtait net au bout de CAP points)
+    if (R.pN > CAP - 40 && R.i > 8) {
+      const k = R.i - 4;
+      for (const a of [R.pX, R.pY, R.pZ, R.pS, R.pH]) a.copyWithin(0, k, R.pN);
+      R.pN -= k; R.i -= k;
+    }
     const p = playerXZ();
     const goal = (R.pN ? R.pS[R.pN - 1] : 0) + len;
     while (R.lastH >= 0 && R.pN < CAP - 2 && R.pS[R.pN - 1] < goal) {
-      const h = R.lastH, n = hTo[h];
-      cand.length = 0; wts.length = 0;
-      const ox = p ? nx[n] - p.x : 0, oz = p ? nz[n] - p.z : 0, ol = Math.hypot(ox, oz) || 1;
-      for (let q = outStart[n]; q < outStart[n + 1]; q++) {
-        const o = outList[q];
-        if (o === (h ^ 1) || !hDrive[o] || hKind[o] === KIND_PEDESTRIAN || (hFlag[o] & (F_NOAI | F_UTURN | F_SERVICE))) continue;
-        const dot = hUx[o] * hUx[h] + hUz[o] * hUz[h], away = (hUx[o] * ox + hUz[o] * oz) / ol;
-        cand.push(o); wts.push(0.15 + 2.5 * Math.max(0, dot) ** 2 + 1.5 * Math.max(0, away));
-      }
-      if (!cand.length) { R.lastH = -1; break; }
-      let tot = 0; for (const w of wts) tot += w;
-      let r = Math.random() * tot, nh = cand[cand.length - 1];
-      for (let k = 0; k < cand.length; k++) { r -= wts[k]; if (r <= 0) { nh = cand[k]; break; } }
+      const nh = nextRun(Gr, R.lastH, p, Math.random());
+      if (nh < 0) { R.lastH = -1; break; }
       const L = hLen[nh], c = Math.min(3, L * 0.35), off = Gr.hOff0?.[nh] || 1.6, x0 = nx[hFrom[nh]], z0 = nz[hFrom[nh]];
       for (let k = 0; k < 2; k++) { const s = k ? L - c : c; R.push(x0 + hUx[nh] * s - hUz[nh] * off, z0 + hUz[nh] * s + hUx[nh] * off, nh, s); }
       R.lastH = nh;
@@ -604,7 +845,7 @@ export function createCityEvents(g) {
     const dxA = R.pX[j + 1] - R.pX[j], dzA = R.pZ[j + 1] - R.pZ[j], lA = Math.hypot(dxA, dzA);
     if (lA > 0.1 && (dxA * R.dx + dzA * R.dz) / lA < 0.82) vt = Math.min(vt, 7);
     if (endS - R.s < 20) vt = Math.min(vt, Math.max(0, (endS - R.s) * 0.4));
-    // couloir devant : joueur, piétons sur la chaussée, véhicules (les voitures IA s'écartent ; bloqué 3 s, il les ignore)
+    // couloir devant : joueur, véhicules (les voitures IA s'écartent ; bloqué 3 s, il les ignore)
     let gap = 1e9;
     const test = (ox, oz, ohl) => {
       const dx = ox - R.x, dz = oz - R.z, f = dx * R.dx + dz * R.dz;
@@ -616,19 +857,36 @@ export function createCityEvents(g) {
     };
     const pv = ctx.player?.mode === 'vehicle' ? ctx.player.vehicle : null;
     const list = ctx.vehicles?.list || [];
+    let leftFree = true, park = 0, parkF = 1e9, parkL = 0;
     for (let k = 0; k < list.length; k++) {
       const o = list[k];
       if (o === v || !o.pos) continue;
       if (o.driver === 'ai' && R.stuck > 3) continue;
       if (o.driver === 'police' && o !== pv) continue;
       if (Math.abs(o.pos.y - R.y) > 3) continue;
+      if (o.driver == null && o !== pv && Math.abs(o.speed || 0) < 0.4) {
+        // voiture garée qui mord sur son couloir : il la contourne par la gauche au lieu d'attendre derrière
+        const ex = o.pos.x - R.x, ez = o.pos.z - R.z, f = ex * R.dx + ez * R.dz, l = ex * -R.dz + ez * R.dx + R.off, need = PARK_W - l;
+        if (l > 0.2 && need > 0 && need <= PARK_OFF && f > -5.5 && f < 28) {
+          park = Math.max(park, need);
+          const g = f - 2.3 - (o.spec?.length || 4) * 0.5;
+          if (g > -4 && g < parkF) { parkF = g; parkL = need + R.off; }
+          continue;
+        }
+      }
       test(o.pos.x, o.pos.z, (o.spec?.length || 4) * 0.5);
+      if (leftFree) { const ex = o.pos.x - R.x, ez = o.pos.z - R.z, f = ex * R.dx + ez * R.dz, l = ex * -R.dz + ez * R.dx; if (l < 0 && l > -4 && f > -5 && f < 26) leftFree = false; }
+    }
+    if (parkF < 1e8 && parkL > 0.15) {
+      // pas encore assez écarté : au pas s'il a la place de se déporter, sinon il attend que la voie d'en face se libère
+      if (leftFree || R.off < -0.25) vt = Math.min(vt, Math.sqrt(9 + 10 * Math.max(0, parkF - 4))); else gap = Math.min(gap, parkF - 5);
     }
     if (!pv && ctx.player?.pos) test(ctx.player.pos.x, ctx.player.pos.z, 0.4);
     const peds = ctx.traffic?.pedestrians;
-    if (peds) for (let k = 0; k < peds.length; k++) { const q = peds[k]; if (q.active && q.onRoad) test(q.x, q.z, 0.4); }
     if (gap < 1e8) vt = Math.min(vt, gap <= 1.5 ? 0 : Math.sqrt(2 * 5 * (gap - 1.5)));
-    if (vt < 0.5 && gap < 8 && !R.stopped) R.stuck += dt; else if (R.speed > 3) R.stuck = 0;
+    const vp = dodgePeds(R, peds, leftFree, dt, park); // piétons : écart, au pas ou arrêt
+    if (vp < vt) vt = vp;
+    if (vt < 0.5 && (gap < 8 || vp < 0.5) && !R.stopped) R.stuck += dt; else if (R.speed > 3) R.stuck = 0;
     if (vt > R.speed) R.speed = Math.min(vt, R.speed + 4 * dt); else R.speed = Math.max(vt, R.speed - 9 * dt);
     // les voitures IA devant s'écartent (comme pour une intervention)
     if ((R.giveT -= dt) <= 0) { R.giveT = 0.25; try { ctx.traffic?.giveWay?.(R.x, R.y, R.z, R.dx, R.dz, 28, 2); } catch { /* trafic absent */ } }
@@ -642,7 +900,8 @@ export function createCityEvents(g) {
     let y = ctx.heightAt ? ctx.heightAt(R.x, R.z, qy + 0.4) : qy;
     if (!(Math.abs(y - qy) < 0.6)) y = qy;
     R.y += (y - R.y) * Math.min(1, dt * 12);
-    if (R.speed > 0.3) { let da = Math.atan2(-R.dx, -R.dz) - R.yaw; da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2; R.yaw += da * Math.min(1, dt * (3 + R.speed * 0.4)); }
+    if (R.speed > 0.3) { let da = Math.atan2(-R.dx, -R.dz) - Math.atan2(R.offV, Math.max(3, R.speed)) - R.yaw; da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2; R.yaw += da * Math.min(1, dt * (3 + R.speed * 0.4)); }
+    R.x += Math.cos(R.yaw) * R.off; R.z -= Math.sin(R.yaw) * R.off; // écart d'évitement, à droite de la voiture
     v.setTransform(R.x, R.z, R.yaw, R.speed, R.y);
     v.pos.y = R.y;
     if (st.seated && camDist(R.x, R.y, R.z) < 45) st.seated.update(dt);
@@ -667,11 +926,12 @@ export function createCityEvents(g) {
     if (kind === 'malaise') ev.fx = { x: spot.sx + spot.px * 0.9, y: spot.sy + 0.6, z: spot.sz + spot.pz * 0.9 };
     if (kind === 'concert') ev.fx = { x: spot.sx + spot.px * 1.4, y: spot.sy + 1.2, z: spot.sz + spot.pz * 1.4 };
     const st = {
-      spot, people: [], objs: [], cars: [], near: false, getaway: null, run: null, seated: null, win: null, cat: null, hoodCar: null,
+      spot, people: [], objs: [], cars: [], near: false, getaway: null, run: null, seated: null, burn: null, cat: null, hoodCar: null, hoodF: 1, shove: [],
       tEnd: t0 + (kind === 'concert' ? rnd(150, 210) : kind === 'fuyard' ? GETAWAY_LIFE : lifeOf(Math.random())),
       aiAt: ev.service ? t0 + rnd(AI_MIN, AI_MAX) : Infinity, aiTries: 0, aiClaimT: 0, sceneAt: 0, run2: null,
-      talkT: rnd(1, 3), noteT: 0, doneT: 0, acc: { f: 0, s: 0, v: 0, h: 0 }, steamK: 0, catT: 0, fake: false, doneBy: null,
+      talkT: rnd(1, 3), noteT: 0, doneT: 0, catP: null, catEnd: false, acc: { f: 0, s: 0, v: 0, h: 0 }, steamK: 0, catT: 0, fake: false, doneBy: null,
     };
+    if (kind === 'feu' && fx) { const f = spot.facade; st.burn = { win: [f, ...f.nb], soot: [0.5, 0, 0], acc: [st.acc, {}, {}], t: 0, scar: false }; }
     if (!headless) { try { stageFar(ev, st, spot); } catch (e) { console.warn('[événements] mise en scène', e); } }
     if (kind === 'fuyard' && !ev.getaway && !headless) { dropStage(st); return null; } // pas de voiture : pas de fuyard
     list.push(ev);
@@ -710,7 +970,7 @@ export function createCityEvents(g) {
     ev.state = 'claimed'; ev.claimedBy = who === 'ai' ? 'ai' : 'player';
     const st = stages.get(id);
     if (st) {
-      if (ev.claimedBy === 'player' && ev.kind !== 'fuyard') st.tEnd = Math.max(st.tEnd, now() + PLAYER_LIFE);
+      if (ev.claimedBy === 'player') st.tEnd = Math.max(st.tEnd, now() + (ev.kind === 'fuyard' ? GETAWAY_LIFE : PLAYER_LIFE));
       if (ev.claimedBy === 'ai') st.aiClaimT = now();
     }
     emit('claim', ev);
@@ -725,7 +985,7 @@ export function createCityEvents(g) {
     if (st) {
       st.doneT = now(); st.doneBy = who || ev.claimedBy || null; st.steamK = 1; st.talkT = 0.6;
       if (ev.kind === 'feu' && fx) fx.cutNear(ev.fx.x, ev.fx.y, ev.fx.z, 0.1); // (les jets restent jusqu'à ce que leurs auteurs les coupent)
-      if (st.win) st.win.visible = false;
+      scar(st);
       if (st.boardP) boarded(st); // prise en charge finie : la personne est à bord
       if (ev.kind === 'fuyard' && st.run) { st.run.stopped = true; st.getaway?.setControls?.({ blinker: 'hazard' }); } // arrêté : il se range, warnings
       if (ev.kind === 'malaise' && st.sitter) st.sitter.ch.setState({ anim: 'idle' });
@@ -733,6 +993,38 @@ export function createCityEvents(g) {
       if (ev.kind === 'accident') for (const v of st.cars) v.setControls?.({ blinker: null });
     }
     emit('done', ev);
+  }
+  // ------------------------------------------------------------------ feu : fenêtres, suie
+  const scars = []; // murs noircis d'anciens feux : { win, soot, t } (6 au plus, SOOT_LIFE s)
+  /** Le feu est fini : sa suie reste sur le mur, indépendamment de l'événement. */
+  function scar(st) {
+    const B = st.burn;
+    if (!B || B.scar) return;
+    B.scar = true; B.t = 0;
+    scars.push(B);
+    if (scars.length > SOOT_MAX) scars.shift();
+  }
+  /** Une image d'un feu en cours : la fenêtre touchée puis ses voisines selon ev.fire, la suie qui gagne, l'eau qui siffle. */
+  function drawFire(ev, st, dt, camD) {
+    const B = st.burn;
+    if (!B || !fx) return;
+    const wet = st.dousedT > now() - 0.7;
+    for (let i = 0; i < B.win.length; i++) {
+      const w = B.win[i], k = windowFire(i, ev.fire), so = Math.min(1, 0.35 + 0.75 * k);
+      if (k > 0.02 && B.soot[i] < so) B.soot[i] = Math.min(so, B.soot[i] + dt * 0.08);
+      fx.scorch(w, B.soot[i], k);
+      fx.fire(w, k, dt, camD, B.acc[i], i === 0);
+      if (wet && (i === 0 || k > 0.02) && camD < 220) fx.hiss(w, dt, Math.max(0.3, k), B.acc[i]);
+    }
+  }
+  function stepScars(dt) {
+    for (let i = scars.length - 1; i >= 0; i--) {
+      const B = scars[i];
+      B.t += dt;
+      if (B.t > SOOT_LIFE) { scars.splice(i, 1); continue; }
+      const a = Math.min(1, (SOOT_LIFE - B.t) / SOOT_FADE);
+      for (let j = 0; j < B.win.length; j++) fx.scorch(B.win[j], B.soot[j] * a, 0);
+    }
   }
   function douse(id, amount) {
     const ev = get(id);
@@ -789,7 +1081,11 @@ export function createCityEvents(g) {
     if (!ev || ev.state !== 'claimed') return false;
     ev.state = 'open'; ev.claimedBy = null;
     const st = stages.get(id);
-    if (st) { st.sceneAt = 0; st.aiClaimT = 0; st.run2 = null; st.aiVeh = null; st.fake = false; st.aiTries = 0; st.aiAt = now() + AI_RETAKE; }
+    if (st) { st.sceneAt = 0; st.aiClaimT = 0; st.run2 = null; st.aiVeh = null; st.fake = false; st.aiTries = 0; st.aiAt = now() + AI_RETAKE;
+      // le barrage de police est levé : le voleur reprend sa fuite (son itinéraire s'arrêtait là, il y restait immobile)
+      const R = st.run;
+      if (R && !R.stopped && R.lastH < 0 && R.pH && R.pN > 0) R.lastH = R.pH[R.pN - 1];
+    }
     emit('release', ev);
     return true;
   }
@@ -830,6 +1126,31 @@ export function createCityEvents(g) {
     else if (ev.kind === 'accident') mood = 'angry';
     if (lines && lines.length) speech.say(p.ch.group, pickLine(lines), mood);
   }
+  const catOut = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, walk: 0, end: false };
+  /** Chat sauvé : il descend par le tronc et rejoint l'enfant, que l'on voit applaudir puis le regarder. */
+  function stepCat(ev, st, dt) {
+    const cat = st.cat, kid = st.people[0] || null, tr = st.spot.tree;
+    if (!st.catP) {
+      const dx = ev.fx.x - tr.x, dz = ev.fx.z - tr.z, l = Math.hypot(dx, dz) || 1, r = 0.2 * tr.scale;
+      const kx = kid ? kid.x : ev.x, kz = kid ? kid.z : ev.z, fx0 = tr.x + dx / l * r - kx, fz0 = tr.z + dz / l * r - kz, fl = Math.hypot(fx0, fz0) || 1, stop = Math.min(0.55, fl * 0.5);
+      const gx = kx + fx0 / fl * stop, gz = kz + fz0 / fl * stop;
+      st.catP = { ax: ev.fx.x, ay: ev.fx.y - 0.05, az: ev.fx.z, tx: tr.x, tz: tr.z, ty: groundAt(tr.x + dx / l * r, tr.z + dz / l * r), r, ox: dx / l, oz: dz / l, gx, gz, gy: groundAt(gx, gz) };
+      cat.rotation.order = 'YXZ';
+      for (const p of st.people) p.ch.setState({ anim: 'clap' });
+    }
+    if (st.catEnd) return;
+    st.catT += dt;
+    const o = catPath(st.catT, st.catP, catOut), k = Math.min(1, dt * 9);
+    let da = o.yaw - cat.rotation.y; da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2;
+    cat.rotation.y += da * k; cat.rotation.x += (o.pitch - cat.rotation.x) * k;
+    cat.position.set(o.x, o.y, o.z);
+    st.catX = o.x; st.catY = o.y; st.catZ = o.z;
+    const legs = cat.userData.legs, w = o.walk ? Math.sin(st.catT * 15) * 0.6 : 0;
+    if (legs) for (let i = 0; i < legs.length; i++) legs[i].rotation.x = i === 0 || i === 3 ? w : -w;
+    // l'enfant suit le chat des yeux
+    if (kid) { const g0 = kid.ch.group; let dk = yawTo(g0.position.x, g0.position.z, o.x, o.z) - g0.rotation.y; dk -= Math.round(dk / (Math.PI * 2)) * Math.PI * 2; g0.rotation.y += dk * Math.min(1, dt * 4); }
+    if (o.end) { st.catEnd = true; cat.rotation.x = 0; for (const p of st.people) p.ch.setState({ anim: 'idle' }); }
+  }
   function stepEvent(ev, st, dt) {
     const t = now();
     const c = cam();
@@ -847,27 +1168,24 @@ export function createCityEvents(g) {
           if (!(st.dousedT > t - 3)) ev.fire = Math.min(1, ev.fire + (0.4 / FIRE_GROW) * dt);
           // secours IA sans module de lot B : extinction simulée une fois « sur place »
           if (st.fake && st.sceneAt && t > st.sceneAt) douse(ev.id, dt / 25);
-          if (fx && ev.state !== 'done') fx.fire(ev.fx.x, ev.fx.y, ev.fx.z, -st.spot.px, -st.spot.pz, ev.fire, dt, fdist, st.acc);
-          if (st.win) st.win.visible = ev.fire > 0.08;
-        } else if (st.steamK > 0) { st.steamK = Math.max(0, st.steamK - dt / 14); if (fx) fx.steam(ev.fx.x - st.spot.px * 0.6, ev.fx.y, ev.fx.z - st.spot.pz * 0.6, dt, st.steamK, st.acc); }
+          if (ev.state !== 'done') drawFire(ev, st, dt, fdist);
+        } else if (st.steamK > 0 && fx) {
+          st.steamK = Math.max(0, st.steamK - dt / 14);
+          const w = st.spot.facade;
+          fx.steam(w.x + w.nx * 0.6, w.y + w.hh * 0.5, w.z + w.nz * 0.6, dt, st.steamK, st.acc);
+        }
         break;
       case 'accident': {
         const v = st.hoodCar;
+        if (st.shove.length) stepShoved(ev, st, dt);
         if (v && fx && (ev.state !== 'done' || t - st.doneT < 8) && fdist < 220) fx.hood(ev.fx.x, ev.fx.y, ev.fx.z, dt, st.acc);
         break;
       }
       case 'chat':
         if (st.cat) {
-          const tail = st.cat.userData.tail;
+          const cat = st.cat, tail = cat.userData.tail;
           if (tail) tail.rotation.z = Math.sin(t * 3.1) * 0.35;
-          if (ev.state === 'done') {
-            // le chat descend (échelle des pompiers) puis rejoint l'enfant
-            st.catT = Math.min(1, st.catT + dt / 3.5);
-            const k = st.catT * st.catT * (3 - 2 * st.catT), sp = st.spot;
-            const gx = sp.sx + sp.ux * 0.2, gz = sp.sz + sp.uz * 0.2, gy = groundAt(gx, gz);
-            st.catX = ev.fx.x + (gx - ev.fx.x) * k; st.catZ = ev.fx.z + (gz - ev.fx.z) * k; st.catY = ev.fx.y + (gy - ev.fx.y) * k;
-            st.cat.position.set(st.catX, st.catY - 0.05, st.catZ);
-          }
+          if (ev.state === 'done') stepCat(ev, st, dt);
         }
         break;
       case 'fuyard':
@@ -898,6 +1216,7 @@ export function createCityEvents(g) {
     const p = playerXZ();
     const far = p && ev.claimedBy !== 'player' && Math.hypot(ev.x - p.x, ev.z - p.z) > FAR_DROP;
     if (t > st.tEnd || far) {
+      if (ev.kind === 'fuyard' && st.getaway && ev.claimedBy === 'player' && p && Math.hypot(ev.x - p.x, ev.z - p.z) < GETAWAY_HOLD) return; // talonné
       if (ev.kind === 'fuyard' && st.getaway && inView(ev.x, ev.y, ev.z) && t < st.tEnd + 30 && !far) return; // il s'échappe hors champ
       remove(ev, 'end');
     }
@@ -941,14 +1260,25 @@ export function createCityEvents(g) {
     if (st && !st.sceneAt) st.sceneAt = now();
   });
 
+  // véhicule des secours IA barré en route (voiture vide au milieu de la rue) : un autre part tout de suite, par ailleurs
+  bus?.on?.('secours:bloque', (e) => {
+    const ev = e && e.eventId ? get(e.eventId) : null;
+    if (!ev || ev.claimedBy !== 'ai' || !release(ev.id)) return;
+    stages.get(ev.id).aiAt = now() + AI_AGAIN;
+  });
+
   function stepLeaving(dt) {
     for (let i = leaving.length - 1; i >= 0; i--) {
       const st = leaving[i], ev = st.ev;
       st.leaveT += dt;
+      if (st.shove.length) stepShoved(ev, st, dt);
+      // feu que personne n'a éteint : il s'éteint de lui-même en quelques secondes (jamais d'un coup), la suie reste
+      if (st.burn && !st.burn.scar) { ev.fire = Math.max(0, ev.fire - dt / 9); if (ev.fire > 0.02) drawFire(ev, st, dt, camDist(ev.fx.x, ev.fx.y, ev.fx.z)); else scar(st); }
       if (ev.kind === 'fuyard' && st.getaway && !st.run.stopped && st.leaveT < LEAVE_MAX) driveGetaway(ev, st, dt);
       const x = st.getaway ? st.getaway.pos.x : ev.x, z = st.getaway ? st.getaway.pos.z : ev.z;
       const y = st.getaway ? st.getaway.pos.y : ev.y;
       if (st.leaveT > LEAVE_MAX || !inView(x, y + 1.5, z) || camDist(x, y, z) > 160) {
+        scar(st);
         dropStage(st);
         leaving.splice(i, 1);
       } else if (st.near && camDist(x, y, z) < UPDATE_R) for (const p of st.people) p.ch.update(dt);
@@ -975,6 +1305,7 @@ export function createCityEvents(g) {
     }
     stepLeaving(dt);
     if (fx) {
+      stepScars(dt);
       // nuit : 0 de jour, 1 la nuit (crépuscule 19 h 30 – 21 h, aube 5 h 30 – 7 h)
       const h = ctx.env?.hour;
       let k = 0;
@@ -999,21 +1330,25 @@ export function createCityEvents(g) {
     release,
     // hors contrat (lot D) : la personne prise en charge monte dans l'ambulance du joueur
     board,
+    /** Hors contrat (lot D) : secondes avant que l'événement disparaisse de lui-même (compte à rebours de la poursuite), ou null. */
+    timeLeft(id) { const st = stages.get(id); return st ? Math.max(0, st.tEnd - now()) : null; },
+    /** Hors contrat (lot D) : le feuillage cache-t-il (bx, by, bz) vu de (ax, ay, az) ? (choix de l'angle de la caméra) */
+    leafy,
     // hors contrat (lecture, sondes)
     get(id) { return get(id); },
     get next() { return next; },
     get stats() { return { live: list.length, leaving: leaving.length, fx: fx ? fx.stats : null, people: [...stages.values()].reduce((n, s) => n + s.people.length, 0) }; },
     /** Sondes et tests : place un événement à (x, z) sans chercher de lieu (pas de mise en scène sans THREE). */
     _inject(kind, x, z, extra) {
-      const spot = { h: 0, s: 0, ax: x, az: z, ux: 1, uz: 0, px: 0, pz: 1, half: 4, side: 1, sx: x, sz: z, sy: 0, street: extra?.street || '', facade: { x, z: z + 6, y: 8, gy: 0, d: 6 }, tree: { x, z: z + 3, y: 0, scale: 1 } };
+      const spot = { h: 0, s: 0, ax: x, az: z, ux: 1, uz: 0, px: 0, pz: 1, half: 4, side: 1, sx: x, sz: z, sy: 0, street: extra?.street || '', facade: { x, z: z + 6, y: 8, gy: 0, d: 6, nx: 0, nz: -1, hw: 0.55, hh: 0.95, lft: 1.2, rgt: 1.2, up: 3, seed: 0.5, nb: [] }, tree: { x, z: z + 3, y: 0, scale: 1 } };
       return create(kind, spot);
     },
-    _debug: { stages, leaving },
+    _debug: { stages, leaving, scars },
     update,
     dispose() {
       for (const ev of [...list]) remove(ev, 'end');
       for (const st of leaving) dropStage(st);
-      leaving.length = 0;
+      leaving.length = 0; scars.length = 0;
       fx?.dispose(); speech?.dispose();
     },
   };

@@ -18,6 +18,9 @@
 // connexion : un seul message clair, partie en solo, net.refusal renseigné pour l'UI.
 // Chat : masquage LOCAL d'un joueur — net.mute(id, on), net.isMuted(id), net.mutedList(), intention intent:mute
 // { id, muted }, commandes « /mute pseudo », « /unmute pseudo », « /muets » ; événement chat:mute { id, name, muted }.
+// Camions des casernes partagés (capacité 'depot') : store.depots { emplacement: id du joueur } | null ; bus depot:state (table
+// remplacée à l'accueil), depot:slot { s, by } (vidé / regarni : by null), depot:refused { s, code, by, name } ; intention
+// intent:depotTake { s }. Capacité absente (hors-ligne, serveur plus ancien) : rien n'est envoyé, chaque client a sa file.
 // Mémorisé dans localStorage (mz.muted.v1). Le filtre d'injures et les débits sont côté serveur (server/chat-filter.js).
 import { C, S, CLOSE, PROTOCOL_VERSION, WS_PATH, CLIENT_SEND_HZ, DEFAULT_ROOM, encodeState, normColor } from '@shared/protocol.js';
 import { sanitizeName, sanitizeRoom, createBucket } from '@shared/economy.js';
@@ -62,7 +65,8 @@ const freshRecords = () => ({ room: {}, mine: {}, top: {} });
 /** Valeurs initiales du store dont ce module est l'écrivain (core/store.js ne les connaît pas). */
 const freshStore = () => ({ feat: [], records: freshRecords(), journal: null, feed: [], job: null, dare: null, styleDay: null, cavale: null,
   // contrat v7 : horloge commune, invitation en cours, tracés (brouillon, fiche, liste, course)
-  clock: { off: 0 }, invite: null, trackDraft: null, track: null, tracks: null, run: null });
+  clock: { off: 0 }, invite: null, trackDraft: null, track: null, tracks: null, run: null,
+  depots: null }); // emplacements vides devant les casernes
 const TRACK_NO_LINK = 'offline';
 const CLOCK_SMOOTH = 0.2, CLOCK_STEP_MS = 250;
 /** store.me porte toujours seen.belv (un serveur plus ancien ne l'envoie pas). */
@@ -266,6 +270,7 @@ export function createNet(ctx) {
         feat: Array.isArray(m.feat) ? m.feat.filter((f) => typeof f === 'string') : [],
         records, journal, feed: reconnect ? mergeFeed(store.feed, missed) : missed.slice(-FEED_KEPT),
         styleDay: isObj(m.styleDay) ? m.styleDay : null, cavale: isObj(m.cavale) ? m.cavale : null,
+        depots: Object.fromEntries((Array.isArray(m.depots) ? m.depots : []).filter((d) => Array.isArray(d) && safeId(d[0]) && safeId(d[1]))),
       });
       applyLeaderboard(m.lb);
       conn?.established();
@@ -281,6 +286,7 @@ export function createNet(ctx) {
       // capacités et horloge : redites à CHAQUE accueil (net:welcome n'est émis qu'une fois par chargement)
       bus.emit('net:feat', { feat: store.feat });
       bus.emit('net:clock', { off: clockOff });
+      bus.emit('depot:state', {});
       if (helloNear || (net.offline && !nearDone && ctx.link?.near)) {
         // lien d'invitation : réponse du hello, une fois ; hors-ligne, l'échec est dit une fois (toast par le gameplay)
         const near = isObj(m.near) ? m.near : null;
@@ -554,6 +560,17 @@ export function createNet(ctx) {
       bus.emit('track:list', list);
     },
   });
+  // ---- camions des casernes partagés : le serveur dit quel emplacement est vide, et qui l'a vidé
+  Object.assign(onServer, {
+    [S.DEPOT](m) {
+      if (!safeId(m.s)) return;
+      const by = safeId(m.by) ? m.by : null;
+      if (!store.depots) store.depots = {};
+      if (by) store.depots[m.s] = by; else delete store.depots[m.s];
+      bus.emit('depot:slot', { s: m.s, by, name: by ? players.get(by)?.name || '' : '' });
+    },
+    [S.DEPOT_NO](m) { bus.emit('depot:refused', { s: m.s, code: m.code || null, by: safeId(m.by) ? m.by : null, name: players.get(m.by)?.name || '' }); },
+  });
   function handle(m) { onServer[m.t]?.(m); }
 
   // ------------------------------------------------------------------ connexion
@@ -791,7 +808,22 @@ export function createNet(ctx) {
   bus.on('intent:trackGet', (p) => { const code = trackCode(p); trackAsk(C.TRACK_GET, { code }, code === 'jour' ? 'daily' : 'track'); });
   bus.on('intent:trackRun', (p) => { const code = trackCode(p); trackAsk(C.TRACK_RUN, { code }, code === 'jour' ? 'daily' : 'track'); });
 
+  // véhicule d'un emplacement de caserne : l'état part d'abord (le serveur vérifie la position et le modèle conduit)
+  bus.on('intent:depotTake', (p) => {
+    if (!conn || !session || !has('depot') || !safeId(p?.s)) return;
+    sendState(performance.now(), true);
+    transmit(C.DEPOT_TAKE, { s: p.s });
+  });
+
   // ------------------------------------------------------------------ boucle
+
+  /** État du joueur -> serveur (inchangé : au plus toutes les IDLE_SEND_MS, sauf `force`). */
+  function sendState(now, force = false) {
+    const st = ctx.player?.getNetState?.();
+    if (!st) return;
+    const s = encodeState(st), key = s.join();
+    if (force || key !== lastSent || now - lastSentAt >= IDLE_SEND_MS) { conn.send(C.STATE, { s }); lastSent = key; lastSentAt = now; }
+  }
 
   function update(dt) {
     if (offline) { offline.update(dt); return; }
@@ -802,11 +834,7 @@ export function createNet(ctx) {
       sendAcc += dt;
       if (sendAcc >= 1 / CLIENT_SEND_HZ) {
         sendAcc = Math.min(sendAcc - 1 / CLIENT_SEND_HZ, 1 / CLIENT_SEND_HZ);
-        const st = ctx.player?.getNetState?.();
-        if (st) {
-          const s = encodeState(st), key = s.join();
-          if (key !== lastSent || now - lastSentAt >= IDLE_SEND_MS) { conn.send(C.STATE, { s }); lastSent = key; lastSentAt = now; }
-        }
+        sendState(now);
       }
       if (now - lastPingAt >= PING_MS) { lastPingAt = now; conn.send(C.PING, { c: Math.round(now) }); }
     }

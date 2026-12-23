@@ -1,5 +1,6 @@
 // Casernes et commissariats (contrat « camions pilotables ») — fonctions pures partagées par depots.js, ses tests
-// (depots.test.mjs) et l'outil de placement tools/osm/depots.mjs. Seul import : le catalogue (JS pur).
+// (depots.test.mjs) et l'outil de placement tools/osm/depots.mjs. Imports : modules partagés purs. La file garée (lineupOf,
+// lineupLength, slotsOf, DEPOT_GAP, depotSlotId) vient de shared/jobs.js : le serveur arbitre les mêmes emplacements.
 //
 //   serviceOf(typeId)        -> 'police' | 'pompiers' | 'vsav' | null (l'ambulance des pompiers est à part : 'vsav')
 //   vehicleLabel(typeId)     -> « le camion de pompiers », « la voiture de police »… (invite « Monter dans … »), ou null
@@ -8,10 +9,12 @@
 //   slotsOf(depot, types?)   -> [{ typeId, x, z, yaw, hl, hw }] : places le long du trottoir, centrées sur (depot.x, depot.z)
 //   findCurbSpot(G, bx, bz, types, curbSlot) -> { x, z, yaw, h, s, off, dist, n, forced } | null : la bordure la plus
 //                               proche du bâtiment (bx, bz), de son côté de la rue, où toute la file tient (outil et tests)
+//   sideSpot(G, slot, side, curbSlot, accept) -> { x, z } | null : place voisine le long de la même bordure (place occupée)
 //   frontOf(depot, types?)   -> { x, z, yaw } : point sur la chaussée, derrière la file, tourné vers elle (sonde ?tp=depot)
 import { SERVICE_VEHICLE_BY_ID } from '@shared/catalog.js';
+import { DEPOT_GAP, lineupOf, lineupLength, slotsOf, depotSlotId } from '@shared/jobs.js';
 
-export const DEPOT_GAP = 1.4;          // jour entre deux véhicules garés à la file (m)
+export { DEPOT_GAP, lineupOf, lineupLength, slotsOf, depotSlotId };
 const NODE_MARGIN = 7;                 // la file s'arrête à 7 m au moins des carrefours (m)
 const SEARCH_R = 120;                  // bordure cherchée à moins de 120 m du bâtiment (grandes casernes : cour au milieu de l’îlot)
 // drapeaux du graphe routier (traffic/graph.js) exclus : rond-point, tunnel, pont, voie rapide, rampe, voie interdite, demi-tour
@@ -34,39 +37,7 @@ export function serviceOf(typeId) {
 /** Nom avec article pour l'invite du joueur, ou null pour une voiture ordinaire. */
 export function vehicleLabel(typeId) { return LABEL[typeId] || null; }
 
-/**
- * File garée devant un dépôt : caserne = ambulance + FPT + grande échelle (caserne de périphérie, `ccf` : le camion
- * feux de forêt remplace l'échelle) ; commissariat = patrouille + break + fourgon (+ camion pour le grand, `big`).
- * L'ambulance est en tête : la place libre devant la file lui suffit pour sortir tout droit (au milieu, avec DEPOT_GAP
- * devant et derrière, une caisse de 6,3 m ne sortait pas sans emboutir le FPT). Même longueur : places inchangées.
- */
-export function lineupOf(d) {
-  if (d && d.kind === 'caserne') return d.ccf ? ['pompier_vsav', 'pompier_fpt', 'pompier_ccf'] : ['pompier_vsav', 'pompier_fpt', 'pompier_echelle'];
-  return d && d.big ? ['police_patrouille', 'police_break', 'police_fourgon', 'police_camion'] : ['police_patrouille', 'police_break', 'police_fourgon'];
-}
-const specOf = (t) => SERVICE_VEHICLE_BY_ID[t] || { length: 4.5, width: 1.9 };
-export function lineupLength(types) {
-  let L = 0;
-  for (let i = 0; i < types.length; i++) L += specOf(types[i]).length + (i ? DEPOT_GAP : 0);
-  return L;
-}
-const lineupWidth = (types) => { let w = 0; for (const t of types) w = Math.max(w, specOf(t).width); return w; };
-
-/**
- * Places de la file : le premier type en tête (côté avant, direction (-sin yaw, -cos yaw)), les suivants derrière.
- * Chaque place : { typeId, x, z, yaw, hl (demi-longueur), hw (demi-largeur) }.
- */
-export function slotsOf(d, types = lineupOf(d)) {
-  const fx = -Math.sin(d.yaw), fz = -Math.cos(d.yaw), L = lineupLength(types), out = [];
-  let a = L / 2; // abscisse (vers l'avant) du pare-chocs avant de la place courante
-  for (const t of types) {
-    const sp = specOf(t), hl = sp.length / 2;
-    const c = a - hl;
-    out.push({ typeId: t, x: d.x + fx * c, z: d.z + fz * c, yaw: d.yaw, hl, hw: sp.width / 2 });
-    a -= sp.length + DEPOT_GAP;
-  }
-  return out;
-}
+const lineupWidth = (types) => { let w = 0; for (const t of types) w = Math.max(w, SERVICE_VEHICLE_BY_ID[t]?.width || 1.9); return w; };
 
 /** Point sur la chaussée à 7 m derrière la file, décalé vers l'axe de la rue, tourné vers elle. */
 export function frontOf(d, types = lineupOf(d)) {
@@ -123,4 +94,26 @@ function scan(G, bx, bz, L, w, curbSlot, maxD, forced) {
     }
   }
   return best;
+}
+
+/**
+ * Place voisine d'un emplacement occupé : la bordure de la MÊME rue, au plus près, derrière la file d'abord (devant, la
+ * tête de file a besoin de sortir). Mêmes règles que findCurbSpot : curbSlot du trafic, à 7 m au moins des carrefours.
+ * `accept(x, z, d)` (d = décalage en m, > 0 vers l'avant) juge le décor et les véhicules. null : aucune place à moins de maxD.
+ */
+export function sideSpot(G, slot, side, curbSlot, accept, maxD = 38) {
+  const fx = -Math.sin(slot.yaw), fz = -Math.cos(slot.yaw), near = { h: -1, s: 0, d: 0, lat: 0 };
+  if (!G?.nearest || !G.nearest(slot.x, slot.z, 12, near, true, fx, fz)) return null;
+  // demi-arête dont la bordure droite est celle du dépôt (sens unique : la file regarde à l'envers de cette demi-arête)
+  const h = side === -1 ? near.h ^ 1 : near.h, len = G.hLen[h], s0 = side === -1 ? len - near.s : near.s, dir = side === -1 ? -1 : 1;
+  const ux = G.hUx[h], uz = G.hUz[h], n = G.hFrom[h], ax = G.nx[n], az = G.nz[n];
+  for (const sign of [-1, 1]) for (let k = 1; k <= maxD; k++) {
+    const s = s0 + sign * dir * k;
+    if (s < NODE_MARGIN + slot.hl || s > len - NODE_MARGIN - slot.hl) continue;
+    const off = curbSlot(G, h, s, slot.hw * 2, slot.hl * 2);
+    if (off < 0) continue;
+    const x = ax + ux * s - uz * off, z = az + uz * s + ux * off;
+    if (accept(x, z, sign * k)) return { x, z };
+  }
+  return null;
 }

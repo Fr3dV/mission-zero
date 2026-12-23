@@ -201,3 +201,21 @@ test('serveur : évacuation — l’hôpital choisi par le serveur est l’arriv
     await a.close();
   } finally { await app.close(); }
 });
+
+test('cadence : un client falsifié ne tire pas d’argent en inventant des missions sur place ; un joueur normal n’est jamais freiné', () => {
+  const run = (every, sec) => {
+    const { p, s } = fresh();
+    let n = 0, refus = 0;
+    for (let t = 0, k = 0; t < sec; t += every, k++) {
+      const r = start(p, s, 'feu', 'pompier_fpt', { event: ev('feu', 0, 0, 'faux' + k), pos: { x: 0, z: 0 }, now: T0 + t * 1000 });
+      if (!r.ok) { assert.equal(r.code, 'too_many'); refus++; continue; }
+      if (jobs.jobComplete(p, s, { pos: { x: 0, z: 0 }, now: T0 + t * 1000 + 3100, id: r.job.id }).ok) n++;
+    }
+    return { n, refus };
+  };
+  assert.ok(run(3.5, 40).n <= jobs.SECOURS_BURST + 1, 'au plus la réserve et une de plus en 40 s');
+  assert.deepEqual(run(40, 1200), { n: 30, refus: 0 });
+  // un abandon ne coûte rien
+  const { p, s } = fresh();
+  for (let k = 0; k < 20; k++) { assert.ok(start(p, s, 'feu', 'pompier_fpt', { event: ev('feu', 0, 0, 'a' + k), pos: { x: 0, z: 0 }, now: T0 + k }).ok); jobs.jobAbort(s); }
+});

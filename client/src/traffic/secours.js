@@ -10,10 +10,12 @@
 // (> 110 m) et hors champ — ou au bout de 75 s hors champ, 120 s au plus. Une seule intervention d'ambiance à la fois.
 //
 // COURSES (dispatch) — dispatch(typeId, { x, y?, z, eventId }) envoie un véhicule vers une scène (MAX_DISPATCH = 3 courses
-// en même temps, EN PLUS de l'ambiance). Demi-arête roulable la plus proche de la scène, dans le sens qui la laisse à sa
-// droite ; place le long de la bande roulante (bandLimits : à SWERVE_MARGIN de son bord droit, au-delà ce sont les voitures
-// garées ; le reste de la bande reste libre si la rue est assez large), hors de l'emprise des carrefours, derrière une
-// autre course déjà garée là (fleet.parkAlong) ; itinéraire trouvé en remontant le graphe depuis cette place (Dijkstra
+// en même temps, EN PLUS de l'ambiance). Place (findSpots) : la moins chère (fleet.spotCost) parmi les
+// tronçons à WALK_MAX m de marche de la scène, coins de rue compris (l'équipage tourne le coin) : le long de la bande
+// roulante (bandLimits : à SWERVE_MARGIN de son bord, au-delà ce sont les voitures garées), côté scène, ou contre la
+// bordure là où personne n'est garé s'il gênerait ; hors de l'emprise des carrefours, derrière une autre course déjà garée là
+// (fleet.parkAlong). S'il bouche quand même la rue, elle est barrée aux voitures IA (cars.reserve) jusqu'à son départ ;
+// itinéraire trouvé en remontant le graphe depuis cette place (Dijkstra
 // à rebours sur les demi-arêtes roulables, sens de circulation respectés) jusqu'à un nœud à 150–350 m par la route, hors
 // champ et à 70 m au moins du joueur (fleet.pickStart). Même conduite que l'ambiance (sirène, bande roulante,
 // contournement, voitures qui se rangent, jamais de poussée), freinage jusqu'à la place. Arrivé : gyrophare allumé,
@@ -62,8 +64,8 @@ import { ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { createCharacter } from '../player/index.js';
 import { makeLook } from '../player/look.js';
 import { KIND_PEDESTRIAN, F_NOAI, F_UTURN, F_SERVICE } from './graph.js';
-import { pickSecoursType, secoursDelay, secoursSpeed, sirenKind, fallbackColor, serviceOf, parkAlong, pickStart, sceneLimit, DOUSE_PER_SEC, MAX_DISPATCH } from './fleet.js';
-import { bandLimits, junctionReach as jReach, PARK_END } from './cars.js';
+import { pickSecoursType, secoursDelay, secoursSpeed, sirenKind, fallbackColor, serviceOf, parkAlong, pickStart, sceneLimit, canPass, spotCost, DOUSE_PER_SEC, MAX_DISPATCH } from './fleet.js';
+import { bandLimits, trafficBandRight, junctionReach as jReach, PARK_END, PARK_CURB_GAP } from './cars.js';
 import { createSpeech } from './speech.js';
 
 const AIR_MIN = 150, AIR_MAX = 250;   // distance d'apparition à vol d'oiseau (m)
@@ -88,8 +90,9 @@ const STILL_MARGIN = 0.3;             // jeu gardé avec un véhicule à l'arrê
 const STILL_END = 20;                 // arrêté depuis 20 s derrière lui (rue barrée) et hors champ : fin de course
 const PLAYER_ROOM = 4.5;              // m gardés en plus devant le joueur à pied (sa caméra, 4,6 m derrière lui, reste hors de la cabine)
 const NO_GHOST_R = 40;                // m avant sa place : il ne traverse plus les voitures IA arrêtées (file derrière un accident)…
-const QUEUE_PARK = 3;                 // … et, bloqué depuis 3 s, il se gare là, derrière la file
+const QUEUE_PARK = 8;                 // … et, bloqué depuis 8 s (une voiture attend 7 s au plus à un carrefour), il se gare là, derrière la file
 const BLOCK_PARK = 12, BLOCK_PARK_R = 120; // bloqué 12 s sous les yeux du joueur à moins de 120 m de la scène : il se gare là
+const JAM_SEC = 180;                  // s : plus loin que ça, il renonce, et les courses suivantes évitent cette rue pendant 3 min
 // Le déport (et la ligne de l'itinéraire, qui coupe les angles) reste dans la bande roulante de la rue, à 0,25 m de son bord
 // (cars.bandLimits) : au-delà, ce sont les voitures garées. Bornes prises sur le tronçon courant et ceux des 2 s qui suivent ;
 // rue trop étroite pour contourner (rue Lepic : voiture qui se range devant lui), il la suit au pas au lieu de doubler.
@@ -103,10 +106,17 @@ const PARK_STRAIGHT = 4;              // m : … dont les derniers dans l'axe de
 const ARRIVE_DEC = 2.2;               // m/s² : freinage jusqu'à la place
 const ROUTE_MAX = 150;                // s de route au plus ; au-delà (ou bloqué STILL_END s), hors champ : posé sur sa place
 const PARK_GAP = 3;                   // m entre deux véhicules de secours garés sur la même rue
-const NARROW_ROOM = 2.2, NARROW_R = 45; // rue où une voiture ne passerait plus à côté de lui : place cherchée dans le
-                                      // prolongement de la rue (tronçon voisin plus large, à 45 m au plus de la scène)
+const WALK_MAX = 42;                  // m de marche au plus de sa place à la scène (rues voisines comprises, voir spots)
+const EDGES_MAX = 24, TRY_MAX = 8;    // tronçons examinés autour de la scène, itinéraires essayés, au plus
+const CURB_CLEAR = 10;                // m sans voiture garée devant et derrière lui pour se ranger contre la bordure
+const CLUTTER = 14;                   // m de marche de plus acceptés pour éviter une place encombrée par un véhicule vide
+const CURB_START = 18;                // m après le carrefour au moins : le temps de se ranger
+const ROUTE_OK = 100;                 // m par la route : départ plus proche, on préfère une autre place
+const NODES_MAX = 6000;               // nœuds visités au plus par une recherche d'itinéraire (garde-fou)
+const OPEN_R = 35;                    // m : reparti, il rouvre la rue derrière lui
 const LEAVE_K = 0.75;                 // allure au départ, sans sirène (fraction de secoursSpeed)
-const CREW_V = 1.7;                   // m/s : équipage à pied
+const CREW_V = 1.7, CREW_RUN = 3.6;   // m/s : équipage à pied, au pas de course quand la scène est loin
+const JOG = 9;                        // m : il court au-delà
 const CREW_NEAR = 90;                 // m : pose des équipiers recalculée de près seulement
 const BOARD_MAX = 30;                 // s pour remonter à bord ; au-delà ils sont « déjà montés »
 const TICK = 0.25;                    // s entre deux gestes (lance, extinction)
@@ -204,7 +214,9 @@ export function createSecours(T, cars, police) {
     const pX = new Float32Array(CAP), pY = new Float32Array(CAP), pZ = new Float32Array(CAP), pS = new Float64Array(CAP);
     const pH = new Int32Array(CAP); // demi-arête longée par chaque point d'itinéraire
     let pN = 0, lastH = -1, sPass = 0, stopS = 0; // stopS : abscisse de la place (course)
-    const run = { on: false, v: null, occ: null, type: '', mode: 'amb', arrived: false, seen: false, i: 0, s: 0, x: 0, y: 0, z: 0, yaw: 0, dx: 0, dz: -1, speed: 0, cruise: 14, t: 0, near: false, giveT: 0, checkT: 1, hw: 0.85, hl: 1.85, shift: 0, want: 0, holdT: 0, stuckT: 0, honkT: 0, still: false, slow: false };
+    const run = { on: false, v: null, occ: null, type: '', mode: 'amb', arrived: false, seen: false, i: 0, s: 0, x: 0, y: 0, z: 0, yaw: 0, dx: 0, dz: -1, speed: 0, cruise: 14, t: 0, near: false, giveT: 0, checkT: 1, hw: 0.85, hl: 1.85, shift: 0, want: 0, holdT: 0, stuckT: 0, honkT: 0, still: false, slow: false, rH: -1, rLat: 0, r0: 0, r1: 0 };
+    // (rH, rLat, r0, r1 : place contre la bordure, hors de la bande roulante — décalage permis en plus sur la rue rH, entre
+    // les abscisses r0 et r1 de l'itinéraire, à l'arrivée et au départ)
     let qx = 0, qy = 0, qz = 0, qdx = 0, qdz = -1, qi = 0;
 
     function pushPoint(x, y, z, h) {
@@ -299,7 +311,7 @@ export function createSecours(T, cars, police) {
         if (air < AIR_MIN - 15 || air > AIR_MAX + 40) continue;
         const sy = baseHeightAt(sx, sz) + G.nodeEle[hFrom[h]];
         if (T.inView(sx, sz, sy) && attempt < 6) continue; // de préférence hors champ (au pire, au loin)
-        pN = 0; lastH = -1;
+        pN = 0; lastH = -1; run.rH = -1;
         for (let k = 0; k < chain.length; k++) pushEdge(chain[k]);
         // abscisse du point de passage (au droit du joueur) : longueur de l'itinéraire moins le reste de h0
         sPass = pN ? pS[pN - 1] - Math.max(0, hLen[h0] - s0) : 0;
@@ -323,22 +335,52 @@ export function createSecours(T, cars, police) {
       if (sP - PARK_STRAIGHT > Math.max(sA, c) + 2) pushAt(ht, sP - PARK_STRAIGHT, lat);
       pushAt(ht, sP, lat);
       stopS = pN ? pS[pN - 1] : 0;
+      run.rH = ht; run.rLat = lat; run.r0 = stopS - APPROACH - hl - 2; run.r1 = Infinity;
       pushAt(ht, sP + hl * CHORD + 1, lat);
       lastH = -1; // (pas de prolongement : il s'arrête sur sa place)
       return pN >= 3;
+    }
+    /**
+     * Mètres à faire tout droit au départ (4 au moins, max au plus) avant de rejoindre sa file : le temps de dépasser les
+     * véhicules à l'arrêt qui sont entre sa place (à `lat` m de l'axe de h) et sa file. Avant, il se rabattait au bout de
+     * 4 m et accrochait une voiture laissée à côté de lui (rue Royale : la voiture du joueur, déplacée de 0,3 à 0,4 m).
+     */
+    function straightOut(v, h, lat, max) {
+      const list = ctx.vehicles.list, sp = v.spec, hl = (sp && sp.length ? sp.length : 4) * 0.5, hw = (sp && sp.width ? sp.width : 1.8) * 0.5;
+      const off = offOf(h), lo = Math.min(lat, off) - hw - 0.4, hi = Math.max(lat, off) + hw + 0.4, n = hFrom[h], ux = hUx[h], uz = hUz[h];
+      const s0 = (v.pos.x - G.nx[n]) * ux + (v.pos.z - G.nz[n]) * uz;
+      let a = 4;
+      for (let pass = 0; pass < 4; pass++) { // (plusieurs à la suite)
+        let more = false;
+        for (let i = 0; i < list.length; i++) {
+          const o = list[i];
+          if (o === v || o.driver != null || !o.pos || Math.abs(o.speed || 0) >= 0.5 || Math.abs(o.pos.y - v.pos.y) > LEVEL) continue;
+          const dx = o.pos.x - G.nx[n], dz = o.pos.z - G.nz[n], f = dx * ux + dz * uz - s0, l = dz * ux - dx * uz;
+          if (f < -hl - 6 || f > 60) continue;
+          const ofx = -Math.sin(o.yaw || 0), ofz = -Math.cos(o.yaw || 0), ca = Math.abs(ofx * ux + ofz * uz), sn = Math.sqrt(Math.max(0, 1 - ca * ca));
+          const ol = o.spec && o.spec.length ? o.spec.length * 0.5 : 2.2, ow = o.spec && o.spec.width ? o.spec.width * 0.5 : 0.95, fe = ca * ol + sn * ow, le = sn * ol + ca * ow;
+          if (l + le < lo || l - le > hi || Math.abs(l - lat) < hw) continue; // hors du passage, ou droit devant (corridor : il contourne ou attend)
+          const need = f + fe + hl + 1;
+          if (need > a && f - fe - hl < a + 9) { a = need; more = true; }
+        }
+        if (!more) break;
+      }
+      return Math.max(4, Math.min(a, max));
     }
     /** Départ d'un véhicule garé : de sa position, d'abord dans son axe, puis sa file et la suite (plutôt tout droit). */
     function planFrom(v) {
       const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), ele = v.pos.y - baseHeightAt(v.pos.x, v.pos.z);
       if (!G.nearest(v.pos.x, v.pos.z, 25, tmpN, true, fx, fz, ele)) return false;
-      const h = tmpN.h, L = hLen[h], c = Math.min(3, L * 0.35), s1 = tmpN.s + 12;
+      const h = tmpN.h, L = hLen[h], c = Math.min(3, L * 0.35), a = straightOut(v, h, tmpN.lat, L - c - 9 - tmpN.s), s1 = tmpN.s + a + 8;
       pN = 0; lastH = -1; sPass = 0;
       pushPoint(v.pos.x, v.pos.y, v.pos.z, h);
       pushPoint(v.pos.x + fx * 4, v.pos.y, v.pos.z + fz * 4, h);
+      if (a > 6) pushAt(h, tmpN.s + a, tmpN.lat);
       if (s1 < L - c - 1) pushAt(h, s1, offOf(h));
       if (tmpN.s + 4 < L - c) pushAt(h, L - c, offOf(h));
       lastH = h;
       extend(AHEAD);
+      run.rH = h; run.rLat = tmpN.lat; run.r0 = -Infinity; run.r1 = a + 12 + (v.spec && v.spec.length ? v.spec.length : 4) * 0.5;
       return pN >= 3;
     }
 
@@ -439,7 +481,7 @@ export function createSecours(T, cars, police) {
     /** Course en route : son événement est fini, il passe son chemin (sans sirène) et repart sur le graphe. */
     function divert() {
       if (!run.on || run.mode !== 'route') return;
-      run.mode = 'leave'; run.t = 0; run.cruise = secoursSpeed(run.type) * LEAVE_K;
+      run.mode = 'leave'; run.t = 0; run.rH = -1; run.cruise = secoursSpeed(run.type) * LEAVE_K;
       lastH = pN ? pH[pN - 1] : -1;
       if (run.v && run.v.setBeacon) run.v.setBeacon(false);
     }
@@ -602,6 +644,7 @@ export function createSecours(T, cars, police) {
       // le déport (> 0 à gauche du cap) déplace ce point de −k·shift vers la droite de h (devant : le long de la ligne, k = 1)
       const k = a === undefined ? 1 : run.dx * hUx[h] + run.dz * hUz[h];
       bandLimits(G, h, run.hw, lim);
+      if (run.rH >= 0 && h >> 1 === run.rH >> 1 && q >= run.r0 && q <= run.r1) { const l = h === run.rH ? run.rLat : -run.rLat; if (l > lim[1]) lim[1] = l; else if (l < lim[0]) lim[0] = l; }
       if (k > 0.3) { qLo = (lat - lim[1]) / k; qHi = (lat - lim[0]) / k; }
       else if (k < -0.3) { qLo = (lat - lim[0]) / k; qHi = (lat - lim[1]) / k; }
       else { qLo = -SHIFT_MAX; qHi = SHIFT_MAX; } // rue en travers : le déport n'y change rien
@@ -723,9 +766,10 @@ export function createSecours(T, cars, police) {
   const dispatched = [];  // runs publics en cours (contrat)
   const crew = [];        // équipiers à pied (de toutes les courses, et ceux laissés sans véhicule)
   let dispSerial = 0, clock = 0;
+  const VIA_MAX = 3;      // coins de rue au plus entre le véhicule et la scène
   function newSlot(k) {
     return { k, drv: createDriver(), pub: null, phase: '', t: 0, v: null, type: '', svc: null, evId: null, ev: null, hasEv: false,
-      sx: 0, sy: 0, sz: 0, ht: -1, sP: 0, hl: 0, finish: false, tickT: 0, checkT: 1, members: [], cones: false, key: '', spray: false, lad: 0,
+      sx: 0, sy: 0, sz: 0, ht: -1, sP: 0, hl: 0, finish: false, tickT: 0, checkT: 1, members: [], cones: false, key: '', spray: false, lad: 0, side: 1, blocks: false, held: false, via: new Float32Array(2 * VIA_MAX), viaN: 0,
       from: { x: 0, y: 0, z: 0 }, to: { x: 0, y: 0, z: 0 }, park: { x: 0, y: 0, z: 0 } };
   }
   /** Événement de la ville par son id (ctx.cityEvents.list), ou null. */
@@ -763,27 +807,39 @@ export function createSecours(T, cars, police) {
     }
     return n;
   }
+  const jams = new Map(); // tronçon barré par un véhicule vide (indice d'arête) -> instant (ctx.time) jusqu'auquel l'éviter
+  function jammed(h) {
+    const t = jams.get(h >> 1);
+    if (t === undefined) return false;
+    if ((ctx.time || 0) < t) return true;
+    jams.delete(h >> 1);
+    return false;
+  }
+  let routeD = 0; // longueur (m) du dernier itinéraire trouvé
   /**
    * Itinéraire jusqu'à la place (demi-arête ht, abscisse sP) : écrit path (demi-arêtes, ht en dernier) et renvoie leur
-   * nombre, 0 si aucun départ possible.
+   * nombre, 0 si aucun départ possible. `ban` : demi-arête à éviter (la rue de la scène à contresens : il la remonterait
+   * pour faire demi-tour plus loin), ou -1.
    */
-  function routeTo(ht, sP) {
+  function routeTo(ht, sP, ban = -1) {
+    routeD = 0;
+    if (!(sP >= 0)) return 0; // (NaN compris : la recherche ne finirait jamais)
     const N = G.nodeCount;
     if (!dDist) { dDist = new Float64Array(N).fill(Infinity); dNext = new Int32Array(N).fill(-1); }
     const p = playerPos();
     heapN.length = heapD.length = cN.length = cD.length = cAir.length = cSeen.length = 0;
     const a = hFrom[ht];
     dDist[a] = sP; dNext[a] = ht; touched.push(a); heapPush(a, sP);
-    while (heapN.length) {
+    while (heapN.length && cN.length < NODES_MAX) {
       const d0 = heapD[0], n = heapPop();
       if (d0 > dDist[n]) continue;
       const x = G.nx[n], z = G.nz[n];
       cN.push(n); cD.push(d0); cAir.push(p ? Math.hypot(x - p.x, z - p.z) : 1e9); cSeen.push(T.inView(x, z, baseHeightAt(x, z) + G.nodeEle[n]));
       for (let q = outStart[n]; q < outStart[n + 1]; q++) {
         const pe = outList[q] ^ 1;            // demi-arête qui arrive en n
-        if (!okRoute(pe)) continue;
+        if (pe === ban || !okRoute(pe) || (jams.size && jammed(pe))) continue;
         const m = hFrom[pe], nd = d0 + hLen[pe];
-        if (nd > ROAD_MAX || nd >= dDist[m]) continue;
+        if (!(nd <= ROAD_MAX) || nd >= dDist[m]) continue;
         if (dDist[m] === Infinity) touched.push(m);
         dDist[m] = nd; dNext[m] = pe; heapPush(m, nd);
       }
@@ -794,13 +850,13 @@ export function createSecours(T, cars, police) {
       let node = cN[pick];
       path.length = 0;
       for (let k = 0; k < 200; k++) { const h = dNext[node]; if (h < 0) break; path.push(h); if (h === ht) break; node = hTo[h]; }
-      if (path.length && path[path.length - 1] === ht) n = path.length;
+      if (path.length && path[path.length - 1] === ht) { n = path.length; routeD = cD[pick]; }
     }
     for (let k = 0; k < touched.length; k++) { dDist[touched[k]] = Infinity; dNext[touched[k]] = -1; }
     touched.length = 0;
     return n;
   }
-  const lim2 = [0, 0], taken = [];
+  const taken = [];
   /**
    * Place sur la demi-arête ht (abscisse voulue sT) : hors des carrefours, derrière une course déjà garée là. Tronçon trop
    * court pour la caisse hors des carrefours : -1 si strict, sinon une place au mieux (dans l'emprise d'un carrefour).
@@ -810,35 +866,120 @@ export function createSecours(T, cars, police) {
     const lo = Math.max(PARK_END - 3, jReach(G, hFrom[ht], ht)) + hl + 0.5, hi = L - Math.max(PARK_END - 3, jReach(G, hTo[ht], ht ^ 1)) - hl - 0.5;
     if (lo > hi && strict) return -1;
     taken.length = 0;
-    for (let k = 0; k < slots.length; k++) { const Q = slots[k]; if (Q !== S && Q.pub && Q.ht === ht && Q.phase !== 'leave') taken.push(Q.sP - Q.hl, Q.sP + Q.hl); }
+    for (let k = 0; k < slots.length; k++) { const Q = slots[k]; if (Q !== S && Q.pub && Q.ht >> 1 === ht >> 1 && Q.phase !== 'leave') { const q = Q.ht === ht ? Q.sP : L - Q.sP; taken.push(q - Q.hl, q + Q.hl); } } // (sur l'autre bord aussi : deux camions côte à côte barreraient la rue)
     return lo <= hi ? parkAlong(sT, lo, hi, hl, taken, PARK_GAP) : Math.max(Math.min(hl, L / 2), Math.min(L - Math.min(hl, L / 2), sT));
   }
-  /**
-   * Tronçon de la scène trop court pour s'y garer hors des carrefours (rues courtes du centre de Toulouse) : la place est
-   * cherchée sur les tronçons voisins, dans le prolongement (avant, la place tombait dans l'emprise du carrefour, où la
-   * bande de la rue n'a plus de sens : VSAV à cheval sur le trottoir, un coin dans un immeuble). Écrit nbH / nbS / nbP.
-   */
-  let nbH = -1, nbS = 0, nbP = 0;
-  const lim3 = [0, 0];
-  /** Jeu latéral (m) du centre d'un véhicule de demi-largeur hw dans la bande roulante de h (cars.bandLimits). */
-  const roomOf = (h, hw) => { bandLimits(G, h, hw, lim3); return lim3[1] - lim3[0]; };
-  function neighbourSpot(S, ht, ox, oz, hl, hw = 0, minRoom = 0, maxD = SCENE_R) {
-    let bd = maxD;
-    nbH = -1;
-    const tryEdge = (h) => {
-      if (h === ht || h === (ht ^ 1) || !okRoute(h)) return;
-      // (rue étroite : seulement dans le prolongement de la rue — l'équipage y va à pied en ligne droite — et plus large)
-      if (minRoom > 0 && (Math.abs(hUx[h] * hUx[ht] + hUz[h] * hUz[ht]) < 0.85 || roomOf(h, hw) < minRoom)) return;
-      const L = hLen[h], ax = G.nx[hFrom[h]], az = G.nz[hFrom[h]], s0 = Math.max(0, Math.min(L, (ox - ax) * hUx[h] + (oz - az) * hUz[h]));
-      const sp = spotOn(S, h, s0, hl, true);
-      if (sp < 0) return;
-      const d = Math.hypot(ax + hUx[h] * sp - ox, az + hUz[h] * sp - oz);
-      if (d < bd) { bd = d; nbH = h; nbS = s0; nbP = sp; }
-    };
-    const a = hFrom[ht], b = hTo[ht];
-    for (let q = outStart[b]; q < outStart[b + 1]; q++) tryEdge(outList[q]);          // qui suivent
-    for (let q = outStart[a]; q < outStart[a + 1]; q++) tryEdge(outList[q] ^ 1);      // qui précèdent
-    return nbH >= 0;
+  // ---------------------------------------------------------------- choix de la place
+  // Places examinées : la rue de la scène et les rues à WALK_MAX m de marche au plus (par les carrefours : l'équipage tourne
+  // le coin). Sur chaque demi-arête roulable, le long du bord droit de la bande roulante — du bord gauche aussi dans une rue à
+  // sens unique, si la scène est à gauche — et, si les voitures ne pourraient plus passer, contre la bordure là où personne
+  // n'est garé (à CURB_CLEAR m devant et derrière). La moins chère (fleet.spotCost) qui a un itinéraire l'emporte.
+  const lim3 = [0, 0], spots = [], eH = [], eD = [], eP = [], seenE = new Set();
+  /** Bord de la bande roulante (m, vers la droite de h) pour un véhicule de demi-largeur hw rangé du côté `side`. */
+  const bandLat = (h, side, hw) => { bandLimits(G, h, hw, lim3); return side > 0 ? lim3[1] : lim3[0]; };
+  /** Véhicule à l'arrêt (hors de la bande : garé) dans la rue de h, à moins de m de l'abscisse s, côté `side` ? */
+  function parkedAlong(h, s, m, side) {
+    const list = ctx.vehicles.list, n = hFrom[h], x = G.nx[n], z = G.nz[n], W = G.hWidth[h] / 2 + 1.5, y = baseHeightAt(x + hUx[h] * s, z + hUz[h] * s) + G.eleAt(h, s);
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (v.driver != null || !v.pos) continue;
+      const dx = v.pos.x - x, dz = v.pos.z - z, a = dx * hUx[h] + dz * hUz[h], l = dx * -hUz[h] + dz * hUx[h];
+      if (l * side > 0 && Math.abs(l) < W && Math.abs(a - s) < m + (v.spec && v.spec.length ? v.spec.length : 4) * 0.5 && Math.abs(v.pos.y - y) < LEVEL) return true;
+    }
+    return false;
+  }
+  /** Un véhicule vide (voiture du joueur laissée là, épave) encombre-t-il la place (h, s, lat) ou les derniers mètres pour s'y ranger ? */
+  function cluttered(h, s, lat, hw, hl) {
+    const list = ctx.vehicles.list, n = hFrom[h], x = G.nx[n], z = G.nz[n], off = offOf(h);
+    const lo = Math.min(lat, off) - hw - 0.1, hi = Math.max(lat, off) + hw + 0.1, y = baseHeightAt(x + hUx[h] * s, z + hUz[h] * s) + G.eleAt(h, s);
+    for (let i = 0; i < list.length; i++) {
+      const v = list[i];
+      if (v.driver != null || !v.pos) continue;
+      const dx = v.pos.x - x, dz = v.pos.z - z, a = dx * hUx[h] + dz * hUz[h] - s;
+      if (a < -hl - 18 || a > hl + 6 || Math.abs(v.pos.y - y) > LEVEL) continue;
+      const l = dz * hUx[h] - dx * hUz[h], ca = Math.abs(-Math.sin(v.yaw || 0) * hUx[h] - Math.cos(v.yaw || 0) * hUz[h]), sn = Math.sqrt(Math.max(0, 1 - ca * ca));
+      const ol = v.spec && v.spec.length ? v.spec.length * 0.5 : 2.2, ow = v.spec && v.spec.width ? v.spec.width * 0.5 : 0.95, fe = ca * ol + sn * ow, le = sn * ol + ca * ow;
+      if (l + le > lo && l - le < hi && a + fe > -hl - 12 && a - fe < hl + 1) return true;
+    }
+    return false;
+  }
+  /** Les voitures IA passent-elles à côté d'un véhicule de demi-gabarit hw, hl garé en (h, s), centre à lat m de l'axe ? */
+  function lets(h, s, lat, hw, hl) {
+    const side = lat >= 0 ? 1 : -1, flank = Math.abs(lat) - hw, half = G.hWidth[h] / 2;
+    const band = Math.min(half, trafficBandRight(G, side > 0 ? h ^ 1 : h));
+    return canPass(flank, band, half, !parkedAlong(h, s, hl + CURB_CLEAR, -side));
+  }
+  /** Place contre la bordure (côté side) la plus proche de s0 : écrit cS, cLat ; false si aucune. */
+  let cS = 0, cLat = 0;
+  function curbSpot(S, h, s0, side, hw, hl) {
+    const R = G.hWidth[h] / 2 - PARK_CURB_GAP - hw, L = hLen[h];
+    if (R <= Math.abs(bandLat(h, side, hw)) + 0.1 || !canPass(R - hw, 0, G.hWidth[h] / 2, true)) return false;
+    const lo = Math.max(CURB_START, jReach(G, hFrom[h], h) + hl + 0.5), hi = L - Math.max(PARK_END - 3, jReach(G, hTo[h], h ^ 1)) - hl - 0.5;
+    if (lo > hi) return false;
+    const w = Math.max(lo, Math.min(hi, s0)), col = ctx.collision;
+    for (let k = 0; k < 17; k++) { // de 3 en 3 m, de part et d'autre
+      const s = w + (k & 1 ? -1 : 1) * 3 * ((k + 1) >> 1);
+      if (s < lo || s > hi || parkedAlong(h, s, hl + CURB_CLEAR, side) || spotOn(S, h, s, hl, true) !== s) continue;
+      let hit = false;
+      if (col && col.test) for (let a = -hl + hw; a <= hl - hw + 0.01 && !hit; a += hw) { const x = G.pointX(h, s + a, side * R), z = G.pointZ(h, s + a, side * R); hit = col.test(x, z, hw - 0.05, ctx.heightAt(x, z) + 0.5); }
+      if (hit) continue;
+      cS = s; cLat = side * R;
+      return true;
+    }
+    return false;
+  }
+  /** Coins de rue entre le tronçon k (exploration) et celui de la scène, du plus proche du véhicule à la scène : out, nombre. */
+  function corners(k, out) {
+    let n = 0;
+    for (let c = k; eP[c] >= 0 && n < VIA_MAX; c = eP[c]) {
+      const o = eH[c], q = eH[eP[c]], a = hFrom[o], ax = hUx[o], az = hUz[o]; // o part du nœud commun a, en s'éloignant de la scène
+      const sg = hFrom[q] === a ? 1 : -1, bx = hUx[q] * sg, bz = hUz[q] * sg;  // q, depuis ce nœud, vers la scène
+      if (ax * bx + az * bz < -0.94) continue;                                  // tout droit : pas de coin
+      const wa = G.hWidth[q] / 2 + 1, wb = G.hWidth[o] / 2 + 1;                // angle du trottoir entre les deux rues
+      out[2 * n] = G.nx[a] + ax * wa + bx * wb; out[2 * n + 1] = G.nz[a] + az * wa + bz * wb; n++;
+    }
+    return n;
+  }
+  /** Remplit `spots` (triées) pour la scène en (ox, oz), dans la rue de la demi-arête h0. */
+  function findSpots(S, h0, ox, oz, hw, hl) {
+    spots.length = eH.length = eD.length = eP.length = 0; seenE.clear();
+    const along = (h) => Math.max(0, Math.min(hLen[h], (ox - G.nx[hFrom[h]]) * hUx[h] + (oz - G.nz[hFrom[h]]) * hUz[h]));
+    const sO = along(h0), put = (h, d, from) => { if (seenE.has(h >> 1) || eH.length >= EDGES_MAX) return; seenE.add(h >> 1); eH.push(h); eD.push(d); eP.push(from); };
+    put(h0, 0, -1);
+    for (let k = 0; k < eH.length; k++) {
+      const e = eH[k], d0 = eD[k];
+      // voisins : aux deux bouts de la rue de la scène, au bout lointain des autres
+      for (let b = k === 0 ? 0 : 1; b < 2; b++) {
+        const n = b ? hTo[e] : hFrom[e], d = k === 0 ? (b ? hLen[e] - sO : sO) : d0 + hLen[e];
+        if (d < WALK_MAX) for (let q = outStart[n]; q < outStart[n + 1]; q++) if (hKind[outList[q]] !== KIND_PEDESTRIAN) put(outList[q], d, k);
+      }
+      for (let t = 0; t < 2; t++) {
+        const h = e ^ t;
+        if (!okRoute(h)) continue;
+        const L = hLen[h], one = !hDrive[h ^ 1], s0 = k === 0 ? along(h) : t ? L : 0;
+        // côté de la rue où se trouve la scène (dans sa propre rue ou son prolongement ; au-delà d'un coin : sans objet)
+        const rl = (ox - G.nx[hFrom[h]]) * -hUz[h] + (oz - G.nz[hFrom[h]]) * hUx[h], par = k === 0 || Math.abs(hUx[h] * hUx[h0] + hUz[h] * hUz[h0]) > 0.9;
+        const sc = rl >= 0 ? 1 : -1;
+        for (const side of one ? [sc, -sc] : [1]) {
+          if (one && side !== sc && side < 0) continue; // sens unique : à gauche seulement si la scène y est
+          const wrong = par && side !== sc && G.hWidth[h] > 5, sB = spotOn(S, h, s0, hl, true);
+          const add = (sP, lat) => {
+            const w = k === 0 ? Math.hypot(G.pointX(h, sP, lat) - ox, G.pointZ(h, sP, lat) - oz) : d0 + (t ? L - sP : sP);
+            if (k > 0 && w > WALK_MAX) return;
+            const blocks = !lets(h, sP, lat, hw, hl), far = Math.abs(lat) < 0.6; // (au milieu d'une rue étroite : ni bon ni mauvais côté)
+            spots.push({ h, s: sP, lat, side, blocks, k, cost: spotCost(w, blocks, wrong && !far, !par) + (cluttered(h, sP, lat, hw, hl) ? CLUTTER : 0) });
+          };
+          if (sB >= 0) {
+            const lat = bandLat(h, side, hw);
+            // place encombrée par un véhicule vide : aussi la plus proche qui ne l'est pas, de 6 en 6 m
+            if (cluttered(h, sB, lat, hw, hl)) for (let k = 0; k < 8; k++) { const s2 = spotOn(S, h, sB + (k & 1 ? 6 : -6) * ((k >> 1) + 1), hl, true); if (s2 >= 0 && !cluttered(h, s2, lat, hw, hl)) { add(s2, lat); break; } }
+            add(sB, lat); if (!spots.length || !spots[spots.length - 1].blocks) continue;
+          }
+          if (curbSpot(S, h, s0, side, hw, hl)) add(cS, cLat);
+        }
+      }
+    }
+    spots.sort((a, b) => a.cost - b.cost);
   }
 
   /** Envoie un véhicule vers une scène (voir l'en-tête). @returns run | null */
@@ -858,41 +999,48 @@ export function createSecours(T, cars, police) {
     let ht = tmpN.h, sT = tmpN.s;
     if ((tmpN.lat < 0 || !okRoute(ht)) && okRoute(ht ^ 1)) { ht ^= 1; sT = hLen[ht] - sT; }
     if (!okRoute(ht)) { fail = 'street closed'; return null; }
-    let sP = spotOn(S, ht, sT, hl, true);
-    if (sP < 0) {
-      if (neighbourSpot(S, ht, o.x, o.z, hl)) { ht = nbH; sT = nbS; sP = nbP; }
-      else sP = spotOn(S, ht, sT, hl, false);
-    } else if (roomOf(ht, hw) < NARROW_ROOM && neighbourSpot(S, ht, o.x, o.z, hl, hw, NARROW_ROOM, NARROW_R)) { ht = nbH; sT = nbS; sP = nbP; }
-    let n = routeTo(ht, sP);
-    // il remonterait d'abord la rue de la scène à contresens pour faire demi-tour plus loin : il se gare sur l'autre bord
-    if (n && okRoute(ht ^ 1)) {
-      let back = false;
-      for (let k = 0; k < n - 1; k++) if (path[k] === (ht ^ 1)) { back = true; break; }
-      if (back) {
-        const h2 = ht ^ 1, s2 = spotOn(S, h2, hLen[h2] - sT, hl), n2 = routeTo(h2, s2);
-        if (n2) { ht = h2; sP = s2; n = n2; } else n = routeTo(ht, sP); // (path réécrit par l'essai : on le refait)
-      }
+    // la moins chère des places qui a un itinéraire sans remonter d'abord sa rue à contresens (à défaut : le plus long)
+    findSpots(S, ht, o.x, o.z, hw, hl);
+    let n = 0, P = null, bestD = 0, bestP = null;
+    for (let k = 0; k < spots.length && k < TRY_MAX; k++) {
+      const m = routeTo(spots[k].h, spots[k].s, spots[k].h ^ 1);
+      if (m && routeD >= ROUTE_OK) { P = spots[k]; n = m; break; }
+      if (m && routeD > bestD) { bestD = routeD; bestP = spots[k]; }
+    }
+    if (!P && bestP) { P = bestP; n = routeTo(P.h, P.s, P.h ^ 1); }
+    for (let k = 0; k < spots.length && k < TRY_MAX && !n; k++) { P = spots[k]; n = routeTo(P.h, P.s); } // (demi-tour au bout de la rue)
+    if (!n) { // tronçon trop court pour s'y garer hors des carrefours, sans voisin : au mieux
+      const s = spotOn(S, ht, sT, hl, false), lat = bandLat(ht, 1, hw);
+      P = { h: ht, s, lat, side: 1, blocks: !lets(ht, s, lat, hw, hl), k: 0, cost: 0 };
+      n = routeTo(ht, s);
     }
     if (!n) { fail = 'no route'; return null; }
-    bandLimits(G, ht, hw, lim2);
-    if (!S.drv.planRoute(path, n, ht, sP, lim2[1], hl)) { fail = 'plan'; return null; }
+    ht = P.h; const sP = P.s;
+    if (!S.drv.planRoute(path, n, ht, sP, P.lat, hl)) { fail = 'plan'; return null; }
     if (!S.drv.launch(type, 'route')) { fail = 'spawn'; return null; }
     fail = '';
     const v = S.drv.run.v;
-    const pub = { id: 'sec' + (++dispSerial), eventId: o.eventId != null ? o.eventId : null, typeId: type, vehicle: v, state: 'route' };
+    const pub = { id: 'sec' + (++dispSerial), eventId: o.eventId != null ? o.eventId : null, typeId: type, vehicle: null, state: 'route' };
+    // non énumérable : JSON ou une sonde de page (evaluate) emporteraient par lui toute la scène 3D (7 à 11 s de page figée)
+    Object.defineProperty(pub, 'vehicle', { value: v, writable: true, enumerable: false });
     S.pub = pub; S.phase = 'route'; S.t = 0; S.v = v; S.type = type; S.svc = serviceOf(type) || 'police';
     S.evId = pub.eventId; S.ev = findEvent(S.evId); S.hasEv = S.evId != null; S.finish = false;
     S.sx = o.x; S.sz = o.z; S.sy = isFinite(o.y) ? o.y : ctx.heightAt(o.x, o.z);
     S.ht = ht; S.sP = sP; S.hl = hl; S.key = 'secours:' + pub.id; S.spray = false; S.cones = false;
-    S.drv.endPoint(S.park);
+    S.side = P.side; S.blocks = P.blocks; S.viaN = corners(P.k, S.via);
+    S.drv.endPoint(S.park); S.drv.run.i = 0;
+    hold(S, S.park.x, S.park.y, S.park.z, S.blocks ? ht : -1);
     // course de sonde (sans événement) : la scène est sur le trottoir, au droit de sa place
-    if (!S.hasEv) { const k = hw + 2.6; S.sx = S.park.x - hUz[ht] * k; S.sz = S.park.z + hUx[ht] * k; S.sy = S.park.y; }
+    if (!S.hasEv) { const k = (hw + 2.6) * S.side; S.viaN = 0; S.sx = S.park.x - hUz[ht] * k; S.sz = S.park.z + hUx[ht] * k; S.sy = S.park.y; }
     dispatched.push(pub);
     return pub;
   }
+  /** Réserve la place (aucune voiture garée n'y apparaît) et, si h ≥ 0, barre la rue de h aux voitures IA (cars.reserve). */
+  function hold(S, x, y, z, h) { if (cars && cars.reserve) { cars.reserve(S.key, x, y, z, S.hl + CURB_CLEAR + 2, h); S.held = true; } }
+  function letGo(S) { if (S.held) { S.held = false; cars.unreserve(S.key); } }
   /** Course finie (véhicule reparti au loin, pris par le joueur ou retiré) : la place se libère. */
   function freeSlot(S) {
-    cutSpray(S); lowerLadder(S);
+    cutSpray(S); lowerLadder(S); letGo(S);
     if (S.cones) { hideCones(S); S.cones = false; }
     if (S.pub) { S.pub.state = 'leaving'; S.pub.vehicle = null; const i = dispatched.indexOf(S.pub); if (i >= 0) dispatched.splice(i, 1); }
     S.pub = null; S.phase = ''; S.v = null; S.ev = null; S.evId = null; S.members.length = 0; S.ht = -1;
@@ -915,6 +1063,13 @@ export function createSecours(T, cars, police) {
     if (v.setBeacon) v.setBeacon(true);
     S.phase = 'work'; S.t = 0; S.tickT = 0; S.checkT = 1;
     S.pub.state = 'scene';
+    // garé ailleurs que prévu (file, rue barrée) : l'équipage va droit à la scène ; la rue où il est vraiment est barrée au besoin
+    if (Math.hypot(v.pos.x - S.park.x, v.pos.z - S.park.z) > 3 && G.nearest(v.pos.x, v.pos.z, 12, tmpN, true, -Math.sin(v.yaw), -Math.cos(v.yaw), v.pos.y - baseHeightAt(v.pos.x, v.pos.z))) {
+      if (tmpN.h !== S.ht) S.viaN = 0;
+      S.ht = tmpN.h; S.sP = tmpN.s;
+      S.blocks = !lets(tmpN.h, tmpN.s, tmpN.lat, v.spec && v.spec.width ? v.spec.width * 0.5 : 0.9, S.hl);
+      hold(S, v.pos.x, v.pos.y, v.pos.z, S.blocks ? tmpN.h : -1);
+    }
     if (!S.ev) S.ev = findEvent(S.evId);
     spawnCrew(S);
     if (S.svc === 'police') placeCones(S);
@@ -936,12 +1091,24 @@ export function createSecours(T, cars, police) {
     if (cars && cars.loose && cars.loose.indexOf(v) < 0) cars.loose.push(v);
     freeSlot(S);
   }
+  /**
+   * En route, barré sous les yeux du joueur par un véhicule vide, trop loin de la scène pour finir à pied : il renonce. Le
+   * camion reste garé là (le joueur peut le prendre) et la rue est évitée quelque temps ; bus 'secours:bloque' : l'événement
+   * est rendu, events.js rappelle aussitôt un autre véhicule, qui passera ailleurs. Avant, il attendait plus de 2 minutes,
+   * sirène hurlante, puis repartait sans avoir rien éteint.
+   */
+  function giveUp(S) {
+    const r = S.drv.run, pub = S.pub, k = r.hl + 4;
+    if (G.nearest(r.x + r.dx * k, r.z + r.dz * k, 12, tmpN, true, r.dx, r.dz, r.y - baseHeightAt(r.x, r.z))) jams.set(tmpN.h >> 1, (ctx.time || 0) + JAM_SEC);
+    leftHere(S);
+    if (pub && pub.eventId != null) ctx.bus.emit('secours:bloque', { run: pub, eventId: pub.eventId });
+  }
   /** Repart (événement fini ou trop long) : l'équipage remonte à bord. */
   function finishScene(S) {
     cutSpray(S); lowerLadder(S);
     if (S.cones) { hideCones(S); S.cones = false; }
     S.phase = 'board'; S.t = 0;
-    for (let k = 0; k < S.members.length; k++) { const m = S.members[k]; doorSpot(S.v, k, tmpP); routeAround(m, S.v, tmpP.x, tmpP.z); m.rest = 'idle'; m.task = 0; }
+    for (let k = 0; k < S.members.length; k++) { const m = S.members[k]; doorSpot(S.v, k, tmpP); routeAround(m, S.v, tmpP.x, tmpP.z, m.far ? S : null, true); m.rest = 'idle'; m.task = 0; }
   }
   /** Le joueur est parti avec le véhicule : l'équipage proteste, reste sur place, puis s'éclipse (voir updateCrew). */
   function stolen(S) {
@@ -970,24 +1137,34 @@ export function createSecours(T, cars, police) {
   }
   /**
    * Chemin à pied de m jusqu'à (tx, tz) : en ligne droite, ou par le bout du véhicule le plus proche s'il faut passer de
-   * l'autre côté de sa caisse (portières côté chaussée, scène souvent côté trottoir).
+   * l'autre côté de sa caisse (portières côté chaussée, scène souvent côté trottoir). `S` : par les coins de rue de la course
+   * (S.via, véhicule garé dans une rue voisine), dans l'autre sens au retour (`back`).
    */
-  function routeAround(m, v, tx, tz) {
+  function routeAround(m, v, tx, tz, S = null, back = false) {
     m.wn = 0; m.wi = 0;
-    if (v && v.pos) {
-      const hw = (v.spec && v.spec.width ? v.spec.width : 1.8) * 0.5, hl = (v.spec && v.spec.length ? v.spec.length : 4) * 0.5;
-      const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), rx = -fz, rz = fx;
-      const al = (m.x - v.pos.x) * fx + (m.z - v.pos.z) * fz, la = (m.x - v.pos.x) * rx + (m.z - v.pos.z) * rz;
-      const bl = (tx - v.pos.x) * fx + (tz - v.pos.z) * fz, lb = (tx - v.pos.x) * rx + (tz - v.pos.z) * rz;
-      const W = hw + 0.6, Lh = hl + 0.9;
-      if ((la < 0) !== (lb < 0) && (Math.abs(al) < Lh || Math.abs(bl) < Lh)) {
-        const e = al + bl >= 0 ? Lh : -Lh, l1 = Math.max(-W, Math.min(W, la)), l2 = Math.max(-W, Math.min(W, lb));
-        m.wp[0] = v.pos.x + fx * e + rx * (l1 < 0 ? -W : W); m.wp[1] = v.pos.z + fz * e + rz * (l1 < 0 ? -W : W);
-        m.wp[2] = v.pos.x + fx * e + rx * (l2 < 0 ? -W : W); m.wp[3] = v.pos.z + fz * e + rz * (l2 < 0 ? -W : W);
-        m.wn = 2;
-      }
-    }
-    m.wp[m.wn * 2] = tx; m.wp[m.wn * 2 + 1] = tz; m.wn++;
+    const n = S ? S.viaN : 0;
+    let x = m.x, z = m.z;
+    if (back) for (let k = n - 1; k >= 0; k--) { x = S.via[2 * k]; z = S.via[2 * k + 1]; addWp(m, x, z); }
+    pastBody(m, v, x, z, n && !back ? S.via[0] : tx, n && !back ? S.via[1] : tz);
+    if (!back) for (let k = 0; k < n; k++) addWp(m, S.via[2 * k], S.via[2 * k + 1]);
+    addWp(m, tx, tz);
+    let d = 0; x = m.x; z = m.z;
+    for (let k = 0; k < m.wn; k++) { d += Math.hypot(m.wp[2 * k] - x, m.wp[2 * k + 1] - z); x = m.wp[2 * k]; z = m.wp[2 * k + 1]; }
+    m.left = d;
+  }
+  function addWp(m, x, z) { if (2 * m.wn + 1 < m.wp.length) { m.wp[2 * m.wn] = x; m.wp[2 * m.wn + 1] = z; m.wn++; } }
+  /** Points de passage par le bout de la caisse de v entre (x, z) et (tx, tz), s'ils sont de part et d'autre. */
+  function pastBody(m, v, x, z, tx, tz) {
+    if (!v || !v.pos) return;
+    const hw = (v.spec && v.spec.width ? v.spec.width : 1.8) * 0.5, hl = (v.spec && v.spec.length ? v.spec.length : 4) * 0.5;
+    const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), rx = -fz, rz = fx;
+    const al = (x - v.pos.x) * fx + (z - v.pos.z) * fz, la = (x - v.pos.x) * rx + (z - v.pos.z) * rz;
+    const bl = (tx - v.pos.x) * fx + (tz - v.pos.z) * fz, lb = (tx - v.pos.x) * rx + (tz - v.pos.z) * rz;
+    const W = hw + 0.6, Lh = hl + 0.9;
+    if ((la < 0) === (lb < 0) || (Math.abs(al) >= Lh && Math.abs(bl) >= Lh)) return;
+    const e = al + bl >= 0 ? Lh : -Lh, l1 = la < 0 ? -W : W, l2 = lb < 0 ? -W : W;
+    addWp(m, v.pos.x + fx * e + rx * l1, v.pos.z + fz * e + rz * l1);
+    addWp(m, v.pos.x + fx * e + rx * l2, v.pos.z + fz * e + rz * l2);
   }
   // tenues : graines dont la tenue tirée convient, cherchées une fois par service
   const seeds = {};
@@ -1029,7 +1206,7 @@ export function createSecours(T, cars, police) {
       if (o.helmet) addHelmet(ch);
       ctx.scene.add(ch.group);
       doorSpot(v, k, tmpP);
-      const m = { ch, owner: S, k, x: tmpP.x, y: tmpP.y, z: tmpP.z, yaw: v.yaw, face: v.yaw, wp: new Float32Array(8), wn: 0, wi: 0, anim: '', rest: 'idle', task: 0, cyc: k * 1.7, strayT: 0, sayT: -1, svc: S.svc, waveYaw: 0 };
+      const m = { ch, owner: S, k, x: tmpP.x, y: tmpP.y, z: tmpP.z, yaw: v.yaw, face: v.yaw, wp: new Float32Array(16), wn: 0, wi: 0, left: 0, far: false, anim: '', rest: 'idle', task: 0, cyc: k * 1.7, strayT: 0, sayT: -1, svc: S.svc, waveYaw: 0 };
       ch.group.position.set(m.x, m.y, m.z); ch.group.rotation.y = m.yaw;
       ch.setState({ anim: 'idle', speed: 0 }); if (ch.snap) ch.snap();
       crewTarget(S, m, ex, ez);
@@ -1041,41 +1218,46 @@ export function createSecours(T, cars, police) {
     const v = S.v, fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), lx = -Math.cos(v.yaw), lz = Math.sin(v.yaw);
     const hw = (v.spec && v.spec.width ? v.spec.width : 1.8) * 0.5, hl = (v.spec && v.spec.length ? v.spec.length : 4) * 0.5;
     let dx = ex - v.pos.x, dz = ez - v.pos.z, dE = Math.hypot(dx, dz);
+    m.far = S.viaN > 0 && !(S.svc === 'police' && m.k === 0); // (au coin de la rue : la scène se rejoint par les trottoirs)
+    let bx = v.pos.x, bz = v.pos.z; // d'où l'on arrive sur la scène : le véhicule, ou le dernier coin de rue
+    if (m.far) { bx = S.via[2 * S.viaN - 2]; bz = S.via[2 * S.viaN - 1]; dx = ex - bx; dz = ez - bz; dE = Math.hypot(dx, dz); }
+    const clear = m.far ? -1 : hw; // (déjà loin de la caisse)
     if (dE < 0.5) { dx = -lx; dz = -lz; dE = 1; } // scène sous le véhicule : côté trottoir
     const ux = dx / dE, uz = dz / dE, px = -uz, pz = ux, reach = Math.min(dE, CREW_REACH);
     let tx, tz;
     if (S.svc === 'police') {
       if (m.k === 0) { // fait circuler : sur la chaussée, derrière le véhicule, face au trafic qui arrive
-        tx = v.pos.x - fx * (hl + 7) + lx * 1.2; tz = v.pos.z - fz * (hl + 7) + lz * 1.2;
+        tx = v.pos.x - fx * (hl + 7) + lx * 1.2 * S.side; tz = v.pos.z - fz * (hl + 7) + lz * 1.2 * S.side;
         m.face = Math.atan2(fx, fz); m.rest = 'point'; m.task = 3;
-      } else { tx = v.pos.x + ux * Math.max(hw + 1.2, reach - 1.2); tz = v.pos.z + uz * Math.max(hw + 1.2, reach - 1.2); m.face = Math.atan2(-ux, -uz); m.rest = 'idle'; }
+      } else { tx = bx + ux * Math.max(clear + 1.2, reach - 1.2); tz = bz + uz * Math.max(clear + 1.2, reach - 1.2); m.face = Math.atan2(-ux, -uz); m.rest = 'idle'; }
     } else if (S.svc === 'vsav') { // penchés sur la personne, de part et d'autre
-      const sd = m.k ? -0.85 : 0.85, ax = v.pos.x + ux * Math.max(hw + 1, reach), az = v.pos.z + uz * Math.max(hw + 1, reach);
+      const sd = m.k ? -0.85 : 0.85, ax = bx + ux * Math.max(clear + 1, reach), az = bz + uz * Math.max(clear + 1, reach);
       tx = ax + px * sd - ux * 0.2; tz = az + pz * sd - uz * 0.2;
       m.face = Math.atan2(-(ax - tx), -(az - tz)); m.rest = 'idle'; m.task = 2;
     } else { // pompiers : la lance (k = 0) à 2 m de la scène (hors de la caisse), le second 1,6 m derrière lui le long de la rue, tuyau en main
       // (la lance seulement pour un feu, ou une course de sonde : un chat ne se descend pas au jet d'eau — l'échelle
       // aérienne s'en charge, voir work ; l'équipage le guette au pied de l'arbre)
       const fire = !S.hasEv || (S.ev && S.ev.kind === 'feu');
-      const d0 = Math.max(hw + 1.4, reach - 2);
-      tx = v.pos.x + ux * d0; tz = v.pos.z + uz * d0;
-      if (m.k) { tx -= fx * 1.6; tz -= fz * 1.6; m.rest = 'idle'; }
+      const d0 = Math.max(clear + 1.4, reach - 2);
+      tx = bx + ux * d0; tz = bz + uz * d0;
+      if (m.k) { tx -= (m.far ? ux : fx) * 1.6; tz -= (m.far ? uz : fz) * 1.6; m.rest = 'idle'; }
       else { m.rest = 'point'; m.task = fire ? 1 : 0; }
       m.face = Math.atan2(-ux, -uz);
     }
-    routeAround(m, v, tx, tz);
+    routeAround(m, v, tx, tz, m.far ? S : null);
   }
-  function setAnim(m, a) { if (m.anim !== a) { m.anim = a; m.ch.setState({ anim: a, speed: a === 'walk' ? CREW_V : 0 }); } }
+  function setAnim(m, a) { if (m.anim !== a) { m.anim = a; m.ch.setState({ anim: a, speed: a === 'walk' ? CREW_V : a === 'run' ? CREW_RUN : 0 }); } }
   /** Avance un équipier (à pied vers son prochain point, puis tourné vers m.face, geste du poste). */
   function stepMember(m, dt, near) {
     const g = m.ch.group;
     if (m.wi < m.wn) {
-      const tx = m.wp[m.wi * 2], tz = m.wp[m.wi * 2 + 1], dx = tx - m.x, dz = tz - m.z, d = Math.hypot(dx, dz), st = CREW_V * dt;
+      const tx = m.wp[m.wi * 2], tz = m.wp[m.wi * 2 + 1], dx = tx - m.x, dz = tz - m.z, d = Math.hypot(dx, dz), jog = m.left > JOG, st = (jog ? CREW_RUN : CREW_V) * dt;
+      m.left -= st;
       if (d <= st) { m.x = tx; m.z = tz; m.wi++; } else { m.x += dx / d * st; m.z += dz / d * st; }
       if (d > 0.05) { let da = Math.atan2(-dx, -dz) - m.yaw; da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2; m.yaw += da * Math.min(1, dt * 10); }
       const y = ctx.heightAt(m.x, m.z, m.y + 0.5);
       if (Math.abs(y - m.y) < 1.2) m.y = y;
-      setAnim(m, m.wi < m.wn ? 'walk' : m.rest);
+      setAnim(m, m.wi < m.wn ? (jog ? 'run' : 'walk') : m.rest);
     } else {
       m.cyc += dt;
       let face = m.face;
@@ -1208,7 +1390,7 @@ export function createSecours(T, cars, police) {
     const v = S.v, fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), lx = -Math.cos(v.yaw), lz = Math.sin(v.yaw);
     const hw = (v.spec && v.spec.width ? v.spec.width : 1.8) * 0.5, hl = (v.spec && v.spec.length ? v.spec.length : 4) * 0.5, M = mesh.userData.m;
     for (let c = 0; c < CONES; c++) {
-      const back = hl + 2 + c * 2.6, side = -hw * 0.6 + (hw * 1.6 + 0.5) * (c / (CONES - 1));
+      const back = hl + 2 + c * 2.6, side = (-hw * 0.6 + (hw * 1.6 + 0.5) * (c / (CONES - 1))) * S.side;
       const x = v.pos.x - fx * back + lx * side, z = v.pos.z - fz * back + lz * side, y = ctx.heightAt(x, z, v.pos.y + 0.4);
       M.makeTranslation(x, Math.abs(y - v.pos.y) < 1.2 ? y : v.pos.y, z);
       mesh.setMatrixAt(S.k * CONES + c, M);
@@ -1228,15 +1410,16 @@ export function createSecours(T, cars, police) {
     S.t += dt;
     if (S.phase === 'route' || S.phase === 'leave') {
       if (r.on) d.drive(dt);
+      if (S.held && S.phase === 'leave' && Math.hypot(r.x - S.park.x, r.z - S.park.z) > OPEN_R) letGo(S); // la rue est rouverte
       if (!r.on) { freeSlot(S); return; } // reparti au loin (ou retiré par un autre module)
       if (S.phase === 'route') {
-        if (S.finish && r.mode === 'route') { d.divert(); S.phase = 'leave'; S.pub.state = 'leaving'; return; }
+        if (S.finish && r.mode === 'route') { d.divert(); letGo(S); S.phase = 'leave'; S.pub.state = 'leaving'; return; }
         if (r.arrived) { arrive(S); return; }
         // bloqué trop longtemps (rue barrée) ou route interminable : posé sur sa place quand personne ne regarde
         if ((S.t > ROUTE_MAX || (r.still && r.stuckT > STILL_END)) && !r.seen && !T.inView(S.park.x, S.park.z, S.park.y)) { d.snapEnd(); arrive(S); return; }
         // bloqué sous les yeux du joueur (voiture laissée dans une rue à une voie, joueur planté sur la chaussée) près de
         // la scène : il se gare là, l'équipage finit à pied — avant, il attendait des minutes, caméra du joueur dans sa cabine
-        if (r.seen && r.speed < 0.5 && r.stuckT > BLOCK_PARK && Math.hypot(r.x - S.sx, r.z - S.sz) < BLOCK_PARK_R) arrive(S);
+        if (r.seen && r.speed < 0.5 && r.stuckT > BLOCK_PARK) { if (Math.hypot(r.x - S.sx, r.z - S.sz) < BLOCK_PARK_R) arrive(S); else if (r.still) giveUp(S); }
       } else if (r.mode === 'leave' && r.seen && r.speed < 0.5 && r.stuckT > STILL_END) leftHere(S); // reparti mais coincé sous les yeux
       return;
     }

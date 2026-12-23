@@ -76,6 +76,7 @@ const SERVER_FULL_TEXT = 'Serveur complet pour le moment : réessayez dans quelq
 // Connexions au-delà de maxConnections : jusqu'à cette marge, la socket est acceptée le temps de dire « serveur complet »
 // (un refus HTTP 503 est indiscernable d'un serveur éteint pour le navigateur) ; au-delà, 503 brut.
 const FULL_NOTICE_MAX = 64;
+const DEPOT_TICK_MS = 1000; // emplacements des casernes : retour des véhicules (règles et délais : shared/jobs.js)
 // Chat : 5 messages d'affilée puis 1 toutes les 2 s (seau du COMPTE), même message répété refusé pendant 15 s,
 // 3 messages filtrés en 2 min = chat coupé 2 min.
 const CHAT_REPEAT_MS = 15000, CHAT_STRIKES = 3, CHAT_STRIKE_MS = 120000, CHAT_MUTE_MS = 120000;
@@ -212,6 +213,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
   const invites = new Map(); // code -> { id: invitant, until, room: clé de la salle où elle a été créée } (volatil)
   // clé (roomKey) -> { key, code, city, bounds, record: { code: clé, city, room, owners, members, records, feed, cavale, styleDay },
   //                    conns: Map(playerId -> conn), lbDirty, dare (volatil), bumps: Map(paire -> ms),
+  //                    depots (emplacements vides devant les casernes : jobs.createDepotBoard, volatil),
   //                    keep (la salle vaut d'être écrite : déjà enregistrée, ou un compte y a fait quelque chose) }
   const rooms = new Map();
   const roomLoads = new Map();
@@ -323,7 +325,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
           rec.code = key; // clé de persistance (inchangée pour les salles de Paris déjà enregistrées)
           rec.city = city; rec.room = code; // ajouts : ville de la salle et code saisi par les joueurs
           normalizeRoomRecord(rec, now());
-          const room = { key, code, city, bounds: geoFor(city).BOUNDS, record: rec, conns: new Map(), lbDirty: false, dare: null, bumps: new Map(), keep: !!stored };
+          const room = { key, code, city, bounds: geoFor(city).BOUNDS, record: rec, conns: new Map(), lbDirty: false, dare: null, bumps: new Map(), keep: !!stored,
+            depots: jobs.createDepotBoard(jobs.DEPOT_SLOTS_BY_CITY[city]) };
           rooms.set(key, room);
           return room;
         } finally { roomLoads.delete(key); }
@@ -660,6 +663,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       dare: dareView(room, t),
       cavale: cavale ? { id: cavale.id, name: cavale.name, sec: cavale.sec } : null,
       styleDay: day ? { id: day.id, name: day.name, pts: day.pts } : null,
+      depots: room.depots.list(),
     };
     if (token) payload.token = token;
     if (nearRead) {
@@ -769,7 +773,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       // (camions pilotables) — jamais possédé : il ne vaut que pour l'affichage chez les autres et les contrôles d'activité
       const svc = typeof s[7] === 'string' && Object.hasOwn(SERVICE_VEHICLE_BY_ID, s[7]);
       st.push(typeof s[7] === 'string' && (Object.hasOwn(VEHICLE_BY_ID, s[7]) || svc) ? s[7] : STARTER_VEHICLE, normColor(s[8]));
-      if (svc && s[9] === 1) st.push(1); // gyrophare allumé (modèles de service seulement)
+      if (svc && (s[9] === 1 || s[9] === 2)) st.push(s[9]); // gyrophare allumé, avec (1) ou sans sirène (2) (modèles de service seulement)
     }
     conn.state = st;
 
@@ -1377,6 +1381,15 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     if (!host.pos) return send(conn, S.NEAR, { ok: false, code: 'no_pos' });
     send(conn, S.NEAR, { ok: true, ...nearView(host) }); // le serveur ne déplace personne : le client se téléporte
   };
+  // ---------------- camions des casernes partagés : premier servi (jobs.createDepotBoard) ; la salle voit l'emplacement se vider
+  handlers[C.DEPOT_TAKE] = (conn, m) => {
+    const t = now(), room = conn.room, by = conn.account.profile.id, s = typeof m.s === 'string' ? m.s.slice(0, 48) : '';
+    if (!conn.depotBucket.take(t)) return send(conn, S.DEPOT_NO, { s, code: 'rate', text: 'Trop de demandes : patientez un instant.' });
+    const st = conn.state, res = room.depots.take(s, { by, pos: conn.pos, typeId: st && st[6] === 1 ? st[8] : null, now: t });
+    if (!res.ok) return send(conn, S.DEPOT_NO, { s, code: res.code, text: res.text, ...(res.by ? { by: res.by } : null) });
+    if (res.changed) broadcast(room, S.DEPOT, { s, by });
+    else send(conn, S.DEPOT, { s, by }); // demande répétée (réponse perdue de vue) : confirmée au demandeur seul
+  };
   // tracés (contrat v7) : les handlers du moteur entrent dans la table, chacun derrière la garde
   for (const [t, h] of Object.entries(tracks.handlers)) handlers[t] = (conn, m) => guard(t, conn, () => h(conn, m));
   const ECONOMY_OPS = new Set([C.MISSION_START, C.MISSION_COMPLETE, C.BUY_CAR, C.SET_ACTIVE_CAR, C.BUY_PROPERTY, C.SELL_PROPERTY, C.TRANSFER,
@@ -1433,6 +1446,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       styleBucket: eco.createBucket(3, 0.05),
       heatBucket: eco.createBucket(3, 0.05),
       nearBucket: eco.createBucket(3, 0.1), seenBucket: eco.createBucket(2, 0.2), // contrat v7
+      depotBucket: eco.createBucket(5, 0.5), // véhicules pris devant les casernes
       distAcc: 0, // mètres mesurés pas encore reportés dans le profil
       styleAt: 0, styleMoved: 0, // fenêtre de style : début (dernier rapport accepté ou hello) et chemin parcouru
       spdAt: 0, spdD: 0, // fenêtre d'une seconde de la vitesse de pointe
@@ -1476,6 +1490,18 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       if (j.day === conn.daySent && km === conn.kmSent) continue;
       noteJournal(conn, j);
       send(conn, S.JOURNAL, { j });
+    }
+  }
+  /** Emplacements des casernes à regarnir : véhicule laissé, joueur parti, ou délai écoulé (jobs.createDepotBoard). */
+  function tickDepots() {
+    const t = now();
+    for (const room of rooms.values()) {
+      if (!room.depots.size) continue;
+      const whoOf = (id) => {
+        const c = room.conns.get(id), st = c?.state;
+        return c ? { x: st ? st[1] : NaN, z: st ? st[3] : NaN, typeId: st && st[6] === 1 ? st[8] : null } : null;
+      };
+      for (const s of room.depots.tick(t, whoOf)) broadcast(room, S.DEPOT, { s, by: null });
     }
   }
   function tickLeaderboards() {
@@ -1532,6 +1558,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     every(tickJournal, JOURNAL_TICK_MS);
     every(tickDares, DARE_TICK_MS);
     every(tickLeaderboards, 3000);
+    every(tickDepots, DEPOT_TICK_MS);
     every(tickHeartbeat, HEARTBEAT_MS);
     every(() => guard('tick', null, () => tracks.tick(now())), 500);
   }
@@ -1556,7 +1583,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
   }
 
   return {
-    attach, shutdown, tickRents, tickSnapshots, tickLeaderboards, tickHeartbeat, tickJournal, tickDares,
+    attach, shutdown, tickRents, tickSnapshots, tickLeaderboards, tickHeartbeat, tickJournal, tickDares, tickDepots,
     tickTracks: () => guard('tick', null, () => tracks.tick(now())), tracks, // tests à horloge pilotée (comme tickRents)
     feats, // capacités annoncées (interrupteur appliqué)
     stats: () => ({ connections: conns.size, rooms: rooms.size, accounts: accounts.size, invites: invites.size,

@@ -22,7 +22,7 @@ import { fmtZ, gainZ } from './text.js';
 import { createSpeech } from '../traffic/speech.js';
 import {
   OFFER_RANGE, OFFER_ROAD, ACT_R, ACT_SPEED, HOSP_R, CATCH_R, KIND_LABEL,
-  vehicleService, compatible, actionFor, actionSec, doneTitle, roundDist, eventLabel, offerText, nozzle, ladderBase,
+  vehicleService, compatible, actionFor, actionSec, doneTitle, roundDist, eventLabel, offerText, offerShort, nozzle, ladderBase,
 } from './dutypure.js';
 
 // ---- réglages
@@ -43,6 +43,7 @@ const HOLD_LATCH = 0.35;      // s de lance par appui (tactile, manette : un app
 const DROP_HOLD = 0.5;        // s à l'arrêt devant l'hôpital
 const HIT_IMPACT = 5, HIT_GAP = 1.2, MAX_HITS = 5; // chocs ressentis par le patient (évacuation)
 const HUD_DT = 0.25;
+const AIM_WAIT = 0.5, AIM_AFTER = 2.5; // s à l'arrêt avant que la caméra cadre le feu ou le chat ; s de cadrage gardées après la fin
 const CHASE_RENAV = 25;       // m : poursuite, l'itinéraire suit le fuyard par bonds de 25 m
 const SCENE_COLOR = '#ff5a3c', HOSP_COLOR = '#3d8bff', OFFER_COLOR = '#ff9f1c';
 const CONES = 6;              // plots de balisage (police)
@@ -160,17 +161,32 @@ export function createDuty(g) {
     } catch (e) { console.warn('[gameplay] secours', e); }
   }
 
-  // ---------------------------------------------------------------- jauge de progression (sous l'invite)
+  // ---------------------------------------------------------------- jauge de progression (au-dessus de l'invite)
+  // Au tactile, elle ne passe ni sous les boutons ni sous un message : téléphone debout, juste sous l'encart de mission
+  // (qui dit quoi faire) et au-dessus des messages (292 px) ; téléphone couché, entre le bandeau central et l'invite, dans la
+  // même colonne qu'elle. Debout, le bouton gyrophare (48 px, à 27 px du bord, visible au volant d'un véhicule de secours)
+  // rétrécit d'autant la colonne de l'invite.
+  let styled = false;
+  function style() {
+    if (styled || !ctx.uiRoot) return;
+    styled = true;
+    const css = document.createElement('style');
+    css.textContent = '.gp-duty{position:absolute;left:50%;bottom:calc(max(25%,180px) + 76px);transform:translateX(-50%);width:min(320px,70vw);pointer-events:none;z-index:4;opacity:0;transition:opacity .2s;'
+      + 'font:700 13px/1.2 system-ui,sans-serif;color:#fff;text-align:center;text-shadow:0 1px 4px rgba(0,0,0,.6)}'
+      + '.gp-duty b{display:block;height:10px;box-sizing:border-box;margin-top:4px;border-radius:6px;background:rgba(12,15,22,.7);border:1px solid rgba(255,255,255,.25);overflow:hidden}'
+      + '.gp-duty i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff5a3c,#ffd60a);transition:width .12s linear}'
+      + '.gp-photo .gp-duty{display:none}'
+      + '@media (max-width:559px){.gp-duty.is-touch{top:215px;bottom:auto}'
+      + ':has(>.mzp-touch .mzp-siren.vis)>.gp-hint.is-touch.is-drive{right:calc(68px + max(14px,env(safe-area-inset-right)))}}'
+      + '@media (max-height:500px) and (min-width:560px){.gp-duty.is-touch{left:calc(266px + max(18px,env(safe-area-inset-left)));right:calc(228px + max(16px,env(safe-area-inset-right)));'
+      + 'bottom:calc(98px + env(safe-area-inset-bottom));width:auto;max-width:320px;margin:0 auto;transform:none}}';
+    ctx.uiRoot.appendChild(css);
+  }
+  style();
   function setGauge(v, text) {
     if (!ctx.uiRoot) return;
     if (!gauge) {
-      const css = document.createElement('style');
-      css.textContent = '.gp-duty{position:absolute;left:50%;bottom:calc(max(25%,180px) + 58px);transform:translateX(-50%);width:min(320px,70vw);pointer-events:none;z-index:4;opacity:0;transition:opacity .2s;'
-        + 'font:700 13px/1.2 system-ui,sans-serif;color:#fff;text-align:center;text-shadow:0 1px 4px rgba(0,0,0,.6)}'
-        + '.gp-duty b{display:block;height:10px;margin-top:4px;border-radius:6px;background:rgba(12,15,22,.7);border:1px solid rgba(255,255,255,.25);overflow:hidden}'
-        + '.gp-duty i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff5a3c,#ffd60a);transition:width .12s linear}'
-        + '.gp-photo .gp-duty{display:none}';
-      ctx.uiRoot.appendChild(css);
+      style();
       gauge = document.createElement('div'); gauge.className = 'gp-duty';
       gaugeTxt = document.createElement('span'); gauge.appendChild(gaugeTxt);
       const bar = document.createElement('b'); gaugeFill = document.createElement('i'); bar.appendChild(gaugeFill); gauge.appendChild(bar);
@@ -180,6 +196,7 @@ export function createDuty(g) {
     if (q === gaugeV && (q < 0 || gaugeTxt.textContent === text)) return;
     gaugeV = q;
     gauge.style.opacity = q < 0 ? '0' : '1';
+    gauge.classList.toggle('is-touch', !!g.touch());
     if (q >= 0) { gaugeFill.style.width = `${q * 100}%`; if (gaugeTxt.textContent !== text) gaugeTxt.textContent = text; }
   }
 
@@ -212,9 +229,16 @@ export function createDuty(g) {
       markers.set('duty', [{ x: e.x, z: e.z, y: g.groundY(e.x, e.z), color: OFFER_COLOR, icon: ICON.mission, radius: 4, beamH: 90, beamR: 1, range: 1e5, iconSize: 2.2, iconY: 5 }]);
     } else markers.clear('duty');
   }
+  /** Poursuite : secondes avant que le voleur s'échappe (events.js timeLeft), null sinon ou quand il est à portée. */
+  function chaseLeft() {
+    if (job.action !== 'chase' || phase !== 'job') return null;
+    let s = null;
+    try { s = EV()?.timeLeft?.(job.ev.id); } catch { s = null; }
+    return fin(s) && s > 0 ? s : null;
+  }
   function emitUpdate(text, dist) {
     bus.emit('mission:update', {
-      mission: pseudo, step: stepEv, stepIndex: job.stepIndex, stepCount: job.evac ? 3 : 2, text, timeLeft: null, distance: dist, damage: null, maxDamage: null,
+      mission: pseudo, step: stepEv, stepIndex: job.stepIndex, stepCount: job.evac ? 3 : 2, text, timeLeft: chaseLeft(), distance: dist, damage: null, maxDamage: null,
       eyebrow: job.chain > 1 ? `Secours · série ×${(1 + 0.1 * Math.min(job.chain - 1, 5)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })}` : 'Secours',
       elapsed: job.elapsed, reward: job.fare, rival: null, mine: null,
     });
@@ -352,6 +376,7 @@ export function createDuty(g) {
   function finish() {
     if (!job || phase !== 'job') return;
     stopSpray();
+    if ((job.action === 'hose' || job.action === 'ladder') && myCar()) aim(job.ev, AIM_AFTER); // on voit le feu mourir, le chat descendre
     resolveEvent();
     setGauge(-1, '');
     phase = 'paying'; payT = 0;
@@ -363,6 +388,11 @@ export function createDuty(g) {
     wait = SKIP_WAIT;
     if (!quiet) g.toast(why || 'Intervention abandonnée : une autre équipe prend le relais.', 'info');
   }
+  /**
+   * Fin décidée ici (voleur enfui, autre équipe, trop longtemps à pied) : le joueur est prévenu, PUIS le serveur. Dans
+   * l'autre sens, notre propre écoute de 'intent:jobAbort' fermait l'intervention en silence et le message était perdu.
+   */
+  function giveUp(why) { abandon(false, why); bus.emit('intent:jobAbort', {}); }
 
   /** Une image d'intervention. Retourne le texte de suivi. */
   function updateJob(dt) {
@@ -373,8 +403,7 @@ export function createDuty(g) {
     // l'événement a disparu sans nous (délai dépassé, autre équipe) avant la fin de l'action
     if (j.step !== 'evac' && !j.resolved && (j.ev.state === 'done' || j.gone) && phase === 'job') {
       if (j.action === 'hose' && j.ev.state === 'done' && j.prog > 0.5) { finish(); return 'Feu éteint'; } // éteint par notre lance
-      bus.emit('intent:jobAbort', {});
-      abandon(false, j.gone ? (j.action === 'chase' ? 'Le fuyard vous a semé…' : 'Trop tard : l\'intervention est close.') : 'Une autre équipe a terminé l\'intervention.');
+      giveUp(j.gone ? (j.action === 'chase' ? 'Le voleur vous a semé… Ce sera pour la prochaine fois !' : 'Trop tard : l\'intervention est close.') : 'Une autre équipe a terminé l\'intervention.');
       return '';
     }
     const t = targetOf(j), d = Math.hypot(t.x - p.x, t.z - p.z), speed = Math.abs(v?.speed || 0);
@@ -385,7 +414,7 @@ export function createDuty(g) {
     }
     if (!v) {
       footT += dt; stopSpray();
-      if (footT > FOOT_MAX) { bus.emit('intent:jobAbort', {}); abandon(false); return ''; }
+      if (footT > FOOT_MAX) { giveUp(); return ''; }
       return 'Remontez dans votre véhicule';
     }
     footT = 0;
@@ -425,10 +454,16 @@ export function createDuty(g) {
       default: return '';
     }
   }
+  /** La caméra montre le camion ET ce qu'il vise (fenêtre en feu à 9–17 m de haut, chat dans l'arbre) : player/camera.js. */
+  function aim(ev, sec) {
+    const f = ev.fx;
+    if (f && fin(f.x)) ctx.player?.camera?.aimAt?.(f.x, f.y, f.z, sec, EV()?.leafy);
+  }
   /** Action sur place selon le type. */
   function act(dt, j, v, here, still) {
-    if (!here) { j.step = 'go'; j.stepIndex = 0; j.boarding = false; stopSpray(); hideLadder(); setGauge(-1, ''); refreshMarkers(); return `Rendez-vous sur place : ${j.label}`; }
+    if (!here) { j.step = 'go'; j.stepIndex = 0; j.boarding = false; j.aimT = 0; stopSpray(); hideLadder(); setGauge(-1, ''); refreshMarkers(); return `Rendez-vous sur place : ${j.label}`; }
     const ev = j.ev, k = keyName();
+    if ((j.action === 'hose' || j.action === 'ladder') && still && (j.aimT = (j.aimT || 0) + dt) > AIM_WAIT) aim(ev, 0.3);
     if (j.action === 'hose') {
       if (!held()) { stopSpray(); setGauge(fin(ev.fire) ? 1 - clamp01(ev.fire) : j.prog, 'Extinction'); return `Maintenez ${k} : lance à incendie`; }
       nozzle(v, from);
@@ -568,7 +603,7 @@ export function createDuty(g) {
   function collect(px, pz, out) {
     if (phase === 'offer' && offer) {
       const d = fin(offer.d) ? offer.d : Math.hypot(offer.ev.x - px, offer.ev.z - pz);
-      out.push({ d: 0, key: true, text: offerText(offer.ev, d), sub: `${g.touch() ? 'Touchez « Interagir »' : 'E'} pour accepter`, action: accept });
+      out.push({ d: 0, key: true, text: g.touch() ? offerShort(offer.ev, d) : offerText(offer.ev, d), sub: `${g.touch() ? 'Touchez « Interagir »' : 'E'} pour accepter`, action: accept });
       return;
     }
     if (phase !== 'job' || !job || job.step !== 'act' || (job.action !== 'hose' && job.action !== 'ladder')) return;

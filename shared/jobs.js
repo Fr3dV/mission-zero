@@ -17,6 +17,9 @@
 // le type × niveau × série ; plafond horaire PARTAGÉ avec le taxi (journal.fareWin) ; série partagée (session.jobLast).
 //   session.job = { id, kind: 'secours', ev: {id, kind, x, z}, service, key, scene: {x, z, r}, to: {x, z, label, r},
 //                   evac, fare, minSec, startedAt, chain }
+//
+// Emplacements des casernes et commissariats (fin du fichier) : file garée devant un dépôt (source unique, lue aussi par
+// client/src/gameplay/depotpure.js) et arbitrage des véhicules pris (createDepotBoard, un tableau par salle du serveur).
 import * as ECO from './economy.js';
 import * as J from './journal.js';
 import * as CAT from './catalog.js';
@@ -240,6 +243,11 @@ export const SECOURS_RANGE = 900; // m : la scène doit être à moins de 900 m 
 export const SECOURS_SCENE_R = 45; // m : rayon d'arrivée autour de la scène (le client agit à moins de 30 m ; marge de retard)
 export const HOSPITAL_R = 45; // m : rayon d'arrivée à l'hôpital (évacuation)
 export const SECOURS_SPEED = 45; // m/s : un trajet plus rapide est refusé ('too_fast')
+/**
+ * Cadence : le directeur d'événements du client en lance un toutes les 40 s au plus, 3 en cours au plus. Un compte ne peut donc
+ * pas en terminer davantage : 4 d'affilée, puis une toutes les 40 s (au-delà : 'too_many', refusé à l'acceptation).
+ */
+export const SECOURS_BURST = 4, SECOURS_EVERY_MS = 40000;
 export const EVAC_PER_M = 0.12, EVAC_MAX = 300; // évacuation : + 0,12 Ƶ par mètre scène -> hôpital, plafonné à 300 Ƶ
 export const EVAC_HIT_COST = 0.06, EVAC_HIT_FLOOR = 0.7; // chaque choc avec un patient à bord retire 6 % (jamais sous 70 %)
 /**
@@ -295,11 +303,19 @@ function cleanEvent(ev) {
   return { id, kind, x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10 };
 }
 
+/** Missions encore permises (réserve de SECOURS_BURST, une de plus toutes les SECOURS_EVERY_MS) ; session.secours = { n, at }. */
+function secoursTokens(session, now) {
+  const b = session.secours || (session.secours = { n: SECOURS_BURST, at: now });
+  b.n = Math.min(SECOURS_BURST, b.n + Math.max(0, now - b.at) / SECOURS_EVERY_MS);
+  b.at = now;
+  return b.n;
+}
+
 /**
  * Acceptation d'une mission de secours (appelée par jobStart quand kind === 'secours'). `opts.event` = { id, kind, x, z }.
  * Refus : 'busy', 'no_pos', 'bad_event', 'no_vehicle' (pas au volant d'un véhicule de service), 'wrong_service'
  * (ce véhicule ne traite pas ce type d'événement), 'out_of_range' (scène à plus de SECOURS_RANGE), 'done' (événement
- * déjà traité), 'no_spot' (aucun hôpital pour une évacuation).
+ * déjà traité), 'too_many' (cadence impossible, voir SECOURS_BURST), 'no_spot' (aucun hôpital pour une évacuation).
  * @returns {{ ok: true, job: { id, kind: 'secours', ev, service, scene, to, evac, fare, chain, done } }}  job = charge de S.JOB
  */
 function secoursStart(p, session, opts) {
@@ -316,6 +332,7 @@ function secoursStart(p, session, opts) {
   if (dist > SECOURS_RANGE) return fail('out_of_range', "Trop loin : d'autres équipes s'en chargent.");
   const last = session.jobLast;
   if (ev.id && last?.ev === ev.id) return fail('done', 'Cette intervention est déjà terminée.');
+  if (secoursTokens(session, now) < 1) return fail('too_many', 'La radio est calme : attendez le prochain appel.');
   const scene = { x: ev.x, z: ev.z, r: SECOURS_SCENE_R };
   let to = { x: ev.x, z: ev.z, label: '', r: def.roam || SECOURS_SCENE_R }, evacDist = 0;
   if (def.evac) {
@@ -346,6 +363,7 @@ function secoursComplete(p, session, job, opts) {
   const elapsed = (now - job.startedAt) / 1000;
   if (elapsed + DURATION_TOLERANCE_SEC < job.minSec) { session.job = null; return fail('too_fast', 'Intervention trop rapide pour être vraie : rien à encaisser.'); }
   session.job = null;
+  secoursTokens(session, now); session.secours.n -= 1; // (compté à la fin : un abandon ne coûte rien)
   const h = Math.max(0, Math.min(MAX_HITS, Math.floor(+hits) || 0));
   const care = job.evac ? Math.max(EVAC_HIT_FLOOR, 1 - EVAC_HIT_COST * h) : 1;
   const nominal = Math.round(job.fare * care * chainMult(job.chain));
@@ -360,4 +378,107 @@ function secoursComplete(p, session, job, opts) {
   session.jobLast = { at: now, chain: job.chain, ev: job.ev.id || null };
   const def = own(SECOURS, job.key);
   return { ok: true, id: job.id, kind: 'secours', ev: job.ev, fare: job.fare, tip: 0, chain: job.chain, capped, total: delta, delta, done: def?.done || 'Mission réussie !', reason: 'mission de secours' };
+}
+
+// ---------------------------------------------------------------- emplacements des casernes et commissariats
+// La file garée devant un dépôt est la même chez tous les joueurs (données de la ville + catalogue) : un emplacement se
+// désigne par « <id du dépôt>#<rang dans la file> ». Le serveur ne connaît ni les véhicules garés ni leur position exacte
+// (chaque client cale les siens sur le décor) : il tient seulement QUI a pris QUOI, salle par salle.
+
+export const DEPOT_GAP = 1.4; // jour entre deux véhicules garés à la file (m)
+/** Un joueur prend le véhicule d'un emplacement à moins de 60 m (la caisse a pu être garée jusqu'à 40 m plus loin). */
+export const DEPOT_TAKE_R = 60;
+export const DEPOT_FAR = 150; // m : au-delà, le véhicule a quitté le quartier du dépôt
+export const DEPOT_GONE_MS = 20000; // joueur déconnecté (une reconnexion rapide garde sa prise)
+export const DEPOT_LEFT_FAR_MS = 60000, DEPOT_LEFT_NEAR_MS = 180000; // véhicule laissé loin / tout près du dépôt
+export const DEPOT_KEEP_FAR_MS = 180000, DEPOT_KEEP_MS = 600000; // toujours conduit : loin du dépôt / resté devant
+
+/** Emplacements vidés par un même joueur, au plus (une file en compte 4 : on peut toutes les essayer) ; au-delà, refus 'too_many' jusqu'au retour d'un véhicule (client falsifié). */
+export const DEPOT_MAX_HELD = 5;
+
+const specOf = (t) => own(CAT.SERVICE_VEHICLE_BY_ID, t) || { length: 4.5, width: 1.9 };
+/**
+ * File garée devant un dépôt : caserne = ambulance + FPT + grande échelle (caserne de périphérie, `ccf` : le camion
+ * feux de forêt remplace l'échelle) ; commissariat = patrouille + break + fourgon (+ camion pour le grand, `big`).
+ * L'ambulance est en tête : la place libre devant la file lui suffit pour sortir tout droit (au milieu, avec DEPOT_GAP
+ * devant et derrière, une caisse de 6,3 m ne sortait pas sans emboutir le FPT). Même longueur : places inchangées.
+ */
+export function lineupOf(d) {
+  if (d && d.kind === 'caserne') return d.ccf ? ['pompier_vsav', 'pompier_fpt', 'pompier_ccf'] : ['pompier_vsav', 'pompier_fpt', 'pompier_echelle'];
+  return d && d.big ? ['police_patrouille', 'police_break', 'police_fourgon', 'police_camion'] : ['police_patrouille', 'police_break', 'police_fourgon'];
+}
+/** Longueur de la file (m), écarts compris. */
+export function lineupLength(types) {
+  let L = 0;
+  for (let i = 0; i < types.length; i++) L += specOf(types[i]).length + (i ? DEPOT_GAP : 0);
+  return L;
+}
+/**
+ * Places de la file : le premier type en tête (côté avant, direction (-sin yaw, -cos yaw)), les suivants derrière.
+ * Chaque place : { typeId, x, z, yaw, hl (demi-longueur), hw (demi-largeur) }.
+ */
+export function slotsOf(d, types = lineupOf(d)) {
+  const fx = -Math.sin(d.yaw), fz = -Math.cos(d.yaw), L = lineupLength(types), out = [];
+  let a = L / 2; // abscisse (vers l'avant) du pare-chocs avant de la place courante
+  for (const t of types) {
+    const sp = specOf(t), hl = sp.length / 2;
+    const c = a - hl;
+    out.push({ typeId: t, x: d.x + fx * c, z: d.z + fz * c, yaw: d.yaw, hl, hw: sp.width / 2 });
+    a -= sp.length + DEPOT_GAP;
+  }
+  return out;
+}
+/** Identifiant réseau d'un emplacement : dépôt et rang dans la file. */
+export const depotSlotId = (depotId, i) => `${depotId}#${i}`;
+/** Emplacements réels par ville : ville -> Map(identifiant -> { id, typeId, x, z }). */
+export const DEPOT_SLOTS_BY_CITY = Object.fromEntries(Object.entries(PLACES_BY_CITY).map(([c, pl]) => [c,
+  new Map((Array.isArray(pl.DEPOTS) ? pl.DEPOTS : []).flatMap((d) => slotsOf(d).map((s, i) => [depotSlotId(d.id, i), { id: depotSlotId(d.id, i), typeId: s.typeId, x: s.x, z: s.z }])))]));
+
+/**
+ * Tableau des emplacements vides d'une salle (volatil). `slots` = Map des emplacements réels de la ville.
+ *   take(id, { by, pos, typeId, now }) -> { ok: true, changed } | { ok: false, code, text, by? }
+ *       premier arrivé, premier servi. Refus : 'unknown' (emplacement inexistant), 'no_pos', 'no_vehicle' (pas au volant
+ *       du modèle de cet emplacement), 'too_far', 'too_many' (DEPOT_MAX_HELD), 'taken' (by = joueur qui l'a pris). changed false : déjà à lui.
+ *   tick(now, whoOf) -> [identifiants regarnis] ; whoOf(by) = null (joueur parti) ou { x, z, typeId (conduit, ou null) }
+ *       règles de retour : constantes DEPOT_*_MS ci-dessus.
+ *   list() -> [[identifiant, joueur]] : état envoyé à l'accueil.
+ */
+export function createDepotBoard(slots) {
+  const held = new Map(); // identifiant -> { by, at, x, z (dernière position conduite), leftAt, goneAt, other (il en a pris un autre depuis) }
+  return {
+    get size() { return held.size; },
+    list: () => [...held].map(([id, h]) => [id, h.by]),
+    take(id, { by, pos, typeId, now }) {
+      const s = typeof id === 'string' && slots ? slots.get(id) : null;
+      if (!s) return fail('unknown', 'Emplacement inconnu.');
+      const h = held.get(id);
+      if (h && h.by !== by) return { ...fail('taken', 'Un autre joueur vient de prendre ce véhicule.'), by: h.by };
+      if (h) return { ok: true, changed: false };
+      if (!finitePos(pos)) return fail('no_pos', 'Position inconnue.');
+      if (typeId !== s.typeId) return fail('no_vehicle', 'Vous ne conduisez pas ce véhicule.');
+      if (Math.hypot(pos.x - s.x, pos.z - s.z) > DEPOT_TAKE_R) return fail('too_far', 'Vous êtes trop loin de cet emplacement.');
+      let n = 0;
+      for (const o of held.values()) if (o.by === by) n++;
+      if (n >= DEPOT_MAX_HELD) return fail('too_many', 'Vous avez déjà pris plusieurs véhicules : laissez-en aux autres équipes.');
+      for (const o of held.values()) if (o.by === by && !o.other) { o.other = true; o.leftAt ??= now; }
+      held.set(id, { by, at: now, x: pos.x, z: pos.z, leftAt: null, goneAt: null, other: false });
+      return { ok: true, changed: true };
+    },
+    tick(now, whoOf) {
+      const back = [];
+      for (const [id, h] of held) {
+        const s = slots.get(id), w = whoOf(h.by);
+        let free;
+        if (!w) { h.goneAt ??= now; free = now - h.goneAt >= DEPOT_GONE_MS; } else {
+          h.goneAt = null;
+          const drives = !h.other && w.typeId === s.typeId;
+          if (drives) { h.x = w.x; h.z = w.z; h.leftAt = null; } else h.leftAt ??= now;
+          const far = Math.hypot(h.x - s.x, h.z - s.z) > DEPOT_FAR;
+          free = drives ? now - h.at >= (far ? DEPOT_KEEP_FAR_MS : DEPOT_KEEP_MS) : now - h.leftAt >= (far ? DEPOT_LEFT_FAR_MS : DEPOT_LEFT_NEAR_MS);
+        }
+        if (free) { held.delete(id); back.push(id); }
+      }
+      return back;
+    },
+  };
 }

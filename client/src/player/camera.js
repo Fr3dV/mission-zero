@@ -19,6 +19,10 @@ const CAM_BODY_MARGIN = 0.5, CAM_ROOF_CLEAR = 0.9;
 const KICK_MAX = 8;                        // degrés de champ ajoutés au plus par les coups cumulés
 const SWAY_MAX = 0.6, SWAY_MIN = 0.08, SWAY_FULL = 0.55; // m ; angle de dérive (rad) où le décalage commence / est complet
 const ORBIT_MAX = 3.4, ORBIT_SWEEP = 2.6;  // s (le contrat dit 3,5 au plus, image de fin comprise) ; rad parcourus par une orbite de durée maximale
+// visée (missions de secours) : recul, site et champ de la caméra ; hauteur voulue du point visé dans l'image (0 = milieu,
+// 1 = bord haut), plus basse en portrait où l'encart de mission et les messages couvrent le tiers haut
+const AIM_DIST = 8.5, AIM_PITCH = 0.12, AIM_HIGH = 0.5, AIM_FOV = 68, AIM_NDC = 0.3, AIM_NDC_TALL = 0.08, AIM_SIDE = 0.2, AIM_MAX_EL = 1.25;
+const AIM_OFFS = [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2]; // rad : azimuts essayés autour de l'opposé du point visé
 const ORBIT_MIN = 3.4;                     // m : distance minimale de la caméra au centre de la voiture pendant l'orbite (jamais dans la carrosserie)
 
 export function createCameraRig(ctx, player, input) {
@@ -62,8 +66,21 @@ export function createCameraRig(ctx, player, input) {
       rig.transition();
       return true;
     },
+    /**
+     * Visée au volant, à l'arrêt : la caméra tourne autour du véhicule pour montrer à la fois lui et le point (x, y, z) — la
+     * fenêtre en feu qu'on arrose, le chat dans l'arbre. À rappeler tant que ça dure (elle rend la main `sec` s après le
+     * dernier appel). Accélérer, freiner ou regarder derrière l'annule ; la souris et le manche droit orientent toujours.
+     * hides(ax, ay, az, bx, by, bz) -> bool, facultatif : ce que la collision ignore et qui cache b vu de a (feuillage).
+     */
+    aimAt(x, y, z, sec = 0.3, hides = null) {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      if (Math.abs(x - A.x) + Math.abs(y - A.y) + Math.abs(z - A.z) > 3) A.set = false;
+      A.x = x; A.y = y; A.z = z; A.t = Math.max(A.t, sec); A.hides = hides;
+    },
+    /** 0..1 : part de la visée dans le cadrage (0 : poursuite ordinaire) */
+    get aiming() { return aimS; },
     /** Replace instantanément la caméra derrière le joueur. */
-    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; },
+    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; aimS = 0; A.t = 0; A.set = false; },
     /** Démarre un fondu depuis la position actuelle (changement de mode). */
     transition() { blend = 0; fromPos.copy(camera.position); fromLook.copy(look); },
     update,
@@ -71,11 +88,13 @@ export function createCameraRig(ctx, player, input) {
     freeDistance: (tx, ty, tz, dx, dy, dz, dist) => freeDistance(tx, ty, tz, dx, dy, dz, dist),
   };
   const V3 = ctx.THREE.Vector3;
-  const look = new V3(), fromPos = new V3(), fromLook = new V3(), want = new V3(), target = new V3();
+  const look = new V3(), fromPos = new V3(), fromLook = new V3(), want = new V3(), target = new V3(), aimLook = new V3();
   let focusS = 0, fx0 = 0, fz0 = 0, downS = 0, orbitYaw = 0, orbitPitch = 0, chaseYaw = 0, limit = 99, blend = 1, hasPos = false;
   let distV = 7, spSmooth = 0, accSmooth = 0, lastSpeed = 0, reverseT = 0, shakeT = 0, backSmooth = 0;
   let kickAmt = 0, swayS = 0, motion = null, glideS = 0, liftS = 0;
   const O = { on: false, x: 0, y: 0, z: 0, t: 0, dur: 3, a0: 0, r: 7, sweep: 0, act0: 0, lim: 99 };
+  let aimS = 0;
+  const A = { x: 0, y: 0, z: 0, t: 0, yaw: 0, pitch: AIM_PITCH, set: false, vx: 0, vz: 0, hides: null };
 
   /** Intensité des effets de caméra : 1 = complets, 0,5 = discrets, 0 = coupés (réglage ou prefers-reduced-motion). */
   function fxScale() {
@@ -109,6 +128,30 @@ export function createCameraRig(ctx, player, input) {
       }
     }
     return dist;
+  }
+
+  /**
+   * Azimut et hauteur de visée : à l'opposé du point visé, ou de côté (le long de la rue) quand une façade ne laisse pas de
+   * recul, un peu plus haut quand un arbre le cache. Calculé une fois par arrêt (18 positions), jamais par image.
+   */
+  function pickAim(v, ty, dist) {
+    const tx = v.pos.x, tz = v.pos.z, back = Math.atan2(tx - A.x, tz - A.z);
+    let best = -1e9;
+    A.yaw = back; A.pitch = AIM_PITCH;
+    for (let i = 0; i < 2 * AIM_OFFS.length; i++) {
+      const o = AIM_OFFS[i >> 1], pitch = i & 1 ? AIM_HIGH : AIM_PITCH, cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const a = back + o, dx = Math.sin(a) * cp, dz = Math.cos(a) * cp;
+      const d = Math.min(dist, freeDistance(tx, ty, tz, dx, sp, dz, dist));
+      const cx = tx + dx * d, cy = ty + sp * d, cz = tz + dz * d;
+      // écart horizontal, vu de la caméra, entre le point visé et le véhicule : au-delà d'un demi-champ, l'un des deux sort
+      const sep = Math.abs(wrap(Math.atan2(cx - A.x, cz - A.z) - a));
+      let score = d - (camera.aspect < 1 ? 14 : 6) * sep - 1.5 * Math.abs(o) - (i & 1 ? 1.5 : 0);
+      const ex = A.x - cx, ey = A.y - cy, ez = A.z - cz, l = Math.hypot(ex, ey, ez), far = l - 2.5;
+      if (far > 1 && freeDistance(cx, cy, cz, ex / l, ey / l, ez / l, far) < far) score -= 5; // quelque chose masque le point
+      else if (A.hides && A.hides(cx, cy, cz, A.x, A.y, A.z)) score -= 5;
+      if (score > best) { best = score; A.yaw = a; A.pitch = pitch; }
+    }
+    A.vx = tx; A.vz = tz; A.set = true;
   }
 
   function update(dt) {
@@ -178,6 +221,7 @@ export function createCameraRig(ctx, player, input) {
       want.set(target.x + dx * d + Math.cos(rig.yaw) * sh, target.y + dy * d, target.z + dz * d - Math.sin(rig.yaw) * sh);
       look.set(target.x + Math.cos(rig.yaw) * sh, target.y + 0.05, target.z - Math.sin(rig.yaw) * sh);
       fovTarget = BASE_FOV + (gl ? 8 * fxScale() : player.speed > 4.5 ? 4 : 0); // effets coupés : aucun changement de champ en vol
+      aimS = 0; A.t = 0; A.set = false;
       chaseYaw = rig.yaw; orbitYaw = 0; orbitPitch = 0; spSmooth = 0; lastSpeed = 0; accSmooth = 0; swayS = 0;
     } else {
       // ---------------- en voiture : poursuite
@@ -200,10 +244,18 @@ export function createCameraRig(ctx, player, input) {
       backSmooth = st.lookBack ? (back ? 1 : 0) : damp(backSmooth, back ? 1 : 0, 6, dt);
       const yawTarget = v.yaw + backSmooth * Math.PI;
       chaseYaw = dampAngle(chaseYaw, yawTarget, st.lookBack ? 30 : 4.2 + spSmooth * 3, dt);
-      const yaw = chaseYaw + orbitYaw;
+      const vy = v.pos.y ?? player.pos.y;
+      // visée : seulement à l'arrêt, et le joueur reprend la route quand il veut
+      if (A.t > 0) A.t -= dt;
+      if (st.throttle > 0.05 || st.brake > 0.05 || st.lookBack || abs > 2.5) A.t = 0;
+      const aimOn = A.t > 0;
+      if (aimOn && (!A.set || Math.hypot(v.pos.x - A.vx, v.pos.z - A.vz) > 1.5)) pickAim(v, vy + hgt * 0.8 + 0.25, Math.max(AIM_DIST, distV));
+      aimS = damp(aimS, aimOn ? 1 : 0, aimOn ? 2.6 : 4, dt);
+      if (!aimOn && aimS < 2e-3) { aimS = 0; A.set = false; }
+      const ae = aimS * aimS * (3 - 2 * aimS);
+      const yaw = chaseYaw + orbitYaw + (ae > 0 ? wrap(A.yaw - chaseYaw) * ae : 0);
       rig.yaw = yaw;
       const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
-      const vy = v.pos.y ?? player.pos.y;
       if (CAMERA_VIEWS[rig.view] === 'capot') {
         // vue capot : caméra fixée à l'avant du toit, regarde la route
         const cy = Math.cos(yaw), sy = Math.sin(yaw);
@@ -220,13 +272,14 @@ export function createCameraRig(ctx, player, input) {
         const base = (far ? 8.4 : 5.3) * k;
         // recul avec la vitesse + inertie à l'accélération / au freinage
         distV = damp(distV, base * (1 + 0.26 * spSmooth) + clamp(accSmooth * 0.045, -0.6, 0.8), 5, dt);
-        const pitch = (far ? 0.27 : 0.19) + orbitPitch - 0.04 * spSmooth;
+        const pitch0 = (far ? 0.27 : 0.19) + orbitPitch - 0.04 * spSmooth, pitch = pitch0 + (A.pitch + orbitPitch - pitch0) * ae;
+        const dw = distV + Math.max(0, AIM_DIST - distV) * ae;
         target.set(v.pos.x, vy + hgt * 0.8 + 0.25, v.pos.z);
         const cp = Math.cos(pitch), sp2 = Math.sin(pitch);
         const dx = Math.sin(yaw) * cp, dy = sp2, dz = Math.cos(yaw) * cp;
-        const free = freeDistance(target.x, target.y, target.z, dx, dy, dz, distV);
+        const free = freeDistance(target.x, target.y, target.z, dx, dy, dz, dw);
         limit = free < limit ? Math.max(free, limit - 30 * dt) : Math.min(free, limit + 6 * dt);
-        const d = Math.min(distV, Math.max(limit, 1.6));
+        const d = Math.min(dw, Math.max(limit, 1.6));
         want.set(target.x + dx * d, target.y + dy * d, target.z + dz * d);
         // caméra repoussée par un mur au-dessus de l'emprise de la caisse (camion de 8–10 m en rue étroite) : elle
         // monte au-dessus du toit au lieu d'entrer dans la cabine
@@ -245,6 +298,16 @@ export function createCameraRig(ctx, player, input) {
         look.set(v.pos.x + fx * ahead, vy + hgt * 0.75, v.pos.z + fz * ahead);
         fovTarget = BASE_FOV + 21 * Math.pow(spSmooth, 0.9);
         shakeAmp = 0.014 * clamp((spSmooth - 0.5) / 0.4, 0, 1);
+      }
+      if (ae > 0) {
+        // regard : le point visé un peu au-dessus du milieu de l'image, décalé vers le bord opposé au véhicule
+        const ex = A.x - want.x, ez = A.z - want.z, h = Math.hypot(ex, ez), tall = camera.aspect < 1;
+        const ty = Math.tan(rig.fov * Math.PI / 360), side = AIM_SIDE * Math.min(1, camera.aspect);
+        const el = clamp(Math.atan2(A.y - want.y, h) - Math.atan((tall ? AIM_NDC_TALL : AIM_NDC) * ty) - orbitPitch, -0.6, AIM_MAX_EL);
+        const ya = Math.atan2(-ex, -ez) + clamp(wrap(yaw - Math.atan2(-ex, -ez) - orbitYaw), -side, side) + orbitYaw, ce = Math.cos(el) * 12;
+        aimLook.set(want.x - Math.sin(ya) * ce, want.y + Math.sin(el) * 12, want.z - Math.cos(ya) * ce);
+        look.lerp(aimLook, ae);
+        fovTarget += (AIM_FOV - fovTarget) * ae;
       }
     }
 

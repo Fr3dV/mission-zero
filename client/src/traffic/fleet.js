@@ -151,3 +151,20 @@ export function sceneLimit(hasEvent) { return hasEvent ? 180 : 45; }
 export const DOUSE_PER_SEC = 1 / 25;
 /** Courses dispatch simultanées au plus (en plus de l'intervention d'ambiance). */
 export const MAX_DISPATCH = 3;
+
+/** Demi-largeur (m) de voiture IA prise pour juger si l'on passe à côté d'un véhicule de secours garé (la plus large du parc). */
+export const PASS_HALF = 1;
+/**
+ * Un véhicule garé dont le flanc côté chaussée est à `flank` m de l'axe (> 0 : vers son trottoir) laisse-t-il passer les
+ * voitures IA ? `band` : demi-largeur de la bande roulante du côté libre ; `half` : demi-chaussée ; `empty` : personne n'est
+ * garé en face (la voiture peut alors serrer jusqu'à la bordure). Mêmes jeux que cars.goAround : 0,5 m avec lui, 0,35 m avec
+ * la file des voitures garées.
+ */
+export function canPass(flank, band, half, empty) {
+  return flank + band >= 2 * PASS_HALF + 0.85 || (empty && flank + half >= 2 * PASS_HALF + 0.4);
+}
+/**
+ * Coût (m) d'une place : marche de l'équipage jusqu'à la scène, plus 18 m si elle bouche la rue, 12 m si elle est de
+ * l'autre côté de la chaussée (le jet la traverserait), 6 m s'il faut tourner un coin de rue.
+ */
+export function spotCost(walk, blocks, wrongSide, corner) { return walk + (blocks ? 18 : 0) + (wrongSide ? 12 : 0) + (corner ? 6 : 0); }

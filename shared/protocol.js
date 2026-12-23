@@ -35,20 +35,24 @@ export const MAX_SPEED = 130; // m/s (468 km/h) — vitesse moyenne au-delà de 
 //   'wing'   l'Aile (plané)                                  'track'  tracés (track_*)
 //   'daily'  Parcours du jour (exige 'track')                'voices' répliques des passants et pigeons
 //   'photo'  mode photo                                      'sky'    horloge et météo communes (shared/worldclock.js), prime de pluie
+// ---- Camions des casernes partagés
+//   'depot'  emplacements des casernes et commissariats arbitrés par le serveur (depot_take ; règles : shared/jobs.js). Absente
+//            hors-ligne et sur un serveur plus ancien : chaque client garde alors sa propre file, comme avant.
 // Interrupteur serveur : MZ_FEATS_OFF ou createGame({ featsOff }) retire des capacités de welcome.feat ; tout C.* rattaché
 // (FEAT_OF) reçoit alors S.ERROR { op, code: 'off', text: 'Indisponible sur ce serveur.' } sans strike.
-export const FEATS = ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky'];
+export const FEATS = ['fun1', 'taxi', 'dare', 'heat', 'paint', 'near', 'roof', 'wing', 'track', 'daily', 'voices', 'photo', 'sky', 'depot'];
 export const FEATS_OFFLINE = ['fun1', 'taxi', 'heat', 'paint', 'roof', 'wing', 'voices', 'photo', 'sky', 'offline'];
 /** Capacité exigée par chaque C.* du contrat v7 (consultée par Object.hasOwn(FEAT_OF, m.t)). */
 export const FEAT_OF = {
   invite: 'near', near: 'near', seen: 'roof',
   track_new: 'track', track_cp: 'track', track_save: 'track', track_drop: 'track', track_get: 'track', track_run: 'track', track_list: 'track', track_del: 'track',
+  depot_take: 'depot',
 };
 
 // Messages client -> serveur
 export const C = {
   HELLO: 'hello', //            { v, name, room, city?, token?, near? }   (city absent = 'paris' ; near = code d'invitation, capacité 'near' : prime sur room quand le code est vivant)
-  STATE: 'st', //               { s: [x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor, beacon?] }   (beacon = 1 : gyrophare allumé, véhicule de service)
+  STATE: 'st', //               { s: [x, y, z, yaw, speed, mode, anim, vehicleType, vehicleColor, beacon?] }   (beacon = 1 : gyrophare et sirène, 2 : gyrophare seul ; véhicule de service)
   PING: 'ping', //              { c: horloge client }
   CHAT: 'chat', //              { text }
   MISSION_START: 'mission_start', //       { id }   refusé (mission_result ok:false) : unknown_mission, wrong_city, locked, cooldown
@@ -97,6 +101,8 @@ export const C = {
   TRACK_RUN: 'track_run', //    { code }              'track' — départ d'une course (à 30 m au plus du premier drapeau)
   TRACK_LIST: 'track_list', //  {}                    'track'
   TRACK_DEL: 'track_del', //    { code }              'track'
+  // ---- camions des casernes partagés
+  DEPOT_TAKE: 'depot_take', //  { s: '<id du dépôt>#<rang>' }   'depot' — le joueur vient de monter dans le véhicule de cet emplacement
 };
 
 // Messages serveur -> client
@@ -195,6 +201,9 @@ export const S = {
   TRACK_END: 'track_end', // { code, ok, sec, cls, valid, pb, rank: 0..5, prev: { id, name, sec } | null, top: { v, s }, plays, reward?, place?, total?, reason?: 'early' | 'teleport' | 'air' | 'timeout' | 'busy' | 'dropped' | 'gone' }
   // TRACKS : réponse à C.TRACK_LIST, et de lui-même après S.WELCOME quand le compte a des tracés ou que 'daily' est actif.
   TRACKS: 'tracks', //    { mine: [{ code, name, len, plays, best: { id, name, sec, cls } | null, lost }], hot: [{ code, name, len, plays } x20 max], daily?: { name, len, start: [x, z], n, best: { name, sec } | null, me?: { sec, rank } } }
+  // ---- camions des casernes partagés. WELCOME + depots: [[emplacement, id du joueur]…] (emplacements vides de la salle).
+  DEPOT: 'depot', //      { s, by: <playerId> | null }   à toute la salle : emplacement vidé (by) ou regarni (null)
+  DEPOT_NO: 'depot_no', // { s, code: 'taken' | 'too_far' | 'too_many' | 'no_vehicle' | 'no_pos' | 'unknown' | 'rate', text, by? }   refus, au demandeur seul
 };
 
 // Codes de fermeture WebSocket applicatifs
@@ -235,8 +244,9 @@ export function encodeState(st) {
   const anim = Math.max(0, ANIMS.indexOf(st.anim));
   const out = [r1(num(st.x)), r1(num(st.y)), r1(num(st.z)), r2(num(st.yaw)), r1(num(st.speed)), mode, anim];
   if (mode === 1) out.push(st.vehicleType || null, normColor(st.vehicleColor));
-  // camions pilotables : gyrophare allumé (véhicule de service) = 1 en dixième position ; absent sinon (états inchangés)
-  if (mode === 1 && st.beacon) out.push(1);
+  // camions pilotables : gyrophare allumé (véhicule de service) en dixième position ; absent sinon (états inchangés).
+  // 1 = avec la sirène, 2 = lumières seules (un client plus ancien ne lit que 1 : il ne verra pas ces lumières-là)
+  if (mode === 1 && st.beacon) out.push(st.siren === false ? 2 : 1);
   return out;
 }
 
@@ -245,7 +255,8 @@ export function decodeState(a, o = 0) {
   return {
     x: a[o], y: a[o + 1], z: a[o + 2], yaw: a[o + 3], speed: a[o + 4],
     mode: MODES[a[o + 5]] || 'foot', anim: ANIMS[a[o + 6]] || 'idle',
-    vehicleType: a[o + 7] || null, vehicleColor: a[o + 8] || null, beacon: a[o + 9] === 1,
+    vehicleType: a[o + 7] || null, vehicleColor: a[o + 8] || null,
+    beacon: a[o + 9] === 1 || a[o + 9] === 2, siren: a[o + 9] === 1,
   };
 }
 

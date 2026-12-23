@@ -22,8 +22,9 @@
 //  - police (contrat v6) : les unités (driver === 'police', voir police.js) sont transparentes pour le trafic : ni
 //    distance de sécurité, ni freinage d'urgence, ni accident, ni place prise à l'apparition ;
 //  - klaxon du joueur (player:horn) : les voitures arrêtées devant lui repartent si leur voie est libre (onHorn) ;
-//  - véhicule de secours en intervention (secours.js, giveWay) : les voitures qui le précèdent dans le même sens se
-//    serrent à droite (écart réflexe, s'il y a la place) et lèvent le pied quelques secondes.
+//  - véhicule de secours en intervention (secours.js, giveWay) : les voitures devant lui se serrent à droite et
+//    lèvent le pied quelques secondes si cela lui ouvre le passage ; sinon elles filent devant lui ;
+//  - place de travail d'un véhicule de secours (reserve / unreserve) : pas de voiture garée, rue barrée s'il la bouche.
 import { VEHICLE_BY_ID, ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
@@ -46,6 +47,7 @@ const DRIVER_SKINS = ['#f1c9a5', '#e0ac7e', '#c68d5e', '#9a6a44', '#6e4a2f'];
 const PARKED = { parked: true }; // marqueur dans T.owner pour les voitures garées intactes
 const SW_RANGE = [0, 0];
 const PARK_PASS = 0.12;   // jeu minimal (m) pour passer à côté d'un véhicule à l'arrêt sans conducteur (voir besidePath)
+const SHUT_IDLE = 4;      // s d'arrêt dans une rue barrée par les secours avant de faire demi-tour hors champ (voir reserve)
 const AROUND_SLOW = 0.25; // pente (m/m) d'un contournement par la file de stationnement vide (voir goAround)
 export const PED_PATIENCE = 5; // s d'arrêt derrière un piéton avant de le dépasser au pas / de le contourner (voir scan)
 
@@ -150,6 +152,8 @@ export function onTrafficBand(G, x, z, fx, fz, w, l, ele = 0) {
 // (0,35 m sur les rectangles des caisses : la silhouette de collision — cercles de physics.js — d'une caisse inclinée de
 // quelques degrés, ou d'une voiture garée posée sur une arête voisine du coude, en perd jusqu'à ~0,07 : il en reste 0,25)
 export const SWERVE_MARGIN = 0.35;
+const GIVE_LAT = 4.5, GIVE_MAX = 2.6, GIVE_SLOPE = 0.3, GIVE_WIDTH = 3.3; // m : giveWay — demi-couloir, écart, pente, passage d'un camion (2,5 m)
+export const BAND_CURB = 0.05;       // jeu entre la caisse et la bordure quand la bande dépasse la chaussée (bandLimits)
 export function swerveRange(G, h, off, hw, out = [0, 0]) {
   out[0] = (G.hDrive[h ^ 1] ? hw : hw + SWERVE_MARGIN - trafficBandRight(G, h ^ 1)) - off;
   out[1] = trafficBandRight(G, h) - hw - SWERVE_MARGIN - off;
@@ -163,7 +167,10 @@ export function swerveRange(G, h, off, hw, out = [0, 0]) {
  * police.js), qui se déportent pour contourner ou rejouent une trace.
  */
 export function bandLimits(G, h, hw, out = [0, 0]) {
-  let lo = -trafficBandRight(G, h ^ 1) + hw + SWERVE_MARGIN, hi = trafficBandRight(G, h) - hw - SWERVE_MARGIN;
+  // (rue à double sens de moins de 4,6 m : ses deux voies de 2,1 m au moins dépassent la chaussée — rue Rivals, 3,5 m : une
+  // ambulance « au bord de la bande » avait 25 cm de caisse sur le trottoir —, la bande s'arrête alors à la bordure)
+  const R = G.hWidth[h] / 2 - hw - BAND_CURB;
+  let lo = Math.max(-R, -trafficBandRight(G, h ^ 1) + hw + SWERVE_MARGIN), hi = Math.min(R, trafficBandRight(G, h) - hw - SWERVE_MARGIN);
   if (lo > hi) lo = hi = (lo + hi) / 2;
   out[0] = lo; out[1] = hi;
   return out;
@@ -376,20 +383,80 @@ export function createCars(T) {
   function release2(c) { dropLock(c.lock2, c.lock2Gen, c.forced2); c.lock2 = -1; c.forced2 = false; }
 
   // ---------------------------------------------------------------- itinéraire
+  // Rues barrées par un véhicule de secours garé (secours.js, reserve) : { key, x, y, z, r, h }. `shut` = demi-arêtes où
+  // aucune voiture IA ne s'engage plus : la rue de la scène et, en amont, celles qui n'ont pas d'autre issue.
+  const reserved = [], shut = new Set(), shutQ = [];
+  const SHUT_MAX = 40, SHUT_LEN = 300; // demi-arêtes / mètres remontés en amont au plus, par rue barrée
+  const aiEdge = (o) => hDrive[o] && !(hFlag[o] & F_NOAI);
+  /** Toutes les suites de la demi-arête p (hors demi-tour) sont-elles barrées ? */
+  function deadEnd(p) {
+    const n = hTo[p];
+    for (let k = outStart[n]; k < outStart[n + 1]; k++) { const o = outList[k]; if (o !== (p ^ 1) && aiEdge(o) && !shut.has(o)) return false; }
+    return true;
+  }
+  function rebuildShut() {
+    shut.clear();
+    for (const q of reserved) {
+      if (q.h < 0) continue;
+      shutQ.length = 0;
+      const add = (h, d) => { if (hDrive[h] && !shut.has(h)) { shut.add(h); shutQ.push(h, d); } };
+      add(q.h, 0); add(q.h ^ 1, 0);
+      for (let i = 0; i < shutQ.length && shutQ.length < 2 * SHUT_MAX; i += 2) {
+        const n = G.hFrom[shutQ[i]], d = shutQ[i + 1];
+        if (d > SHUT_LEN) continue;
+        for (let k = outStart[n]; k < outStart[n + 1]; k++) { const p = outList[k] ^ 1; if (p !== (shutQ[i] ^ 1) && aiEdge(p) && !(hFlag[p] & F_FAST) && !shut.has(p) && deadEnd(p)) add(p, d + hLen[p]); }
+      }
+    }
+  }
+  /**
+   * Véhicule de secours qui se gare en (x, y, z) : aucune voiture garée n'apparaît à moins de `r` m ; h ≥ 0 : il bouche la
+   * rue de la demi-arête h, les voitures IA prennent une autre rue (celles qui allaient s'y engager changent d'avis tant
+   * qu'elles peuvent s'arrêter avant le carrefour). Un même `key` remplace sa réservation précédente ; unreserve(key) rend tout.
+   */
+  function reserve(key, x, y, z, r, h = -1) {
+    let q = null;
+    for (const o of reserved) if (o.key === key) q = o;
+    if (!q) reserved.push(q = { key, x, y, z, r, h: -1 });
+    q.x = x; q.y = y; q.z = z; q.r = r;
+    if (q.h === h) return;
+    q.h = h; rebuildShut();
+    if (!shut.size) return;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (!c.active || c.mode !== 0 || c.fast || c.next < 0) continue;
+      if (shut.has(c.next) && c.phase === 0 && !shut.has(c.h) && c.s < c.sStop - c.speed * c.speed / (2 * BRAKE) - 2) {
+        release(c); release2(c); c.next = pick(c, c.h, c.lane); c.exit1 = pickedExit; plan(c);
+      } else if (c.next2 >= 0 && shut.has(c.next2) && !shut.has(c.next)) {
+        release2(c); c.next2 = pick(c, c.next, c.nextLane); c.exit2 = pickedExit;
+        setupTurn(c, c.next, c.next2, c.nextLane, c.t2); buildPath(c);
+      }
+    }
+  }
+  function unreserve(key) {
+    for (let i = reserved.length - 1; i >= 0; i--) if (reserved[i].key === key) { const h = reserved[i].h; reserved.splice(i, 1); if (h >= 0) rebuildShut(); }
+  }
+  /** (x, y, z) est-il sur la place réservée d'un véhicule de secours ? */
+  function onReserved(x, y, z) {
+    for (let i = 0; i < reserved.length; i++) { const q = reserved[i], dx = q.x - x, dz = q.z - z; if (dx * dx + dz * dz < q.r * q.r && Math.abs(q.y - y) < LEVEL) return true; }
+    return false;
+  }
+
   /**
    * Sortie au bout de la demi-arête h, prise depuis la voie `lane` (jamais de demi-tour, sauf cul-de-sac). −1 si impasse.
    *  - voie rapide : on reste sur la voie principale, sauf si la voiture a décidé de sortir (c.wantExit) ET se
    *    trouve déjà sur la file du côté de la bretelle ; à une bifurcation, la file choisit la branche ;
    *  - giratoire : sortie au hasard, un peu plus probable que de continuer sur l'anneau ;
-   *  - ailleurs : au hasard, de préférence à peu près tout droit et vers les grands axes.
+   *  - ailleurs : au hasard, de préférence à peu près tout droit et vers les grands axes ;
+   *  - jamais dans une rue barrée par les secours (reserve) s'il y a une autre issue, demi-tour compris.
    * Positionne `pickedExit` quand la sortie quitte une voie rapide.
    */
   function pick(c, h, lane) {
     const node = hTo[h], ux = hUx[h], uz = hUz[h], k0 = outStart[node], k1 = outStart[node + 1];
     pickedExit = false;
-    let n = 0, only = -1;
-    for (let k = k0; k < k1; k++) { const o = outList[k]; if (hDrive[o] && o !== (h ^ 1) && !(hFlag[o] & F_NOAI)) { n++; only = o; } }
-    if (n === 0) return hDrive[h ^ 1] ? h ^ 1 : -1; // cul-de-sac (ou voies interdites aux IA) : demi-tour
+    let n = 0, only = -1, barred = -1;
+    const sh = shut.size > 0;
+    for (let k = k0; k < k1; k++) { const o = outList[k]; if (hDrive[o] && o !== (h ^ 1) && !(hFlag[o] & F_NOAI)) { if (sh && shut.has(o)) barred = o; else { n++; only = o; } } }
+    if (n === 0) return hDrive[h ^ 1] ? h ^ 1 : barred; // cul-de-sac (ou voies interdites aux IA) : demi-tour
     if (n === 1) return only;
 
     if (hKind[h] >= KIND_TRUNK && (hFlag[h] & F_FAST) && !hDrive[h ^ 1]) {
@@ -421,7 +488,7 @@ export function createCars(T) {
     let total = 0, best = -1;
     for (let k = k0; k < k1; k++) {
       const o = outList[k];
-      if (!hDrive[o] || o === (h ^ 1) || (hFlag[o] & F_NOAI)) continue;
+      if (!hDrive[o] || o === (h ^ 1) || (hFlag[o] & F_NOAI) || (sh && shut.has(o))) continue;
       const cos = ux * hUx[o] + uz * hUz[o];
       let w;
       if (ring) w = hFlag[o] & F_ROUND ? (c.ringN > 14 ? 0.05 : 1) : 1.3;
@@ -554,7 +621,8 @@ export function createCars(T) {
       const uax = hUx[h], uaz = hUz[h], ubx = hUx[n], ubz = hUz[n];
       const wx = G.pointX(n, 0, offB) - G.pointX(h, 0, offA), wz = G.pointZ(n, 0, offB) - G.pointZ(h, 0, offA);
       const D = uax * ubz - uaz * ubx;
-      const sI = (wx * ubz - wz * ubx) / D, tI = (wx * uaz - wz * uax) / D;
+      // (files presque parallèles, 180° ou presque : l'intersection part à l'infini, on la ramène au nœud)
+      const far = Math.abs(D) < 1e-3, sI = far ? len : (wx * ubz - wz * ubx) / D, tI = far ? 0 : (wx * uaz - wz * uax) / D;
       let dd = Math.min(D_TURN, sI - 0.55 * len, 0.45 * lenB - tI);
       // virage serré : congé raccourci tant que la caisse balaierait la file des voitures garées (voir turnFit)
       if (dd > 2 && theta > 0.5) dd = turnFit(G, h, n, offA, offB, sI, tI, dd, c.halfLen, c.halfWid);
@@ -805,16 +873,17 @@ export function createCars(T) {
     ahN = 0;
     const put = (x, z, e) => { if (ahN < 128) { AH[3 * ahN] = x; AH[3 * ahN + 1] = z; AH[3 * ahN + 2] = e; ahN++; } };
     let left = len, b = null, u0 = 0;
+    if (!(c.s - c.sEnd < 1e4 && c.nextS > -1e4)) return false; // (raccord dégénéré : files parallèles, abscisse infinie)
     if (c.phase === 0) {
       const h = c.h, off = hOff0[h] + c.lane * hLaneW[h] + lat, s1 = Math.min(c.sEnd, c.s + left);
-      for (let s = c.s; ; s += 0.7) { if (s > s1) s = s1; put(G.pointX(h, s, off), G.pointZ(h, s, off), extra); if (s >= s1) break; }
+      for (let s = c.s, k = 0; k < 128; k++, s += 0.7) { if (s > s1) s = s1; put(G.pointX(h, s, off), G.pointZ(h, s, off), extra); if (s >= s1) break; }
       left -= s1 - c.s;
       if (left <= 0 || c.next < 0) return true;
       curveCtl(c, CTL); b = CTL;
     } else if (c.phase === 1) { b = c.bez; u0 = c.cu; }
     else return false;
     // raccord : la caisse (droite, centrée sur la courbe) déborde vers l'extérieur de hl²/(2R) au plus
-    const L = Math.max(0.5, c.curveEst), n = Math.max(2, Math.ceil(((1 - u0) * L) / 0.7)), bend = c.halfLen * c.halfLen * c.theta / (2 * L);
+    const L = Math.max(0.5, c.curveEst), n = Math.min(128, Math.max(2, Math.ceil(((1 - u0) * L) / 0.7))), bend = c.halfLen * c.halfLen * c.theta / (2 * L);
     for (let i = 0; i <= n; i++) {
       const u = u0 + (1 - u0) * (i / n), v = 1 - u;
       const x = v * v * v * b[0] + 3 * v * v * u * b[2] + 3 * v * u * u * b[4] + u * u * u * b[6];
@@ -829,7 +898,7 @@ export function createCars(T) {
     const h = c.next;
     if (left > 0 && h >= 0) {
       const off = hOff0[h] + c.nextLane * hLaneW[h] + lat + c.curveLat, s1 = Math.min(hLen[h], c.nextS + left);
-      for (let s = c.nextS + 0.7; s < s1; s += 0.7) put(G.pointX(h, s, off), G.pointZ(h, s, off), extra);
+      for (let s = c.nextS + 0.7; s < s1 && ahN < 128; s += 0.7) put(G.pointX(h, s, off), G.pointZ(h, s, off), extra);
     }
     return true;
   }
@@ -862,7 +931,7 @@ export function createCars(T) {
     const look = 9 + c.speed * 2.4, R = look + 12, RP = c.fast ? R + 160 : R;
     const hl = c.halfLen, hw = c.halfWid;
     let gap = 1e9, gs = 0, kind = 0;
-    let obs = false, obsL = 0, obsE = 0, obsX = 0, obsZ = 0; // obstacle fixe que l'on peut contourner
+    let obs = false, obsL = 0, obsE = 0, obsX = 0, obsZ = 0, obsH = 0; // obstacle fixe que l'on peut contourner
     let creep = -1, creepS = 0;                                // véhicule arrêté de tête : empiètement latéral, côté
     const offPath = c.phase === 2 || c.dodge !== 0;
     // abscisse équivalente sur le chemin, distances restantes jusqu'aux deux prochains nœuds
@@ -952,7 +1021,7 @@ export function createCars(T) {
         s2 = Math.max(0, o.speed * hd);
         isObs = o.mode === 1 && Math.abs(o.speed) < 0.5; // accidentée à l'arrêt : contournable
       }
-      if (g < gap) { gap = g; gs = s2 > 0 ? s2 : 0; kind = 1; obs = isObs; creep = -1; if (isObs) { obsL = sl; obsE = ext; obsX = o.x; obsZ = o.z; } }
+      if (g < gap) { gap = g; gs = s2 > 0 ? s2 : 0; kind = 1; obs = isObs; creep = -1; if (isObs) { obsL = sl; obsE = ext; obsX = o.x; obsZ = o.z; obsH = o.halfLen; } }
     }
 
     // 2) véhicules non pilotés par le trafic (joueur local, joueurs distants, voitures abandonnées)
@@ -960,7 +1029,8 @@ export function createCars(T) {
     const pv = player && player.vehicle;
     if (list) for (let i = 0; i < list.length; i++) {
       const v = list[i];
-      if (T.owner.has(v) || v.driver === 'police') continue; // (unité de police : elle traverse le trafic, on l'ignore)
+      const sec = v.driver === 'police';
+      if (T.owner.has(v) || (sec && !v.secours)) continue; // (unité de police : elle traverse le trafic, on l'ignore)
       const dx = v.pos.x - c.x, dz = v.pos.z - c.z;
       if (dx > R || dx < -R || dz > R || dz < -R) continue;
       if (v.pos.y - cy > LEVEL || cy - v.pos.y > LEVEL) continue;
@@ -970,6 +1040,15 @@ export function createCars(T) {
       const ofx = -Math.sin(v.yaw), ofz = -Math.cos(v.yaw);
       const ovx = v.vel ? v.vel.x : ofx * sp, ovz = v.vel ? v.vel.z : ofz * sp;
       const f = dx * fx + dz * fz, sl = dx * rx + dz * rz;
+      if (sec) {
+        // véhicule de secours qui roule devant dans le même sens (secours.js) : on reste derrière lui — avant, une voiture qui
+        // le suivait le traversait dès qu'il ralentissait. Dans tous les autres cas il est transparent, comme la police.
+        const hd = fx * ofx + fz * ofz;
+        if (hd < 0.7 || f < hl + ohl * 0.6 || f > look + ohl || Math.abs(sl) > hw + ohw + 0.2) continue;
+        const g = f - hl - ohl;
+        if (g < gap) { gap = g; gs = Math.max(0, sp * hd); kind = 1; obs = false; creep = -1; }
+        continue;
+      }
       // repli : contact franc avec un véhicule rapide, sans événement vehicle:hit → même traitement qu'un choc
       const rvx = ovx - fx * c.speed, rvz = ovz - fz * c.speed, rel = Math.hypot(rvx, rvz);
       // (module véhicules sans applyImpulse = ancienne version ou repli de la page de debug ; sinon vehicle:hit fait foi)
@@ -997,7 +1076,7 @@ export function createCars(T) {
         gap = g; gs = Math.max(0, sp * hd); kind = isPlayer ? 2 : 1;
         // à l'arrêt et vide (épave, voiture abandonnée) — ou joueur qui bloque depuis longtemps : contournable
         obs = Math.abs(sp) < 0.4 && (v.driver == null || c.blockT > 4);
-        if (obs) { obsL = sl; obsE = ext; obsX = v.pos.x; obsZ = v.pos.z; }
+        if (obs) { obsL = sl; obsE = ext; obsX = v.pos.x; obsZ = v.pos.z; obsH = along ? ohl : ohw; }
         // (empiètement latéral sur lui, s'il est à l'arrêt sans conducteur : voir creepOK)
         creep = v.driver == null && !isPlayer && Math.abs(sp) < 0.4 ? hw + ext + PARK_PASS - l : -1; creepS = sl;
       }
@@ -1038,7 +1117,7 @@ export function createCars(T) {
       if (g < gap) {
         gap = g; gs = 0; kind = 3; creep = -1;
         obs = p.mode === 1 || patient; // piéton à terre (ou planté depuis longtemps) : on le contourne
-        if (obs) { obsL = dx * rx + dz * rz; obsE = p.mode === 1 ? 0.9 : 0.05; obsX = p.x; obsZ = p.z; } // (debout : 0,05 + 0,5 de jeu)
+        if (obs) { obsL = dx * rx + dz * rz; obsE = p.mode === 1 ? 0.9 : 0.05; obsX = p.x; obsZ = p.z; obsH = 0.9; } // (debout : 0,05 + 0,5 de jeu)
       }
     }
     // 5) rames de tramway (prioritaires) : comme un véhicule devant nous
@@ -1059,7 +1138,7 @@ export function createCars(T) {
     c.creep = creep; c.creepS = creepS; c.pedSlow = pedSlow;
     c.yieldV = yv; c.yieldD = yStop;
     // contournement d'un obstacle fixe : on choisit le côté qui demande le plus petit écart, s'il tient (voir goAround)
-    if (obs && gap < 14 && c.dodgeTarget === 0 && c.phase === 0 && c.mode === 0 && c.lc === 0) goAround(c, obsL, obsE, obsX, obsZ, gap);
+    if (obs && gap < 14 && c.dodgeTarget === 0 && c.phase === 0 && c.mode === 0 && c.lc === 0) goAround(c, obsL, obsE, obsX, obsZ, gap, obsH);
     if (c.merge !== 0) {
       // bande d'accélération : on s'insère dès que la file de rive est libre (au plus tard après quelques secondes)
       if (c.mergeT <= 0 || laneFree(c, -c.merge, false)) { c.blinkT = 2.6; setBlink(c, c.merge > 0 ? 'left' : 'right'); c.merge = 0; c.lcT = 5; }
@@ -1075,30 +1154,32 @@ export function createCars(T) {
    * roulant, et la voiture garée suivante lui barrait la route).
    */
   const AR = [0, 0];
-  function goAround(c, obsL, obsE, obsX, obsZ, gap) {
+  function goAround(c, obsL, obsE, obsX, obsZ, gap, obsH) {
     const h = c.h, off = hOff0[h] + c.lane * hLaneW[h], hw = c.halfWid, cur = c.dodge; // (obsL : depuis la voiture, écart compris)
     const nl = cur + obsL - obsE - hw - 0.5, nr = cur + obsL + obsE + hw + 0.5;
     aroundRange(G, h, off, hw, AR);
     let lo = AR[0], hi = AR[1], smax = 0.8, okL = nl >= lo, okR = nr <= hi;
     if (!okL && !okR) {
       roadRange(G, h, off, hw, AR);
-      const ret = Math.max(-nl, nr) / AROUND_SLOW + c.halfLen;
-      okL = nl >= AR[0] && laneEmpty(c, nl, obsX, obsZ, gap, ret); okR = nr <= AR[1] && laneEmpty(c, nr, obsX, obsZ, gap, ret);
+      // (rabattement compté pour le côté choisi : avant, le plus grand des deux — jusqu'à 18 m de trop —, et la voiture restait
+      // derrière un camion garé qu'elle pouvait longer)
+      const far = gap + 2 * Math.max(3, obsH) + c.halfLen;
+      okL = nl >= AR[0] && laneEmpty(c, nl, obsX, obsZ, far - nl / AROUND_SLOW); okR = nr <= AR[1] && laneEmpty(c, nr, obsX, obsZ, far + nr / AROUND_SLOW);
       if (!okL && !okR) return;
       lo = AR[0]; hi = AR[1]; smax = AROUND_SLOW;
     }
     c.dodgeTarget = okL && (!okR || -nl <= nr) ? Math.min(nl, -0.05) : Math.max(nr, 0.05);
-    c.passX = obsX; c.passZ = obsZ; c.passT = 0; c.swerveT = 0;
+    c.pass.x = obsX; c.pass.z = obsZ; c.pass.h = Math.max(3, obsH + 1); c.passT = 0; c.swerveT = 0;
     c.swLo = Math.min(lo, 0, cur); c.swHi = Math.max(hi, 0, cur); c.dodgeMax = smax;
   }
   /**
    * La file de stationnement est-elle vide là où passerait un contournement à `target` m de la file (depuis le capot
-   * jusqu'à `ret` m au-delà de l'obstacle, rabattement compris) ? Aucun véhicule à l'arrêt (garé, abandonné, joueur) —
+   * jusqu'à `reach` m devant, longueur de l'obstacle et rabattement compris) ? Aucun véhicule à l'arrêt (garé, abandonné, joueur) —
    * hors l'obstacle lui-même — à moins de SWERVE_MARGIN + inclinaison de la caisse du couloir balayé.
    */
-  function laneEmpty(c, target, obsX, obsZ, gap, ret) {
+  function laneEmpty(c, target, obsX, obsZ, reach) {
     const fx = c.fx, fz = c.fz, rx = -fz, rz = fx, hw = c.halfWid, hl = c.halfLen, cy = c.y;
-    const f0 = -hl, f1 = gap + hl + 6 + ret, lat0 = target - c.dodge, m = hw + SWERVE_MARGIN + hl * AROUND_SLOW;
+    const f0 = -hl, f1 = reach + hl, lat0 = target - c.dodge, m = hw + SWERVE_MARGIN + hl * AROUND_SLOW;
     const list = ctx.vehicles.list;
     for (let i = 0; i < list.length; i++) {
       const v = list[i];
@@ -1128,7 +1209,7 @@ export function createCars(T) {
     const lo = SW_RANGE[0], hi = SW_RANGE[1];
     const d = side < 0 ? Math.max(-1.2, lo) : Math.min(1.2, hi);
     if (Math.abs(d) < 0.3) return;
-    c.dodgeTarget = d; c.passX = x; c.passZ = z; c.passT = 0; c.swerveT = 2;
+    c.dodgeTarget = d; c.pass.x = x; c.pass.z = z; c.passT = 0; c.swerveT = 2;
     c.swLo = Math.min(lo, 0, c.dodge); c.swHi = Math.max(hi, 0, c.dodge); c.dodgeMax = 0.8; // bornes du geste (aller et retour)
   }
 
@@ -1205,7 +1286,7 @@ export function createCars(T) {
     // un verrou détenu reste vivant tant que sa voiture roule (l'expiration ne sert qu'aux verrous perdus)
     if (c.lockNode >= 0 && lockGen[c.lockNode] === c.lockGen) lockT[c.lockNode] = T.now;
     if (c.lock2 >= 0 && lockGen[c.lock2] === c.lock2Gen) lockT[c.lock2] = T.now;
-    let vmax = hSpeed[h] * c.pers;
+    let vmax = hSpeed[h] * c.pers * (c.hurryT > 0 ? 1.25 : 1); // (camion de secours derrière et pas la place de se ranger)
     if (c.phase === 2) vmax = 2.6; // manœuvre de retour dans la voie après un accrochage
     else if (c.phase === 0) {
       const dC = Math.max(0, c.sEnd - c.s);
@@ -1300,13 +1381,14 @@ export function createCars(T) {
       if (c.swerveT > 0) { if (c.passT > c.swerveT) c.dodgeTarget = 0; }
       else {
         if (vmax > 3.5) vmax = 3.5;
-        if ((c.passX - c.x) * c.fx + (c.passZ - c.z) * c.fz < -(c.halfLen + 3) || c.passT > 30) c.dodgeTarget = 0;
+        if ((c.pass.x - c.x) * c.fx + (c.pass.z - c.z) * c.fz < -(c.halfLen + c.pass.h) || c.passT > 30) c.dodgeTarget = 0;
       }
     }
     if (c.emergT > 0) { c.emergT -= dt; vmax = 0; } // freinage d'urgence
     if (c.holdCd > 0) c.holdCd -= dt;
     if (c.holdT > 0) { c.holdT -= dt; vmax = 0; }
     if (c.giveT > 0) { c.giveT -= dt; if (vmax > 4) vmax = 4; } // véhicule de secours derrière : on se range au pas
+    if (c.hurryT > 0) c.hurryT -= dt;
     // piéton planté au bord de la chaussée (voir scan) : on l'attend PED_PATIENCE s, puis on le dépasse au pas
     if (c.leadKind === 3 && c.speed < 0.3) c.pedWait += dt; else if (c.speed > 3 && !c.pedSlow) c.pedWait = 0;
     if (c.pedSlow && vmax > 2.5) vmax = 2.5;
@@ -1344,7 +1426,7 @@ export function createCars(T) {
       }
       // à l'arrêt loin du carrefour (file, piéton, obstacle) : on rend les réservations, d'autres peuvent passer
       if (c.idleT > 2.5) { if (c.lock2 >= 0) release2(c); if (c.lockNode >= 0 && c.phase === 0 && c.s < c.sStop - 1) release(c); }
-      if (c.idleT > 40) c.wantRecycle = true;
+      if (c.idleT > (shut.size && c.blockKind === 1 && shut.has(c.h) ? SHUT_IDLE : 40)) c.wantRecycle = true; // (rue barrée : demi-tour hors champ)
     } else { c.idleT = 0; c.stuckT = 0; c.blockT = 0; }
 
     // clignotants : changement de file en cours, virage ou sortie de giratoire à venir
@@ -1383,6 +1465,10 @@ export function createCars(T) {
           const over = (c.cu - 1) * c.cLen;
           const s0 = c.nextS;
           if (c.dodge !== 0 && c.dodgeTarget !== 0 && c.swerveT <= 0) c.dodgeTarget = 0; // carrefour franchi : on se rabat
+          else if (c.dodgeTarget > 0) { // rangée pour un véhicule de secours : jamais au-delà de la bande de la nouvelle rue
+            const o2 = hOff0[c.next] + c.nextLane * hLaneW[c.next]; swerveRange(G, c.next, o2, c.halfWid, SW_RANGE);
+            c.dodgeTarget = Math.max(0, Math.min(c.dodgeTarget, SW_RANGE[1])); c.swHi = Math.max(SW_RANGE[1], 0, c.dodge);
+          }
           c.ringN = hFlag[c.next] & F_ROUND ? c.ringN + 1 : 0;
           if (hFlag[c.next] & F_UTURN) c.wantRecycle = true; // boucle de bord de carte : recyclée dès qu'elle est hors champ
           c.h = c.next; c.lane = c.nextLane; c.phase = 0; c.next = c.next2; c.exit1 = c.exit2;
@@ -1420,7 +1506,7 @@ export function createCars(T) {
   /** Remet une voiture (éventuellement accidentée) à l'état neuf, pilotée par le trafic. */
   function resetCar(c) {
     const v = c.v;
-    c.mode = 0; c.sev = 0; c.dodge = c.dodgeTarget = c.dodgeSlope = 0; c.lc = c.lcSlope = 0; c.emergT = 0; c.limpT = 0; c.phase = 0; c.blink = null; c.giveT = 0;
+    c.mode = 0; c.sev = 0; c.dodge = c.dodgeTarget = c.dodgeSlope = 0; c.lc = c.lcSlope = 0; c.emergT = 0; c.limpT = 0; c.phase = 0; c.blink = null; c.giveT = 0; c.hurryT = 0;
     v.remote = true; v.driver = 'ai';
     if (v.controls) v.controls.blinker = null;
     if (v.damage > 0 || v.wrecked) { if (v.repair) v.repair(); else { v.damage = 0; v.wrecked = false; } }
@@ -1499,15 +1585,17 @@ export function createCars(T) {
     if (!v) return null;
     v.driver = 'ai';
     const sp = v.spec || spec;
+    // (moins de 128 propriétés : au-delà, V8 donne à chaque voiture sa propre forme, et le calcul du trafic coûte 2 à 4 fois
+    // plus — un nouveau champ se range dans un sous-objet, comme `pass`)
     const c = {
       v, idx: cars.length, active: false, h: 0, next: -1, lane: 0, nextLane: 0, s: 0, sEnd: 0, sStop: 0, nextS: 0, curveEst: 0, theta: 0,
       phase: 0, cu: 0, cLen: 1, bez: new Float32Array(8), vCurve: 99, speed: 0, pers: 0.84 + Math.random() * 0.26,
       x: FAR, y: 0, z: FAR, yaw: 0, fx: 0, fz: -1, ele: 0, yFix: 0, lat: 0, halfLen: sp.length * 0.5, halfWid: sp.width * 0.5,
       lockNode: -1, lockGen: 0, forced: false, lock2: -1, lock2Gen: 0, forced2: false, next2: -1,
       t2: { sEnd: 0, nextS: 0, nextLane: 0, theta: 0, curveEst: 0, vCurve: 99, sStop: 0, acc: 0 }, acc: 0, merge: 0, mergeT: 0, leadKind: 0, mk: 0, mSide: 0, mOff: 0, mNx: 0, mNz: 0, mUx: 0, mUz: 1, tp: 0, waitT: 0, stuckT: 0, idleT: 0, blockT: 0, honkT: 0, ignoreT: 0, scanT: 0,
-      gap: 1e9, gapSpeed: 0, blockKind: 0, wantRecycle: false, occ: null, look: null, holdT: 0, holdCd: 0, giveT: 0,
+      gap: 1e9, gapSpeed: 0, blockKind: 0, wantRecycle: false, occ: null, look: null, holdT: 0, holdCd: 0, giveT: 0, hurryT: 0,
       mode: 0, sev: 0, restT: 0, crashAge: 0, resumeT: 0, stay: false, braked: false, fails: 0, limpT: 0, emergT: 0, recS: 0,
-      dodge: 0, dodgeTarget: 0, dodgeSlope: 0, passX: 0, passZ: 0, passT: 0, swerveT: 0, swLo: 0, swHi: 0, dodgeMax: 0.8,
+      dodge: 0, dodgeTarget: 0, dodgeSlope: 0, pass: { x: 0, z: 0, h: 3 }, passT: 0, swerveT: 0, swLo: 0, swHi: 0, dodgeMax: 0.8,
       creep: -1, creepS: 0, pedWait: 0, pedSlow: false,
       // files, itinéraire d'anticipation, céder le passage
       lc: 0, lcSlope: 0, lcT: 0, curveLat: 0, wantExit: false, exit1: false, exit2: false, ringN: 0, fast: false, blink: null, blinkT: 0,
@@ -1540,6 +1628,7 @@ export function createCars(T) {
     let h = 2 * tmp.e + (Math.random() < 0.5 ? 1 : 0), s = tmp.s;
     if (!hDrive[h]) h ^= 1;
     if (!hDrive[h] || (hFlag[h] & (F_NOAI | F_UTURN))) return false;
+    if (shut.size && shut.has(h)) return false; // rue barrée par les secours
     if (h & 1) s = hLen[h] - s;
     // densité selon le lieu (type de voie, zone, heure) : tirage d'acceptation
     const w = carWeight(tmp.e, tmp.x, tmp.z);
@@ -1582,6 +1671,7 @@ export function createCars(T) {
     return a;
   }
   function freeSpot(x, z, y, r) {
+    if (reserved.length && onReserved(x, y, z)) return false;
     const list = ctx.vehicles.list;
     for (let i = 0; i < list.length; i++) {
       if (list[i].driver === 'police') continue;
@@ -1807,10 +1897,12 @@ export function createCars(T) {
   }
 
   /**
-   * Véhicule de secours en intervention (secours.js) en (x, y, z), cap (fx, fz) : les voitures qui roulent dans le même
-   * sens devant lui, à moins de `range` m et dans un couloir de 4,5 m de part et d'autre, se serrent à droite (écart
-   * réflexe de 1,2 m au plus, seulement s'il reste de la place sur leur chaussée) et roulent alors au pas (4 m/s) pendant
-   * `sec` s ; celles qui n'ont pas la place de se serrer gardent leur allure. Appelé quelques fois par seconde ; ne coûte rien sans véhicule de secours.
+   * Véhicule de secours en intervention (secours.js, sirène du joueur) en (x, y, z), cap (fx, fz) : les voitures devant lui, à
+   * moins de `range` m et dans un couloir de 4,5 m de part et d'autre, se serrent à droite (giveSide) pendant `sec` s : contre
+   * la bordure là où personne n'est garé, sinon au bord droit de la bande roulante, en changeant d'abord de file si celle de
+   * droite est libre. Celles qui ont pu s'écarter et laissent passer un camion (GIVE_WIDTH) roulent au pas (4 m/s) ; les
+   * autres (rue étroite, voitures garées) ne freinent pas dans leur voie : elles pressent un peu l'allure devant lui. Avant : 1,2 m d'écart au plus et le pas dans tous les cas, la voiture
+   * restait à moitié devant le camion. Celles qui viennent en face se serrent aussi. Appelé quelques fois par seconde.
    */
   function giveWay(x, y, z, fx, fz, range, sec) {
     const rx = -fz, rz = fx;
@@ -1819,17 +1911,43 @@ export function createCars(T) {
       if (!c.active || c.mode !== 0 || c.y - y > LEVEL || y - c.y > LEVEL) continue;
       const dx = c.x - x, dz = c.z - z, f = dx * fx + dz * fz;
       if (f < 1 || f > range) continue;
-      const l = dx * rx + dz * rz;
-      if (l > 4.5 || l < -4.5 || c.fx * fx + c.fz * fz < 0.5) continue;
-      if (c.dodgeTarget === 0 && c.phase === 0 && c.lc === 0 && c.merge === 0) { swerve(c, 1, x, z); if (c.dodgeTarget !== 0) c.swerveT = sec + 1; }
-      // au pas seulement si elle a pu se serrer : sans place pour s'écarter (rue étroite, file de droite pleine), elle
-      // garde son allure devant lui — avant, elle tombait à 4 m/s au milieu de sa voie et le camion du joueur la percutait
-      if (c.dodgeTarget > 0 && c.giveT < sec) c.giveT = sec;
+      const l = dx * rx + dz * rz, hd = c.fx * fx + c.fz * fz;
+      if (l > GIVE_LAT || l < -GIVE_LAT || (hd < 0.5 && hd > -0.7)) continue;
+      if (c.phase !== 0 || c.merge !== 0 || (c.dodgeTarget !== 0 && c.swerveT <= 0)) continue; // (carrefour, insertion, contournement en cours)
+      const n = hLanes[c.h];
+      if (n > 1 && c.lane < n - 1) {
+        // file de droite à côté : on la prend si elle est libre, sinon on file dans la sienne
+        if (hd > 0 && c.lc === 0 && c.dodge === 0 && c.dodgeTarget === 0 && laneFree(c, 1, false)) changeLane(c, 1);
+        if (hd > 0) c.hurryT = sec;
+        continue;
+      }
+      const room = giveSide(c, x, z, sec);
+      if (room) c.giveT = Math.max(c.giveT, sec); else if (hd > 0) c.hurryT = sec;
     }
+  }
+  /** Se serrer au bord droit de la bande roulante de sa rue pendant sec s ; vrai si un camion passe alors à sa gauche. */
+  function giveSide(c, x, z, sec) {
+    const h = c.h, off = hOff0[h] + c.lane * hLaneW[h], R = hWidth[h] / 2;
+    swerveRange(G, h, off, c.halfWid, SW_RANGE);
+    const lo = SW_RANGE[0], hc = R - c.halfWid - PARK_CURB_GAP - off;
+    let hi = Math.min(SW_RANGE[1], hc), d = Math.min(GIVE_MAX, hi);
+    // contre la bordure, si cela laisse passer le camion et que la file de stationnement est vide jusqu'au rabattement
+    // (l'écart peut durer sec + 1 s)
+    const left = off - c.halfWid + Math.min(R, trafficBandRight(G, h ^ 1));
+    const dc = Math.min(GIVE_MAX, hc), reach = Math.max(5, c.speed) * (sec + 1) * 0.9 + dc / GIVE_SLOPE;
+    if (dc > d + 0.3 && dc + left >= GIVE_WIDTH && c.sEnd - c.s > Math.min(reach, 25) && laneEmpty(c, dc, x, z, reach)) { d = dc; hi = hc; }
+    if (d < 0.3 && c.dodgeTarget > 0) { c.dodgeTarget = 0; c.giveT = 0; } // plus de place devant : retour dans sa voie
+    if (d >= 0.3) {
+      if (c.dodgeTarget === 0) c.passT = 0;
+      c.dodgeTarget = d; c.pass.x = x; c.pass.z = z; c.swerveT = c.passT + sec + 1;
+      c.swLo = Math.min(lo, 0, c.dodge); c.swHi = Math.max(hi, 0, c.dodge); c.dodgeMax = GIVE_SLOPE;
+    }
+    // passage à sa gauche : du bord gauche de la bande roulante (toute la largeur, sens d'en face compris) à son flanc
+    return d >= 0.3 && d + left >= GIVE_WIDTH;
   }
 
   return {
-    update, onCrash, onHit, onHorn, crashCar, giveWay, ejectDriver, carWeight, states: cars, active, parked, loose,
+    update, onCrash, onHit, onHorn, crashCar, giveWay, reserve, unreserve, shut, ejectDriver, carWeight, states: cars, active, parked, loose,
     setTargets(nCars, nParked) { targetCars = nCars; targetParked = nParked; },
     get activeCount() { return activeCount; },
     dispose() { while (cars.length) destroy(cars[cars.length - 1]); for (const p of parked) { T.owner.delete(p.v); ctx.vehicles.remove(p.v); } parked.length = 0; },
