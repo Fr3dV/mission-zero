@@ -81,7 +81,7 @@ export function createStreetVoices(ctx, { graph, play, log }) {
     const { ac, G } = g, t = ac.currentTime, tau = k < 1 ? 0.08 : 0.3;
     if (!baseMusic) { baseMusic = G.musicBus.gain.value || 0.55; baseEngine = G.engineBus.gain.value || 0.6; }
     G.musicBus.gain.setTargetAtTime(baseMusic * k, t, tau);
-    G.engineBus.gain.setTargetAtTime(baseEngine * (0.4 + 0.6 * k), t, tau);
+    G.engineBus.gain.setTargetAtTime(baseEngine * (0.15 + 0.85 * k), t, tau);
   }
 
   // ------------------------------------------------------------------ qui parle, avec quelle voix
@@ -116,7 +116,7 @@ export function createStreetVoices(ctx, { graph, play, log }) {
     const { ac, G } = g, c = camera.position, dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz);
     if (!(d < BAB_RANGE)) return false;
     const m = camera.matrixWorld.elements, rl = Math.hypot(m[0], m[2]) || 1, V = VOICE_BY_ID[o.voice] || VOICES[0];
-    const out = ac.createGain(); out.gain.value = (1 - d / BAB_RANGE) ** 1.5 * (o.gain ?? 1);
+    const out = ac.createGain(); out.gain.value = (1 - d / BAB_RANGE) * (o.gain ?? 1);
     let last = out;
     if (ac.createStereoPanner) { last = ac.createStereoPanner(); last.pan.value = Math.max(-0.9, Math.min(0.9, (dx * m[0] + dz * m[2]) / rl / Math.max(d, 4))); out.connect(last); }
     last.connect(G.sfx);

@@ -814,7 +814,7 @@ export function createAudio(ctx) {
       const night = env?.isNight?.() ? 1 : 0, rain = env?.rain ?? 0;
       const ambLevel = (loggedIn ? 1 : 0.25) * (night ? 0.4 : 0.9) * (veh ? 0.55 : 1);
       G.amb.gain.setTargetAtTime(ambLevel * 0.5 * street.duck, t, street.duck < 1 ? 0.15 : 0.6);
-      G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17), t, 0.5);
+      G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17) * (0.3 + 0.7 * street.duck), t, street.duck < 1 ? 0.15 : 0.5);
       swellT -= dt;
       if (swellT <= 0) { swellT = 1.5 + Math.random() * 3; G.hum.gain.setTargetAtTime(0.05 + Math.random() * 0.12, t, 1.2); }
       // sirènes : le véhicule d'urgence le plus proche (police en poursuite, intervention d'ambiance) est seul audible ;

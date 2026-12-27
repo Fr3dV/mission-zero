@@ -94,7 +94,7 @@ test('une phrase : voix locale imposée, départ, fin, baisse du reste puis reto
   const b = bench(), h = b.say('Bonjour !');
   assert.ok(h); b.run(50);
   const u = b.synth.spoken[0]; assert.equal(u.voice.localService, true); assert.equal(u.lang, u.voice.lang);
-  assert.equal(b.ducks.at(-1), 0.6); assert.equal(b.pl.busy, true);
+  assert.equal(b.ducks.at(-1), 0.3); assert.equal(b.pl.busy, true);
   b.run(4000); assert.deepEqual(b.ev, ['+Bonjour !', '-Bonjour !:end']);
   assert.equal(b.ducks.at(-1), 1); assert.equal(b.pl.busy, false); assert.equal(b.timers.size, 0, 'aucune minuterie au repos');
 });
@@ -120,7 +120,7 @@ test('file bornée, attente bornée, onend une seule fois', () => {
 
 test('distance : volume décroissant, refus au loin, arrêt propre en s\'éloignant, cible recyclée', () => {
   const b = bench(), vol = (x) => { const h = b.say('Bonjour', { x }); const v = h.volume; b.pl.stop(h); b.run(200); return v; };
-  const v = [1, 6, 12, 20].map(vol); assert.ok(v[0] > v[1] && v[1] > v[2] && v[2] > v[3] && v[3] > 0.07, v.join());
+  const v = [1, 15, 20, 25].map(vol); assert.equal(v[0], 1); assert.equal(vol(10), 1, 'plein volume tout près'); assert.ok(v[0] > v[1] && v[1] > v[2] && v[2] > v[3] && v[3] > 0.07, v.join());
   assert.equal(b.say('Trop loin', { x: 40 }), null);
   b.env.cabin = 0.5; assert.ok(Math.abs(vol(1) - v[0] / 2) < 1e-9);
   b.env.cabin = 1; b.ev.length = 0;
@@ -133,7 +133,8 @@ test('distance : volume décroissant, refus au loin, arrêt propre en s\'éloign
 test('préférences, volume nul, photo ou pause, onglet caché, fermeture', () => {
   const b = bench();
   for (const [k, v, w] of [['voices', false, true], ['quiet', true, false]]) { b.env.prefs[k] = v; assert.equal(b.say('Non'), null); b.env.prefs[k] = w; }
-  b.env.volume = 0.03; const low = b.say('Tout bas'); assert.ok(low && low.volume <= 0.03, 'volume général bas : on parle bas, on ne se tait pas'); b.pl.stop(low); b.run(200);
+  b.env.volume = 0.03; const low = b.say('Tout bas'); assert.ok(low && low.volume < 0.05, 'volume général bas : on parle bas, on ne se tait pas'); b.pl.stop(low); b.run(200);
+  b.env.volume = 0.8; const std = b.say('Normal'); assert.equal(std.volume, 1, 'réglage de départ : voix au maximum'); b.pl.stop(std); b.run(200);
   b.env.volume = 0; assert.equal(b.say('Non'), null); b.env.volume = 1;
   b.say('Une phrase en cours de route'); b.run(300); b.env.muted = true; b.run(100); assert.equal(b.ev.at(-1), '-Une phrase en cours de route:muted'); b.env.muted = false;
   b.run(300); b.say('Encore une phrase'); b.run(100); b.doc.hidden = true; b.doc.fire('visibilitychange');
@@ -174,7 +175,7 @@ test('phrase longue enchaînée, niveau de bouche entre 0 et 1 et nul hors parol
 test('personnage donné en objet ou inconnu, branchements', () => {
   const b = bench(); assert.ok(b.say('Un', { voice: DEFAULT_CAST[3] })); b.run(3000); assert.ok(b.say('Deux', { voice: 'inconnu' })); assert.ok(b.pl.castOf('a').device);
   const d = speechDeps({ camera: { position: { x: 1 } }, player: { mode: 'vehicle', camera: { viewName: 'capot' } }, ui: { isOpen: () => true } });
-  assert.equal(d.cabin(), 0.5); assert.equal(d.muted(), true); assert.equal(d.volume(), 0.8);
+  assert.equal(d.cabin(), 0.7); assert.equal(d.muted(), true); assert.equal(d.volume(), 0.8);
   const calls = []; const node = () => ({ disconnect: () => calls.push('d'), connect: () => calls.push('c') });
   const g = { ...node(), gain: { setTargetAtTime: (k) => calls.push(k) } }; insertDuck({ createGain: () => g, currentTime: 0 }, [node(), node()], {})(0.6);
   assert.deepEqual(calls, ['d', 'c', 'd', 'c', 'c', 0.6]);

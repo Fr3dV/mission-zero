@@ -23,6 +23,9 @@
 // chaque usage). speechDeps(ctx) les prépare depuis le contexte du jeu ; insertDuck(ac, noeuds, sortie) crée `duck`.
 
 export const RANGE = 32, RANGE_IOS = 18;   // m : portée (iPhone : portée courte, le volume par phrase pourrait y être ignoré — non vérifié)
+const NEAR = 12;                           // m : plein volume jusque-là (les conversations se tiennent souvent de 14 à 22 m de la caméra)
+const BOOST = 1.25;                        // les voix atteignent leur maximum dès 80 % du volume général (réglage de départ)
+const DUCK = 0.3;                          // niveau de la musique et de la rue pendant une phrase proche
 const MIN_VOL = 0.07;                      // part (hors volume général) au-dessous de laquelle la phrase n'est pas dite
 const FAR_K = 1.15;                        // marge avant l'arrêt d'une phrase en cours
 const TICK = 80, GAP = 120, GAP_CUT = 60;  // ms : surveillance, silence entre deux phrases, silence après une coupure
@@ -199,7 +202,7 @@ export function speechDeps(ctx) {
     prefs: () => ctx.ui?.prefs,
     volume: () => ctx.audio?.getVolume?.() ?? 0.8,
     muted: () => { const ui = ctx.ui, pl = ctx.player; return !!(ui?.isOpen?.() || ui?.photo?.on || ctx.audio?.photoMode || pl?.photo?.on); },
-    cabin: () => { const pl = ctx.player; return pl?.mode !== 'vehicle' ? 1 : pl.camera?.viewName === 'capot' ? 0.5 : 0.72; },
+    cabin: () => { const pl = ctx.player; return pl?.mode !== 'vehicle' ? 1 : pl.camera?.viewName === 'capot' ? 0.7 : 0.9; },
     duck: (k) => ctx.audio?.duck?.(k),
   };
 }
@@ -260,8 +263,8 @@ export function createSpeechPlayer(opts = {}) {
     const dy = Number.isFinite(h.y) && Number.isFinite(l.y) ? h.y + 1.6 - l.y : 0;
     return (h.d = Math.hypot(h.x - l.x, dy, h.z - l.z));
   }
-  const share = (h) => clamp(h.gain * Math.max(0, 1 - Math.max(0, h.d - 2) / (range - 2)) ** 1.3 * val(opts.cabin, 1), 0, 1);
-  const volumeOf = (h) => clamp(val(opts.volume, 1), 0, 1) * share(h);
+  const share = (h) => clamp(h.gain * Math.max(0, 1 - Math.max(0, h.d - NEAR) / (range - NEAR)) ** 0.8 * val(opts.cabin, 1), 0, 1);
+  const volumeOf = (h) => clamp(val(opts.volume, 1) * BOOST, 0, 1) * share(h);
 
   function setDuck(k) { if (k === ducked) return; ducked = k; try { opts.duck?.(k); } catch { /* le son du jeu ne bloque pas la parole */ } }
   const call = (f, a) => { if (typeof f === 'function') try { f(a); } catch (e) { console.warn('[paroles]', e); } };
@@ -322,7 +325,7 @@ export function createSpeechPlayer(opts = {}) {
       h.segOn = now(); h.anchorT = h.segOn; h.anchorP = 0; everStarted = true;
       if (h.state === 'playing') return;
       h.state = 'playing'; h.startedAt = h.segOn; stats.said++; stats.lastDelay = h.segOn - h.t0;
-      setDuck(h.d < 6 ? 0.6 : h.d < 18 ? 0.6 + 0.4 * (h.d - 6) / 12 : 1); unduckAt = 0;
+      setDuck(DUCK + (1 - DUCK) * clamp((h.d - NEAR) / (range - NEAR), 0, 1)); unduckAt = 0;
       log?.({ name: 'parole', id: h.id, text: h.text, t: h.segOn, delay: h.segOn - h.t0, voice: h.voice, device: v.name, pitch: u.pitch, rate: u.rate, volume: u.volume, d: h.d, prio: h.prio });
       call(h.onstart, h);
     };
