@@ -134,7 +134,7 @@ test('préférences, volume nul, photo ou pause, onglet caché, fermeture', () =
   const b = bench();
   for (const [k, v, w] of [['voices', false, true], ['quiet', true, false]]) { b.env.prefs[k] = v; assert.equal(b.say('Non'), null); b.env.prefs[k] = w; }
   b.env.volume = 0.03; const low = b.say('Tout bas'); assert.ok(low && low.volume < 0.05, 'volume général bas : on parle bas, on ne se tait pas'); b.pl.stop(low); b.run(200);
-  b.env.volume = 0.8; const std = b.say('Normal'); assert.equal(std.volume, 1, 'réglage de départ : voix au maximum'); b.pl.stop(std); b.run(200);
+  b.env.volume = 0.7; const std = b.say('Normal'); assert.equal(std.volume, 1, 'réglage de départ : voix au maximum'); b.pl.stop(std); b.run(200);
   b.env.volume = 0; assert.equal(b.say('Non'), null); b.env.volume = 1;
   b.say('Une phrase en cours de route'); b.run(300); b.env.muted = true; b.run(100); assert.equal(b.ev.at(-1), '-Une phrase en cours de route:muted'); b.env.muted = false;
   b.run(300); b.say('Encore une phrase'); b.run(100); b.doc.hidden = true; b.doc.fire('visibilitychange');

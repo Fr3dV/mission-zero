@@ -24,7 +24,7 @@
 
 export const RANGE = 32, RANGE_IOS = 18;   // m : portée (iPhone : portée courte, le volume par phrase pourrait y être ignoré — non vérifié)
 const NEAR = 12;                           // m : plein volume jusque-là (les conversations se tiennent souvent de 14 à 22 m de la caméra)
-const BOOST = 1.25;                        // les voix atteignent leur maximum dès 80 % du volume général (réglage de départ)
+const BOOST = 1.45;                        // les voix atteignent leur maximum dès 70 % du volume général (réglage de départ)
 const DUCK = 0.3;                          // niveau de la musique et de la rue pendant une phrase proche
 const MIN_VOL = 0.07;                      // part (hors volume général) au-dessous de laquelle la phrase n'est pas dite
 const FAR_K = 1.15;                        // marge avant l'arrêt d'une phrase en cours
