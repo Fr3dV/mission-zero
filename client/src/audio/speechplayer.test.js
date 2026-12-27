@@ -40,8 +40,10 @@ function bench(o = {}) {
 }
 
 test('voix : françaises, locales, sans fantaisie, une par personne et celle de France d\'abord', () => {
-  const v = pickVoices(MAC);
-  assert.equal(v.length, 11);
+  assert.deepEqual(pickVoices(MAC).map((d) => d.base).sort(), ['amelie', 'thomas'], 'voix naturelles seulement');
+  const v = pickVoices(MAC.filter((d) => !/Thomas|Amélie/.test(d.name)));
+  assert.equal(v.length, 9, 'aucune voix naturelle : on garde les autres');
+  assert.equal(pickVoices(MAC.filter((d) => d.name !== 'Amélie')).filter((d) => d.g === 'f').length, 4, 'pas de femme naturelle : voix de secours');
   assert.ok(v.every((d) => d.v.localService && /^fr/.test(d.lang)));
   assert.equal(v.find((d) => d.base === 'flo').lang, 'fr-FR');
   assert.equal(pickVoices([V('Google français', 'fr-FR', false), V('Bells', 'fr-FR'), V('Anna', 'de-DE')]).length, 0);
@@ -57,11 +59,12 @@ test('distribution : stable, genres respectés sur Mac, personnages distincts m�
     assert.deepEqual([a.get(r.id).voice.uri, a.get(r.id).pitch, a.get(r.id).rate], [b.get(r.id).voice.uri, b.get(r.id).pitch, b.get(r.id).rate]);
     assert.equal(a.get(r.id).voice.g, r.g, r.id);
   }
-  assert.equal(a.get('c').voice.base, 'grandma'); assert.equal(a.get('d').voice.base, 'grandpa');
+  const s = castVoices(pickVoices(MAC.filter((d) => !/Thomas|Amélie/.test(d.name))), ROLES);
+  assert.equal(s.get('c').voice.base, 'grandma'); assert.equal(s.get('d').voice.base, 'grandpa');
   for (const list of [MAC, [V('Thomas')], [V('Thomas'), V('Amélie', 'fr-CA')], [V('Microsoft Hortense'), V('Microsoft Julie'), V('Microsoft Paul')]]) {
     const c = [...castVoices(pickVoices(list), ROLES).values()];
     assert.equal(c.length, 12);
-    for (const e of c) assert.ok(e.pitch >= 0.72 && e.pitch <= 1.42 && e.rate >= 0.85 && e.rate <= 1.25);
+    for (const e of c) assert.ok(e.pitch >= 0.8 && e.pitch <= 1.3 && e.rate >= 0.85 && e.rate <= 1.25);
     const keys = new Set(c.map((e) => `${e.voice.uri}|${e.pitch}|${e.rate}`));
     assert.equal(keys.size, 12, 'aucun doublon exact');
   }
@@ -78,7 +81,7 @@ test('les personnages du jeu : genre juste sur Mac, aucun doublon avec une à tr
     const c = [...castVoices(pickVoices(list), VOICES).values()];
     assert.equal(new Set(c.map((e) => `${e.voice.uri}|${e.pitch}|${e.rate}`)).size, VOICES.length);
     const by = castVoices(pickVoices(list), VOICES);
-    for (const k of ['zoe', 'tom']) for (const g of ['bruno', 'firmin', 'gaston', 'marc', 'nadia']) assert.ok(by.get(k).pitch > by.get(g).pitch + 0.2, `${k} plus aigu que ${g}`);
+    for (const k of ['zoe', 'tom']) for (const g of ['bruno', 'firmin', 'gaston', 'marc', 'nadia']) assert.ok(by.get(k).pitch > by.get(g).pitch + 0.15, `${k} plus aigu que ${g}`);
   }
 });
 
@@ -162,7 +165,7 @@ test('geste requis : silence avant, amorce au geste, refus du navigateur', () =>
 
 test('sans voix locale : null sans erreur ; voix arrivées plus tard ; moteur absent', () => {
   const b = bench({ list: [V('Google français', 'fr-FR', false)] }); assert.equal(b.pl.voicesCount, 0); assert.equal(b.pl.state, 'novoice'); assert.equal(b.say('Bonjour'), null);
-  b.synth.list = MAC; b.synth.fire('voiceschanged'); assert.equal(b.pl.voicesCount, 11); assert.ok(b.say('Bonjour'));
+  b.synth.list = MAC; b.synth.fire('voiceschanged'); assert.equal(b.pl.voicesCount, 2); assert.ok(b.say('Bonjour'));
   const p = createSpeechPlayer({ synth: null, win: null, doc: null }); assert.equal(p.ready, false); assert.equal(p.state, 'off'); assert.equal(p.say('x'), null); p.dispose();
 });
 

@@ -34,7 +34,7 @@ const CUT_MAX = 320;                       // ms : une coupure propre attend la 
 const SICK_AFTER = 3, SICK_MS = 45000;     // pannes de suite avant de se mettre au repos, durée du repos
 const PRIME_MS = 700;                      // ms : durée maximale de l'amorce
 const QUEUE_MAX = 3, SEG_MAX = 140;        // phrases en attente ; longueur (signes) au-delà de laquelle on découpe
-const PITCH_MIN = 0.72, PITCH_MAX = 1.42, RATE_MIN = 0.85, RATE_MAX = 1.25;
+const PITCH_MIN = 0.8, PITCH_MAX = 1.3, RATE_MIN = 0.85, RATE_MAX = 1.25;
 const PRIO = { talk: 0, line: 1, react: 2, danger: 3 };
 const WAIT = [6000, 2500, 1500, 1200];     // ms : attente admise dans la file, par priorité (une réaction tardive n'a plus de sens)
 const MOOD_PRIO = { angry: 2, surprised: 2, worried: 2 };
@@ -47,7 +47,7 @@ const val = (v, d) => { const r = typeof v === 'function' ? v() : v; return r ==
 // Prénoms connus : genre, âge (0 enfant, 1 jeune, 2 adulte, 3 âgé), timbre (1 naturel, 0 très synthétique).
 const KNOWN = {
   // Mac et iPhone
-  thomas: ['m', 2, 1], jacques: ['m', 2, 1], nicolas: ['m', 2, 1], daniel: ['m', 2, 1], amelie: ['f', 2, 1], audrey: ['f', 2, 1], aurelie: ['f', 2, 1],
+  thomas: ['m', 2, 1], jacques: ['m', 2, 0], nicolas: ['m', 2, 1], daniel: ['m', 2, 1], amelie: ['f', 2, 1], audrey: ['f', 2, 1], aurelie: ['f', 2, 1],
   marie: ['f', 2, 1], virginie: ['f', 2, 1], chantal: ['f', 2, 1], aude: ['f', 2, 1],
   eddy: ['m', 1, 0], reed: ['m', 2, 0], rocko: ['m', 2, 0], flo: ['f', 1, 0], sandy: ['f', 2, 0], shelley: ['f', 1, 0], grandma: ['f', 3, 0], grandpa: ['m', 3, 0],
   // Windows
@@ -72,7 +72,10 @@ export function describeVoice(v) {
   return { v, uri: v.voiceURI || v.name, name: v.name, lang, fr: /^fr(-fr)?$/i.test(lang), base: key || n, g, age: k ? k[1] : 2,
     natural: k ? k[2] === 1 : true, bonus: /premium|amelioree|enhanced|natural/.test(n) };
 }
-/** Voix retenues : françaises, locales, sans fantaisie, une seule fiche par « personne » (la française de France, la meilleure qualité). */
+/**
+ * Voix retenues : françaises, locales, sans fantaisie, une seule fiche par « personne » (la française de France, la
+ * meilleure qualité). Les voix de robot ne servent que si l'appareil n'a aucune voix naturelle du même genre.
+ */
 export function pickVoices(list) {
   const by = new Map();
   for (const v of list || []) {
@@ -80,7 +83,8 @@ export function pickVoices(list) {
     const o = by.get(d.base), sc = (x) => (x.fr ? 2 : 0) + (x.bonus ? 1 : 0);
     if (!o || sc(d) > sc(o) || (sc(d) === sc(o) && d.uri < o.uri)) by.set(d.base, d);
   }
-  return [...by.values()].sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
+  const all = [...by.values()], good = new Set(all.filter((d) => d.natural).map((d) => d.g));
+  return all.filter((d) => d.natural || !good.has(d.g)).sort((a, b) => (a.uri < b.uri ? -1 : a.uri > b.uri ? 1 : 0));
 }
 
 // Distribution de secours, si l'appelant ne donne pas VOICES (shared/voices-script.js).
@@ -123,12 +127,13 @@ export function castVoices(voices, characters) {
     const r0 = clamp(c.rate, RATE_MIN, RATE_MAX);
     if (c.g && best.g && c.g !== best.g) p = (c.g === 'f' ? 1.14 : 0.86) + (p - 1) * 0.8; // autre genre : on décale, sans caricature
     else if (c.age === 3 && best.age === 3) p = 1 + (p - 1) * 0.4;                 // voix déjà âgée : ne pas forcer deux fois
-    if (c.age === 0) p = Math.max(p, best.g === 'm' ? 1.4 : 1.28);
+    if (c.age === 0) p = Math.max(p, best.g === 'm' ? 1.3 : 1.22);
     p = clamp(p, PITCH_MIN, PITCH_MAX);
     // deux personnages sur la même voix : on vise 0,09 de hauteur ou 0,07 de débit d'écart
     const mates = used.get(best.uri) || [];
     let r = r0, bestGap = -9, fp = p, fr = r;
     for (const dr of [0, 0.08, -0.08]) for (const dp of [0, 0.1, -0.1, 0.2, -0.2, 0.3, -0.3]) {
+      if (c.age === 0 && dp < 0) continue;                                      // un enfant garde sa voix aiguë : seul le débit change
       const q = clamp(p + dp, PITCH_MIN, PITCH_MAX), s = clamp(r0 + dr, RATE_MIN, RATE_MAX);
       let gap = 9;
       for (const m of mates) gap = Math.min(gap, Math.max(Math.abs(m.pitch - q) / 0.09, Math.abs(m.rate - s) / 0.07));
