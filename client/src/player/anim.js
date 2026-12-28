@@ -1,8 +1,8 @@
 // Animations procédurales. Chaque pose remplit P = [NB × 3 angles d'Euler XYZ] + [dx, dy, dz] du bassin.
 // Conventions : rotation X > 0 = le membre part vers l'avant (−Z) ; buste X < 0 = penché en avant ; gauche = −X.
-// Les jambes en marche/course sont résolues par cinématique inverse sur une trajectoire de cheville calée sur la
-// vitesse réelle (le pied d'appui ne glisse pas).
+// Marche, course, arrêt et attitudes des bras : gait.js.
 import { BONE, NB, HIP_Y, KNEE_Y, ANKLE_Y } from './body.js';
+import { poseIdle, poseWalk, poseRun, phaseRate, gripRisers } from './gait.js';
 
 const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, SL, FTL, TR, SR, FTR } = BONE;
 export const PN = NB * 3 + 3, DX = NB * 3, DY = NB * 3 + 1, DZ = NB * 3 + 2;
@@ -14,7 +14,7 @@ const pos = (v) => (v > 0 ? v : 0);
 const fr = (v) => v - Math.floor(v);
 const sm = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
-/** Jambe : phase p (0 = pose du talon), fraction d'appui beta, course d'appui Sh, hauteur de levée, hauteur de hanche. */
+/** (sert à la marche accroupie ; marche et course normales : gait.js) Jambe : phase p (0 = pose du talon), fraction d'appui beta, course d'appui Sh, hauteur de levée, hauteur de hanche. */
 function leg(P, T, S, F, p, beta, Sh, lift, hipY, pelvisPitch, run) {
   let f, fp, ya; const shift = run ? 0.1 : 0.04;
   if (p < beta) { // appui : le pied reste au sol, la hanche avance
@@ -39,106 +39,8 @@ function leg(P, T, S, F, p, beta, Sh, lift, hipY, pelvisPitch, run) {
   P[T * 3] = th - pelvisPitch; P[S * 3] = -k; P[F * 3] = fp - (th - k);
 }
 
-/** Attitude propre au personnage (bras) : mains dans les poches, bras croisés, téléphone, mains dans le dos, main sur la hanche. */
-function attitude(P, g, w, walking, t) {
-  const a = g.att;
-  if (!a || a === 'relax' || w <= 0) return;
-  const mix = (b, x, y, z, k = w) => { P[b * 3] += (x - P[b * 3]) * k; P[b * 3 + 1] += (y - P[b * 3 + 1]) * k; P[b * 3 + 2] += (z - P[b * 3 + 2]) * k; };
-  if (a === 'pockets') {
-    mix(AL, -0.2, -0.35, -0.08); mix(AR, -0.2, 0.35, 0.08); mix(FL, 0.66, 0, 0.1); mix(FR, 0.66, 0, -0.1); mix(HL, -0.25, 0, 0); mix(HR, -0.25, 0, 0);
-    P[CH * 3] -= 0.03 * w; P[NK * 3] += 0.03 * w;
-  } else if (a === 'phone') {
-    const sc = Math.sin(t * 0.7 + g.phase) * 0.03;
-    mix(AR, 0.5, 0.55, 0.02); mix(FR, 1.95 + sc, 0, 0); mix(HR, -0.2, 0, 0);
-    P[NK * 3] += (-0.28 - P[NK * 3]) * w * 0.9; P[HD * 3] += (-0.22 - P[HD * 3]) * w * 0.9; P[HD * 3 + 1] *= 1 - 0.8 * w; P[NK * 3 + 1] *= 1 - 0.8 * w; P[CH * 3] -= 0.05 * w;
-  } else if (walking) return;
-  else if (a === 'crossed') {
-    mix(AL, 0.28, -1.15, 0.04); mix(AR, 0.36, 1.15, -0.04); mix(FL, 1.62, 0, 0); mix(FR, 1.5, 0, 0); mix(HL, 0.1, 0, 0); mix(HR, 0.1, 0, 0);
-    P[CH * 3] -= 0.03 * w; P[SP * 3] += 0.04 * w;
-  } else if (a === 'behind') {
-    mix(AL, -0.42, -1.4, -0.06); mix(AR, -0.42, 1.4, 0.06); mix(FL, 1.05, 0, 0); mix(FR, 1.2, 0, 0);
-    P[CH * 3] += 0.04 * w; P[SP * 3] += 0.03 * w;
-  } else if (a === 'hip') {
-    const s = g.side < 0 ? AL : AR, f = g.side < 0 ? FL : FR, k = g.side < 0 ? -1 : 1;
-    mix(s, -0.18, 1.15 * k, 0.5 * k); mix(f, 1.55, 0, 0); mix(g.side < 0 ? HL : HR, -0.5, 0, 0);
-  }
-}
-
 export const POSES = {
-  idle(P, t, g) {
-    const ph = g.phase, br = Math.sin(t * 1.55 + ph), w = Math.sin(t * 0.33 + ph * 2), w2 = Math.sin(t * 0.21 + ph);
-    // hanché : le poids repose surtout sur une jambe, avec de lents transferts
-    const sh = Math.max(-1, Math.min(1, (g.side || 1) * (0.62 + 0.22 * w2) + 0.3 * w * Math.max(0, Math.sin(t * 0.07 + ph))));
-    const lookY = (Math.sin(t * 0.27 + ph * 3) + 0.6 * Math.sin(t * 0.61 + ph)) * 0.2 * g.look, lookX = Math.sin(t * 0.19 + ph * 5) * 0.05;
-    const fid = Math.sin(t * 0.9 + ph) * Math.sin(t * 0.37 + ph * 2) * 0.03; // micro-mouvements
-    set(P, H, -g.stoop * 0.3, 0.05 * sh, 0.055 * sh);
-    set(P, SP, 0.012 * br - g.stoop * 0.5, -0.025 * sh, -0.05 * sh);
-    set(P, CH, -0.025 + 0.028 * br - g.stoop * 0.6, lookY * 0.15 - 0.02 * sh, -0.03 * sh + fid * 0.3);
-    set(P, NK, 0.04 + g.stoop * 0.6 + lookX, lookY * 0.35, 0.012 * sh);
-    set(P, HD, -0.03 - 0.012 * br, lookY * 0.5, 0.025 * sh * g.look - fid * 0.4);
-    // bras relâchés le long du corps : coudes un peu fléchis, avant-bras vers les cuisses
-    set(P, AL, 0.05 + 0.01 * br - 0.03 * sh + fid, -0.22, 0.015 - 0.01 * br); set(P, AR, 0.05 + 0.01 * br + 0.03 * sh - fid, 0.22, -0.015 + 0.01 * br);
-    set(P, FL, 0.3 + 0.02 * br + 0.06 * Math.max(0, -sh), 0, 0.07); set(P, FR, 0.3 + 0.02 * br + 0.06 * Math.max(0, sh), 0, -0.07);
-    set(P, HL, 0.14, 0, 0.05); set(P, HR, 0.14, 0, -0.05);
-    attitude(P, g, 1, false, t);
-    // jambe d'appui tendue, l'autre fléchie et un peu ouverte
-    const fl = pos(sh) * 0.17, frr = pos(-sh) * 0.17;
-    set(P, TL, 0.03 + fl, g.toeOut + 0.12 * pos(sh), -0.03 - 0.055 * sh); set(P, TR, 0.03 + frr, -g.toeOut - 0.12 * pos(-sh), 0.03 - 0.055 * sh);
-    set(P, SL, -0.05 - fl * 2); set(P, SR, -0.05 - frr * 2);
-    set(P, FTL, 0.02 + fl, 0, 0); set(P, FTR, 0.02 + frr, 0, 0);
-    P[DX] = -0.026 * sh; P[DY] = -0.003 + 0.002 * br - 0.006 * Math.abs(sh); P[DZ] = 0;
-  },
-
-  walk(P, t, g, phi, v) {
-    const stride = (0.68 + 0.44 * v) / g.cadence;
-    const beta = Math.min(0.57, 0.8 / stride), Sh = beta * stride;
-    const pL = fr(phi / TAU), pR = fr(pL + 0.5), k = Math.min(1.2, Sh / 0.8);
-    const r = Sh / 2 - 0.04, base = ANKLE_Y + 0.015 + Math.sqrt(Math.max(0.3, REACH * REACH - r * r));
-    const mid = Math.cos(TAU * 2 * (pL - beta / 2));
-    const hipY = Math.min(HIP_Y - 0.004, base + Math.max(0, Math.min(0.03 * g.bounce, HIP_Y - 0.006 - base)) * (0.5 + 0.5 * mid));
-    const lat = Math.cos(TAU * (pL - beta / 2)), c = Math.cos(TAU * pL);
-    const pitch = -0.025 - g.stoop * 0.3 - 0.012 * v;
-    set(P, H, pitch, -0.085 * k * c, -0.045 * g.sway * lat);
-    set(P, SP, -0.015 - g.stoop * 0.5, 0.05 * k * c, 0.026 * g.sway * lat);
-    set(P, CH, -0.01 - g.stoop * 0.6, 0.09 * k * c, 0.014 * g.sway * lat);
-    set(P, NK, 0.03 + g.stoop * 0.6, -0.03 * k * c, 0);
-    set(P, HD, 0.015, -0.025 * k * c, 0.004 * lat);
-    const a = 0.34 * g.arm * k, sw = Math.cos(TAU * pL - 0.25);
-    const sw2 = Math.cos(TAU * pL - 0.25 - 0.55); // l'avant-bras suit avec un temps de retard
-    set(P, AL, -a * sw + 0.03, -0.18, -0.012); set(P, AR, a * sw + 0.03, 0.18, 0.012);
-    set(P, FL, 0.22 + 0.3 * g.arm * pos(-sw2) + 0.06 * v, 0, 0.06); set(P, FR, 0.22 + 0.3 * g.arm * pos(sw2) + 0.06 * v, 0, -0.06);
-    set(P, HL, 0.12, 0, 0.05); set(P, HR, 0.12, 0, -0.05);
-    set(P, TL, 0, g.toeOut, -0.015 + 0.03 * g.sway * lat); set(P, TR, 0, -g.toeOut, 0.015 + 0.03 * g.sway * lat);
-    set(P, SL, 0); set(P, SR, 0); set(P, FTL, 0); set(P, FTR, 0);
-    leg(P, TL, SL, FTL, pL, beta, Sh, 0.085, hipY, pitch, false);
-    leg(P, TR, SR, FTR, pR, beta, Sh, 0.085, hipY, pitch, false);
-    attitude(P, g, 0.85, true, t);
-    P[DX] = -0.02 * g.sway * lat; P[DY] = hipY - HIP_Y; P[DZ] = 0;
-  },
-
-  run(P, t, g, phi, v) {
-    const stride = (1.25 + 0.34 * v) / g.cadence, Sh = Math.min(0.78, 0.46 + 0.05 * v), beta = Sh / stride;
-    const pL = fr(phi / TAU), pR = fr(pL + 0.5);
-    const r = Sh / 2 - 0.1, base = Math.min(0.868, ANKLE_Y + 0.015 + Math.sqrt(Math.max(0.3, REACH * REACH - r * r)));
-    const osc = Math.cos(TAU * 2 * (pL - beta / 2)); // +1 au milieu de l'appui, −1 en suspension
-    const hipY = Math.min(HIP_Y, base - 0.028 * (0.5 + 0.5 * osc) + 0.03 * g.bounce * (0.5 - 0.5 * osc));
-    const lat = Math.cos(TAU * (pL - beta / 2)), c = Math.cos(TAU * pL);
-    const pitch = -0.13 - 0.012 * v - g.stoop * 0.3;
-    set(P, H, pitch, -0.15 * c, -0.04 * lat);
-    set(P, SP, -0.07, 0.1 * c, 0.02 * lat);
-    set(P, CH, -0.05, 0.19 * c, 0.012 * lat);
-    set(P, NK, 0.1, -0.07 * c, 0);
-    set(P, HD, 0.12, -0.07 * c, 0);
-    const a = 0.72 * (0.8 + 0.2 * g.arm), sw = Math.cos(TAU * pL - 0.2);
-    set(P, AL, -a * sw + 0.1, 0.15, -0.1); set(P, AR, a * sw + 0.1, -0.15, 0.1);
-    set(P, FL, 1.45 - 0.3 * sw, 0, 0.3); set(P, FR, 1.45 + 0.3 * sw, 0, -0.3);
-    set(P, HL, 0.15, 0, 0.1); set(P, HR, 0.15, 0, -0.1);
-    set(P, TL, 0, 0.03, -0.015); set(P, TR, 0, -0.03, 0.015);
-    set(P, SL, 0); set(P, SR, 0); set(P, FTL, 0); set(P, FTR, 0);
-    leg(P, TL, SL, FTL, pL, beta, Sh, 0.3, hipY, pitch, true);
-    leg(P, TR, SR, FTR, pR, beta, Sh, 0.3, hipY, pitch, true);
-    P[DX] = -0.012 * lat; P[DY] = hipY - HIP_Y; P[DZ] = 0;
-  },
+  idle: poseIdle, walk: poseWalk, run: poseRun, // gait.js
 
   sit(P, t, g, phi, v, st) {
     const br = Math.sin(t * 1.5 + g.phase), r = st.recline, steer = st.steer || 0;
@@ -158,7 +60,7 @@ export const POSES = {
 
   /** Assis sur une chaise (origine du groupe au sol, assise à ~0,45 m) : buste droit ou penché, une main sur la table, l'autre tient une tasse. */
   sit_chair(P, t, g) {
-    const br = Math.sin(t * 1.5 + g.phase), fwd = g.hurry > 0.55 ? -0.2 : 0.06, crossed = g.look > 1.05, k = g.side || 1;
+    const br = Math.sin(t * 1.5 + g.phase), fwd = g.hurry > 0.55 ? -0.2 : 0.06, crossed = g.look > 1.05 && !g.skirt, k = g.side || 1;
     const sip = sm(Math.sin(t * 0.55 + g.phase * 4) * 5 - 3.6); // de temps en temps, la tasse monte aux lèvres
     set(P, H, fwd * 0.6, 0, 0); set(P, SP, fwd * 0.4 - 0.03, 0, 0); set(P, CH, -0.03 + 0.016 * br, 0.05 * Math.sin(t * 0.23 + g.phase), 0);
     set(P, NK, 0.03 - fwd * 0.5 + 0.1 * sip, 0.22 * Math.sin(t * 0.31 + g.phase * 2) * g.look, 0); set(P, HD, -0.02, 0.2 * Math.sin(t * 0.31 + g.phase * 2) * g.look, 0);
@@ -357,6 +259,7 @@ Object.assign(POSES, {
     set(P, H, -0.1 + sw * 0.5); set(P, SP, -0.05 + br); set(P, CH, -0.03); set(P, NK, 0.06); set(P, HD, 0.08);
     set(P, AL, 2.72, 0, -0.3 + sw); set(P, AR, 2.72, 0, 0.3 + sw);
     set(P, FL, 0.42, 0, 0.12); set(P, FR, 0.42, 0, -0.12); set(P, HL, 0.5); set(P, HR, 0.5);
+    if (g.shx) gripRisers(P, g);
     set(P, TL, -0.22 + sw, 0.04, -0.05); set(P, TR, -0.12 - sw, -0.04, 0.05);
     set(P, SL, -0.62); set(P, SR, -0.48);
     set(P, FTL, -0.35); set(P, FTR, -0.35);
@@ -384,8 +287,4 @@ Object.assign(POSES, {
 
 export const ANIMS = Object.keys(POSES);
 
-/** Vitesse de phase (rad/s) pour une vitesse v (m/s, à l'échelle du squelette de référence). */
-export function phaseRate(v, runW, cadence) {
-  const sw = (0.68 + 0.44 * v) / cadence, sr = (1.25 + 0.34 * v) / cadence;
-  return (TAU * v) / (sw + (sr - sw) * runW);
-}
+export { phaseRate };

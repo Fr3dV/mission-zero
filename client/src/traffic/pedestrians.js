@@ -26,6 +26,7 @@
 //   - klaxon du joueur (onHorn) : sursaut des piétons à moins de 12 m.
 import { createCharacter } from '../player/index.js';
 import { baseHeightAt } from '@shared/terrain.js';
+import { sidestep } from './sidestep.js';
 import { F_WALK, F_ELEV, KIND_STREET, KIND_QUAY } from './graph.js';
 import { A_RESIDENTIAL, A_COMMERCIAL, A_INDUSTRIAL, A_PEDESTRIAN, A_GREEN, A_NOGO } from './areas.js';
 
@@ -48,6 +49,7 @@ export function createPedestrians(T) {
   T.peds = peds;
   const tmp = { e: 0, s: 0, x: 0, z: 0 };
   const tmpN = { h: -1, s: 0, d: 0, lat: 0 };
+  const way = { side: 0, gap: 1 }; // sortie de sidestep
   let target = 0, activeCount = 0, frame = 0, lastAlarm = -9;
 
   // ---- rues piétonnes (routes kind 'pedestrian', hors graphe) : petit index spatial de leurs segments
@@ -390,7 +392,7 @@ export function createPedestrians(T) {
       // réaction au danger : délai avant d'esquiver (les distraits réagissent trop tard)
       react: Math.random() < 0.25 ? 0.7 + Math.random() * 0.6 : 0.12 + Math.random() * 0.3, threatT: 0,
       mode: 0, vx: 0, vz: 0, vy: 0, hy: 0, downT: 0, getT: 0, hitCd: 0, hurt: false, srcX: 0, srcZ: 0,
-      needSnap: false, fdx: 0, fdz: 0, fleeT: 0, watchT: 0, wx: 0, wz: 0, tilt: 0, tiltTarget: 0, yOff: 0, hasKnock: typeof ch.knock === 'function',
+      needSnap: false, sideTo: 0, side1: 0, gapTo: 1, gap: 1, /* se croiser sans se toucher : sidestep.js */ fdx: 0, fdz: 0, fleeT: 0, watchT: 0, wx: 0, wz: 0, tilt: 0, tiltTarget: 0, yOff: 0, hasKnock: typeof ch.knock === 'function',
       // esquive réussie devant le joueur (contrat v6) : dgT = délai avant `pedestrian:dodge`, dgV = son véhicule, dgCd = repos
       dgT: 0, dgV: null, dgCd: 0,
       // flânerie : 0 = trottoirs du graphe, 1 = rue piétonne (fi = indice, fk = sommet visé, fdir, fo = décalage), 2 = place (fi = zone)
@@ -622,9 +624,12 @@ export function createPedestrians(T) {
         walkAnim(p);
       }
     } else {
-      const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz), st = p.cur * dt;
-      if (d <= st + 0.15) arrive(p);
-      else { mx = dx / d; mz = dz / d; p.x += mx * st; p.z += mz * st; moving = true; }
+      const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz), kd = Math.min(1, dt * 6);
+      if (full && d > 0.01) { sidestep(p, dx / d, dz / d, peds, way); p.sideTo = way.side; p.gapTo = way.gap; if (p.stage !== 3) setAnim(p, p.jog ? 'run' : 'walk', p.cur * p.gap); }
+      p.side1 += (p.sideTo - p.side1) * kd; p.gap += (p.gapTo - p.gap) * kd;
+      const st = p.cur * p.gap * dt, ss = p.side1 * 0.75 * dt;
+      if (d <= st + 0.15 || (d < 0.9 && p.gap < 0.6)) arrive(p); // but atteint, ou déjà occupé par un autre
+      else { mx = dx / d; mz = dz / d; p.x += mx * st - mz * ss; p.z += mz * st + mx * ss; const tx = mx; mx -= mz * p.side1 * 0.4; mz += tx * p.side1 * 0.4; moving = true; }
     }
     if (moving) {
       // rotation douce vers la direction de marche (ou vers ce que l'on regarde)

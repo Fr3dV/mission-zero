@@ -127,7 +127,7 @@ export class Ragdoll {
     const tgt = springMode ? this.lie : this.air, K = springMode ? 85 : 34, C = springMode ? 15 : 5.5;
     const lag = springMode ? 0 : this.w * 0.05, a = this.a, v = this.v;
     let vmax = 0;
-    for (let b = 0; b < NB - 1; b++) {
+    for (let b = 0; b < BONE.LID; b++) {
       const kb = K * STIFF[b], cb = C * (0.7 + 0.3 * STIFF[b]);
       for (let j = 0; j < 3; j++) {
         const i = b * 3 + j, lo = LIM[b * 6 + j * 2], hi = LIM[b * 6 + j * 2 + 1];

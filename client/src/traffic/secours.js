@@ -62,6 +62,8 @@
 import { baseHeightAt } from '@shared/terrain.js';
 import { ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { createCharacter } from '../player/index.js';
+import { wheelFor } from '../player/acting.js';
+import { dressUniform } from '../player/uniform.js';
 import { makeLook } from '../player/look.js';
 import { KIND_PEDESTRIAN, F_NOAI, F_UTURN, F_SERVICE } from './graph.js';
 import { pickSecoursType, secoursDelay, secoursSpeed, sirenKind, fallbackColor, serviceOf, parkAlong, pickStart, sceneLimit, canPass, spotCost, DOUSE_PER_SEC, MAX_DISPATCH } from './fleet.js';
@@ -96,7 +98,7 @@ const JAM_SEC = 180;                  // s : plus loin que ça, il renonce, et l
 // Le déport (et la ligne de l'itinéraire, qui coupe les angles) reste dans la bande roulante de la rue, à 0,25 m de son bord
 // (cars.bandLimits) : au-delà, ce sont les voitures garées. Bornes prises sur le tronçon courant et ceux des 2 s qui suivent ;
 // rue trop étroite pour contourner (rue Lepic : voiture qui se range devant lui), il la suit au pas au lieu de doubler.
-const DRIVER = { police: { color: '#1b2a4a', skin: '#e0ac7e' }, pompiers: { color: '#1d2330', skin: '#c68d5e' } };
+const DRIVER = { police: { color: '#1b2a4a', skin: '#e0ac7e' }, pompiers: { color: '#2c3752', skin: '#c68d5e' } };
 
 // courses (dispatch)
 const ROAD_MIN = 150, ROAD_MAX = 350; // départ : distance par la route jusqu'à la place (m)
@@ -124,13 +126,12 @@ const STRAY_MIN = 12, STRAY_MAX = 120; // équipage à pied laissé sans véhicu
 const CONES = 4;                      // plots par course de police
 const CREW_REACH = 70;                // m : l'équipage va jusqu'à la scène à pied (véhicule garé plus loin, rue bloquée)
 const LADDER_SEC = 6;                 // s : l'échelle aérienne se dresse vers le chat (pompier_echelle, événement 'chat')
-// Tenues : seule la couleur du haut se passe à createCharacter ; le reste (bas, couleur de la casquette) vient de la graine
-// (opts.name). On cherche, une fois, des graines dont la tenue tirée convient (makeLook est déterministe).
-const DARK = ['#1c1e22', '#2c2f36', '#27364f', '#3c4048', '#14161a', '#1b2333'];
+// Tenues : la même pour tout l'équipage ; le visage, la taille et la coiffure viennent de la graine (opts.name).
+const UNIFORM = { bottom: '#1c1e22', shoes: '#17181b', hat: '#1b2333', inner: '#1b2333' };
 const OUTFITS = {
-  pompiers: { color: '#1d2330', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false }, helmet: true },
-  vsav: { color: '#1d2330', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'baskets', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false } },
-  police: { color: '#1b2a4a', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'casquette', bag: 'none', scarf: false, glasses: 0, headphones: false }, cap: true },
+  pompiers: { color: '#2c3752', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false }, helmet: true },
+  vsav: { color: '#2c3752', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false } },
+  police: { color: '#1b2a4a', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'casquette', bag: 'none', scarf: false, glasses: 0, headphones: false } },
 };
 // Le joueur part avec le véhicule (espaces insécables devant ! et ?).
 const QUIPS = {
@@ -388,13 +389,13 @@ export function createSecours(T, cars, police) {
       if (v.occupant || !v.group) return;
       try {
         const d = DRIVER[kind === 'pompiers' ? 'pompiers' : 'police'];
-        const ch = createCharacter(ctx, { lod: true, shadow: false, color: d.color, skin: d.skin, name: 'secours' });
+        const ch = createCharacter(ctx, { lod: true, shadow: false, color: d.color, skin: d.skin, name: 'secours', attitude: 'relax', weather: '', colors: UNIFORM, outfit: OUTFITS[kind === 'pompiers' ? 'pompiers' : 'police'].outfit });
         if (!ch || !ch.group) return;
         const st = v.seat, sc = ch.scale || 1;
         v.group.add(ch.group);
         ch.group.position.set(st ? st.x : -(v.spec.width || 1.7) * 0.2, (st ? st.y : 0.45) - 0.5 * sc, st ? st.z : 0.12);
         ch.group.rotation.set(0, 0, 0); ch.group.visible = true;
-        ch.setState({ anim: 'sit', speed: 0, wheel: v.wheelPos || null, steer: 0 });
+        ch.setState({ anim: 'sit', speed: 0, wheel: wheelFor(v, ch.group), steer: 0 });
         if (ch.snap) ch.snap();
         v.occupant = run.occ = ch;
       } catch (e) { run.occ = null; }
@@ -1166,33 +1167,18 @@ export function createSecours(T, cars, police) {
     addWp(m, v.pos.x + fx * e + rx * l1, v.pos.z + fz * e + rz * l1);
     addWp(m, v.pos.x + fx * e + rx * l2, v.pos.z + fz * e + rz * l2);
   }
-  // tenues : graines dont la tenue tirée convient, cherchées une fois par service
+  // tenues : graines dont les cheveux tiennent sous le casque, cherchées une fois par service
   const seeds = {};
   function seedsFor(svc) {
     if (seeds[svc]) return seeds[svc];
     const o = OUTFITS[svc], out = [];
     for (let i = 0; i < 600 && out.length < 6; i++) {
       const name = 'secours:' + svc + ':' + i, l = makeLook({ name, color: o.color, outfit: o.outfit, weather: '' });
-      if (!DARK.includes(l.colors.bottom)) continue;
-      if (o.cap && !DARK.includes(l.colors.hat)) continue;
       if (o.helmet && (l.hair === 'afro' || l.hair === 'chignon' || l.hair === 'long')) continue;
       out.push(name);
     }
     if (!out.length) out.push('secours:' + svc);
     return (seeds[svc] = out);
-  }
-  let helmetGeo = null, helmetMat = null;
-  function addHelmet(ch) {
-    const THREE = ctx.THREE, head = ch.bones && ch.bones[4];
-    if (!THREE || !head) return;
-    if (!helmetGeo) {
-      // casque F1 : calotte argentée un peu plus large que le crâne (repère de l'os de la tête : sommet du crâne à ~0,21 m)
-      helmetGeo = new THREE.SphereGeometry(0.118, 14, 7, 0, Math.PI * 2, 0, Math.PI * 0.52);
-      helmetMat = new THREE.MeshStandardMaterial({ color: '#dfe3e8', roughness: 0.3, metalness: 0.25 });
-    }
-    const m = new THREE.Mesh(helmetGeo, helmetMat);
-    m.name = 'casque'; m.position.set(0, 0.112, 0.004); m.castShadow = false; m.receiveShadow = false;
-    head.add(m);
   }
   function spawnCrew(S) {
     S.members.length = 0;
@@ -1201,9 +1187,9 @@ export function createSecours(T, cars, police) {
     const ex = S.ev && isFinite(S.ev.x) ? S.ev.x : S.sx, ez = S.ev && isFinite(S.ev.z) ? S.ev.z : S.sz;
     for (let k = 0; k < 2; k++) {
       let ch = null;
-      try { ch = createCharacter(ctx, { color: o.color, outfit: o.outfit, weather: '', name: names[(dispSerial * 2 + k) % names.length] }); } catch (e) { ch = null; }
+      try { ch = createCharacter(ctx, { color: o.color, outfit: o.outfit, colors: UNIFORM, weather: '', attitude: 'relax', name: names[(dispSerial * 2 + k) % names.length] }); } catch (e) { ch = null; }
       if (!ch || !ch.group) continue;
-      if (o.helmet) addHelmet(ch);
+      try { dressUniform(ch, S.svc, names[(dispSerial * 2 + k) % names.length]); } catch (e) { console.warn('[trafic] tenue', e); }
       ctx.scene.add(ch.group);
       doorSpot(v, k, tmpP);
       const m = { ch, owner: S, k, x: tmpP.x, y: tmpP.y, z: tmpP.z, yaw: v.yaw, face: v.yaw, wp: new Float32Array(16), wn: 0, wi: 0, left: 0, far: false, anim: '', rest: 'idle', task: 0, cyc: k * 1.7, strayT: 0, sayT: -1, svc: S.svc, waveYaw: 0 };
@@ -1507,7 +1493,6 @@ export function createSecours(T, cars, police) {
       while (crew.length) disposeMember(crew[crew.length - 1]);
       if (cones) { cones.removeFromParent(); cones.geometry.dispose(); cones.material.dispose(); cones = null; }
       if (ladders) { ladders.removeFromParent(); ladders.geometry.dispose(); ladders.material.dispose(); ladders = null; }
-      if (helmetGeo) { helmetGeo.dispose(); helmetMat.dispose(); helmetGeo = helmetMat = null; }
       if (speech) { speech.dispose(); speech = null; }
     },
     _debug: { run, get points() { return amb.points; }, get sPass() { return amb.sPass; }, slots, crew, get clock() { return clock; }, get fail() { return fail; } },

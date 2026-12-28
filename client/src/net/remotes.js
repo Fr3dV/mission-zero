@@ -1,4 +1,4 @@
-// Joueurs distants : tampon d'instantanés, interpolation (~120 ms de retard), rendu des avatars,
+// Joueurs distants : tampon d'instantanés, interpolation (~155 ms de retard, états redatés : retime.js), rendu des avatars,
 // de leurs voitures et des étiquettes de pseudo. N'utilise que les contrats de player (createCharacter)
 // et vehicles (spawn / setTransform / remove), importés ou appelés défensivement.
 // Contrat v6 (lot player) : chutes visibles (au PASSAGE à 'lying' l'avatar est renversé une fois, puis 'getup'),
@@ -9,6 +9,7 @@ import * as playerModule from '../player/index.js';
 import { sirenKind } from '../traffic/fleet.js';
 import { createBubble } from '../player/bubbles.js';
 import { INTERP_DELAY_MS, decodeState } from '@shared/protocol.js';
+import { stateTime, isRepeat, EXTRA_DELAY_MS } from './retime.js';
 
 const MAX_EXTRAPOLATION_MS = 220;
 const STALE_MS = 3000; // plus d'instantané depuis ce délai : avatar masqué
@@ -28,6 +29,7 @@ export function createRemotes(ctx, players) {
   const { THREE, scene } = ctx;
   const entries = new Map(); // id -> entrée de rendu
   let offset = null; // horloge serveur - horloge locale (ms), lissée
+  let clock = 0;     // horloge locale au rythme des images : les avatars avancent du même pas que leur animation
 
   // ------------------------------------------------------------------ étiquette de pseudo (sprite canvas)
   // Les étiquettes sont rangées sous une THREE.Line vide et invisible : les passes d'occlusion ambiante (GTAO)
@@ -86,7 +88,7 @@ export function createRemotes(ctx, players) {
   }
   function ensureCharacter(e) {
     if (e.char) return e.char;
-    try { e.char = playerModule.createCharacter?.(ctx, { color: e.color, name: e.name }) || null; }
+    try { e.char = playerModule.createCharacter?.(ctx, playerModule.playerLook?.(e.name) || { name: e.name }) /* comme chez lui ; e.color : étiquette seulement */ || null; }
     catch (err) { if (!ensureCharacter.warned) { ensureCharacter.warned = true; console.warn('[net] createCharacter indisponible', err); } }
     if (!e.char?.group) e.char = fallbackCharacter(e.color);
     if (!e.char.group.parent) scene.add(e.char.group);
@@ -202,11 +204,12 @@ export function createRemotes(ctx, players) {
       const id = row[0];
       if (id === selfId || typeof id !== 'string') continue;
       const e = entry(id);
-      const s = decodeState(row, 1);
-      s.t = m.ts;
+      const s = decodeState(row, 1), last = e.buf[e.buf.length - 1];
+      e.lastRx = local;
+      if (isRepeat(last, s)) continue;
+      s.t = stateTime(last, s, m.ts);
       e.buf.push(s);
       if (e.buf.length > 24) e.buf.splice(0, e.buf.length - 24);
-      e.lastRx = local;
     }
   }
 
@@ -237,7 +240,9 @@ export function createRemotes(ctx, players) {
   function update(dt) {
     if (offset == null) return;
     const local = performance.now();
-    const t = local + offset - INTERP_DELAY_MS;
+    clock += dt * 1000;
+    clock += (local - clock) * (Math.abs(local - clock) > 60 ? 1 : 0.08);
+    const t = clock + offset - INTERP_DELAY_MS - EXTRA_DELAY_MS;
     const cam = ctx.camera.position;
     for (const e of entries.values()) {
       const info = players.get(e.id);

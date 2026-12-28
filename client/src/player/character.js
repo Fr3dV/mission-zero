@@ -6,8 +6,11 @@
 import * as THREE from 'three';
 import { makeLook } from './look.js';
 import { buildBody, BONE, NB, BONE_PARENT, SHOULDER_Y, ELBOW_Y, WRIST_Y } from './body.js';
-import { getAtlas } from './atlas.js';
+import { getAtlas, setAtlasScale } from './atlas.js';
+import { HEAD_SCALE, NCOL } from './rig.js';
+import { extendPalette } from './palette.js';
 import { POSES, ANIMS, PN, DX, DY, DZ, phaseRate, SIT_ROOT_Y, liePose } from './anim.js';
+import { tuneGait, createGaze, gazeUpdate, gazeApply, lidCurve, nextBlink, BLINK_SEC } from './gait.js';
 import { Ragdoll } from './ragdoll.js';
 import { createSail } from './wing.js';
 
@@ -33,6 +36,8 @@ function getMaterial() {
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\tfloat mzSkin = 0.0;\n\t#ifdef USE_ROUGHNESSMAP\n\t\tmzSkin = texture2D( roughnessMap, vRoughnessMapUv ).b;\n\t#endif')
       .replace('#include <opaque_fragment>', 'outgoingLight += mzSkin * vec3( 0.2, 0.05, 0.025 ) * ( reflectedLight.indirectDiffuse + reflectedLight.directDiffuse );\n\t#include <opaque_fragment>');
+    // l'anticrénelage extrapole les couleurs au bord des triangles : sans borne, des valeurs négatives ou démesurées passent dans le halo lumineux
+    sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', 'diffuseColor.rgb *= clamp( vColor, 0.0, 1.5 );');
   };
   return material;
 }
@@ -48,8 +53,8 @@ function sharedAttrs(base) {
 const _c = new THREE.Color();
 const BS = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 1.4), BB = new THREE.Box3(new THREE.Vector3(-1, -0.3, -1), new THREE.Vector3(1, 2.1, 1));
 function makeGeometry(base, palette) {
-  const n = base.count, color = new Float32Array(n * 3), part = base.part;
-  for (let i = 0; i < n; i++) { const p = part[i] * 3; color[i * 3] = palette[p]; color[i * 3 + 1] = palette[p + 1]; color[i * 3 + 2] = palette[p + 2]; }
+  const n = base.count, color = new Float32Array(n * 3), part = base.part, tone = base.tone;
+  for (let i = 0; i < n; i++) { const p = part[i] * 3, k = tone ? tone[i] : 1; color[i * 3] = palette[p] * k; color[i * 3 + 1] = palette[p + 1] * k; color[i * 3 + 2] = palette[p + 2] * k; }
   const g = new THREE.BufferGeometry(), a = sharedAttrs(base);
   g.setAttribute('position', a.position); g.setAttribute('normal', a.normal); g.setAttribute('uv', a.uv);
   g.setAttribute('skinIndex', a.skinIndex); g.setAttribute('skinWeight', a.skinWeight);
@@ -65,10 +70,11 @@ function disposeGeometry(g) {
   g.dispose();
 }
 function makePalette(look) {
-  const pal = new Float32Array(18 * 3), c = look.colors;
+  const pal = new Float32Array(NCOL * 3), c = look.colors;
   const put = (i, hex, k = 1) => { _c.set(hex); pal[i * 3] = _c.r * k; pal[i * 3 + 1] = _c.g * k; pal[i * 3 + 2] = _c.b * k; };
   PAL.forEach((name, i) => { if (name) put(i, c[name]); });
   put(7, '#131316'); put(9, '#ffffff'); put(14, c.skin, 0.72); put(15, '#b9bbc0'); put(16, '#e4dcd3'); put(17, c.hair, 0.62);
+  extendPalette(look, put);
   return pal;
 }
 
@@ -79,6 +85,7 @@ const _qU = new THREE.Quaternion(), _qF = new THREE.Quaternion(), _qi = new THRE
 const L_UP = SHOULDER_Y - ELBOW_Y, L_FORE = ELBOW_Y - WRIST_Y + 0.075;
 const { H, SP, CH, HD, AL, FL, AR, FR, LID } = BONE;
 let counter = 0;
+const NECK_IN = 0.016, NKB = BONE.NK; // m
 
 /**
  * Crée un personnage.
@@ -88,12 +95,14 @@ let counter = 0;
  */
 export function createCharacter(ctx, opts = {}) {
   const look = makeLook(opts.weather === undefined && ctx?.env?.weather ? { ...opts, weather: ctx.env.weather } : opts);
+  if (ctx?.quality === 'low') setAtlasScale(0.5);
   const lodMode = opts.lod === true ? 'lod' : opts.lod === false ? 'full' : 'auto';
   const camera = ctx?.camera || null;
   // tête : un peu plus forte que le gabarit de base, et relativement plus grosse chez les petits et les enfants
-  const headK = 1.05 * (1 + 0.24 * (look.kid || 0)) * Math.pow(look.height / REF_HEIGHT, -0.55);
-  const scale = look.height / (1.565 + 0.215 * headK);
+  const headK = HEAD_SCALE * (1 + 0.33 * (look.kid || 0)) * Math.pow(look.height / REF_HEIGHT, -0.55);
+  const scale = look.height / (1.565 - NECK_IN + 0.215 * headK * look.shape[1]);
   look.gait.att = look.attitude;
+  tuneGait(look, scale);
   const palette = makePalette(look);
   const id = counter++;
 
@@ -135,8 +144,9 @@ export function createCharacter(ctx, opts = {}) {
   }
   let current = lodMode === 'lod' ? makeMesh('lod', lod0) : makeMesh('full', full0);
   // (après la liaison au squelette) les petites tailles gardent une tête proportionnellement un peu plus grande
-  bones[HD].scale.setScalar(headK);
+  bones[HD].scale.set(headK * look.shape[0], headK * look.shape[1], headK * look.shape[2]); // visages ronds, carrés, fins (look-head.js)
   bones[LID].scale.y = 0.2;
+  bones[NKB].position.y -= NECK_IN * 0.4; bones[HD].position.y -= NECK_IN * 0.6; // cou un peu plus court que le gabarit
   function show(kind) {
     const m = meshes[kind] || makeMesh(kind);
     if (m === current) return;
@@ -159,6 +169,7 @@ export function createCharacter(ctx, opts = {}) {
     group.add(sail.mesh);
   }
   let lastYaw = null, yawRate = 0, lean = 0, pitchLean = 0, lastV = 0;
+  const gaze = createGaze();
   let blinkT = 1 + (g.phase % 3), blink = 0, lodT = (id % 10) * 0.03;
   // chute / position au sol : down = 0 debout .. 1 couché (orientation qDown autour du bassin)
   let rd = null, down = 0, knocks = 0;
@@ -174,7 +185,7 @@ export function createCharacter(ctx, opts = {}) {
     // épaule : cinématique directe (le buste ne tourne qu'autour de X en pose assise)
     _S.set(side * shx, rootY + 0.12 * Math.cos(a1) + 0.16 * Math.cos(a2) + armOff * Math.cos(a3), 0.12 * Math.sin(a1) + 0.16 * Math.sin(a2) + armOff * Math.sin(a3));
     const al = (side * 78 + steer * 75) * Math.PI / 180, r = wheel.r;
-    _T.set(wheel.x + Math.sin(al) * r, wheel.y + Math.cos(al) * r * 0.913, wheel.z - Math.cos(al) * r * 0.408 + 0.02);
+    _T.set(wheel.x + Math.sin(al) * (r + 0.02), wheel.y + Math.cos(al) * r * 0.913, wheel.z - Math.cos(al) * r * 0.408 - 0.035); // paume contre l'extérieur du cercle
     _d.subVectors(_T, _S);
     const D = Math.min(L_UP + L_FORE - 0.004, Math.max(0.12, _d.length()));
     _d.normalize();
@@ -188,7 +199,7 @@ export function createCharacter(ctx, opts = {}) {
     _qU.setFromUnitVectors(DOWN, _u1);
     _qi.copy(_qU).invert(); _u2.applyQuaternion(_qi);
     _qF.setFromUnitVectors(DOWN, _u2);
-    bones[A].quaternion.slerp(_qU, w); bones[F].quaternion.slerp(_qF, w);
+    bones[A].quaternion.slerp(_qU, w); bones[F].quaternion.slerp(_qF, w); bones[side < 0 ? BONE.HL : BONE.HR].rotation.z = -side * 0.42 * w; bones[side < 0 ? BONE.GL : BONE.GR].rotation.z = -side * 1.25 * w; // doigts refermés sur le cercle
   }
 
   /** Oriente le corps entier autour du bassin (chute, position couchée, relevé). */
@@ -201,7 +212,7 @@ export function createCharacter(ctx, opts = {}) {
   function apply() {
     if (falling()) { // chute physique : la pose vient entièrement du ragdoll
       const a = rd.a;
-      for (let i = 0; i < NB - 1; i++) bones[i].rotation.set(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);
+      for (let i = 0; i < NB; i++) bones[i].rotation.set(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);
       bones[0].position.set(rest[0][0] + rd.dx, rd.h, rest[0][2] + rd.dz);
       poseRig(rd.q, rest[0][0] + rd.dx, rd.h, rest[0][2] + rd.dz);
       bones[LID].scale.y = 0.75; // yeux fermés sous le choc
@@ -214,14 +225,15 @@ export function createCharacter(ctx, opts = {}) {
     for (const a of ANIMS) {
       const w = weights[a];
       if (w < 0.004) continue;
-      POSES[a](_tmp, t, g, phi, v, st);
+      _tmp.fill(0); POSES[a](_tmp, t, g, phi, v, st);
       for (let i = 0; i < PN; i++) P[i] += _tmp[i] * w;
       total += w;
     }
     const k = total > 0 ? 1 / total : 0;
     for (let i = 0; i < PN; i++) P[i] *= k;
-    for (let i = 0; i < NB - 1; i++) bones[i].rotation.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
+    for (let i = 0; i < NB; i++) bones[i].rotation.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
     bones[0].position.set(rest[0][0] + P[DX], rest[0][1] + P[DY], rest[0][2] + P[DZ]);
+    gazeApply(gaze, bones, P);
     // regard vers l'intérieur du virage
     if (yawRate) { bones[HD].rotation.y += Math.max(-0.35, Math.min(0.35, yawRate * 0.12)) * (1 - weights.sit); }
     const ws = Math.min(1, weights.sit + weights.sit_chair);
@@ -297,6 +309,8 @@ export function createCharacter(ctx, opts = {}) {
       if (a === 'glide') ensureSail(); else bank = 0;
       anim = a;
     },
+    /** (lod: true) Version proche à la demande, même squelette et même pose : clients de terrasse à portée de main. */
+    setNear(on) { show(on ? 'full' : 'lod'); },
     setShadow(on) { castShadow = !!on; if (meshes.full) meshes.full.castShadow = castShadow; if (sail) sail.mesh.castShadow = castShadow && ctx?.quality !== 'low'; },
     /** Force la pose immédiatement (sans fondu) ; annule une chute en cours. */
     snap() {
@@ -370,7 +384,10 @@ export function createCharacter(ctx, opts = {}) {
       }
       lastYaw = yaw; lastV = vSmooth;
       // clignement des yeux
-      if (!far) { blinkT -= dt; if (blinkT < 0) { blink = 1; if (blinkT < -0.11) { blink = 0; blinkT = 2 + ((phi * 7.3 + t) % 4); } } }
+      if (!far) {
+        blinkT -= dt; if (blinkT < 0) { blink = lidCurve(-blinkT); if (blinkT < -BLINK_SEC) { blink = 0; blinkT = nextBlink(t, g); } }
+        gazeUpdate(gaze, dt, t, g, ctx, api, group, look.height, down > 0 ? 0 : weights.idle + weights.walk * 0.8 + weights.sit_chair);
+      } else gaze.w *= 0.8;
       // hors champ depuis un moment : on ne recalcule pas la pose
       if (!first && performance.now() - seenAt > 300) return;
       first = false;

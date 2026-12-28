@@ -29,6 +29,7 @@
 //   les suivants), ?events=0 (aucun) ; window.__mz.event(kind?) -> event (près du joueur, tout de suite).
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
+import { wheelFor, playGuitar, sitGround, kneelBy, MUSICIAN } from '../player/acting.js';
 import { createSpeech } from '../traffic/speech.js';
 import { applyDamage } from '../vehicles/damage.js';
 import { KIND_PEDESTRIAN, KIND_QUAY, F_TUNNEL, F_BRIDGE, F_ELEV, F_SERVICE, F_NOAI, F_UTURN, F_FAST } from '../traffic/graph.js';
@@ -581,8 +582,8 @@ export function createCityEvents(g) {
   /** Personnage immobile (pose ou animation sur place). */
   function person(st, opts, x, z, yaw, anim, lines, extra) {
     if (headless) return null;
-    let ch = null;
-    try { ch = createCharacter(ctx, { shadow: false, color: pick(CLOTHES), skin: pick(SKINS), ...opts }); } catch (e) { console.warn('[événements] personnage', e); return null; }
+    let ch = null; // (attitude 'relax' : bras libres pour montrer, applaudir, aider ; pas de téléphone en main)
+    try { ch = createCharacter(ctx, { shadow: false, color: pick(CLOTHES), skin: pick(SKINS), attitude: 'relax', ...opts }); } catch (e) { console.warn('[événements] personnage', e); return null; }
     if (!ch || !ch.group) return null;
     const y = groundAt(x, z);
     ch.group.position.set(x, y + (extra?.dy || 0), z);
@@ -590,7 +591,8 @@ export function createCityEvents(g) {
     ch.setState({ anim, ...(extra?.state || null) });
     ch.snap?.();
     ctx.scene.add(ch.group);
-    const p = { ch, lines, x, y, z };
+    const p = { ch, lines, x, y, z, act: extra?.act?.(ch) }; // act : mains posées sur quelque chose (player/acting.js)
+    p.act?.(1);
     st.people.push(p);
     return p;
   }
@@ -617,11 +619,11 @@ export function createCityEvents(g) {
   function seat(st, v) {
     if (headless || !v?.group) return null;
     try {
-      const ch = createCharacter(ctx, { lod: true, shadow: false, color: '#2b2b33', skin: pick(SKINS), name: 'fuyard' });
+      const ch = createCharacter(ctx, { lod: true, shadow: false, color: '#2b2b33', skin: pick(SKINS), name: 'fuyard', gender: 'm', age: 28, attitude: 'relax', outfit: { top: 'hoodie', bottom: 'jean', hat: 'bonnet', bag: 'none', scarf: false, glasses: 0 } });
       const s = v.seat, sc = ch.scale || 1;
       v.group.add(ch.group);
       ch.group.position.set(s ? s.x : -(v.spec.width || 1.7) * 0.2, (s ? s.y : 0.45) - 0.5 * sc, s ? s.z : 0.12);
-      ch.setState({ anim: 'sit', speed: 0, wheel: v.wheelPos || null, steer: 0 });
+      ch.setState({ anim: 'sit', speed: 0, wheel: wheelFor(v, ch.group), steer: 0 });
       ch.snap?.();
       v.occupant = ch;
       st.seated = ch;
@@ -720,7 +722,7 @@ export function createCityEvents(g) {
     } else if (ev.kind === 'accident') {
       const x1 = sx + ux * 1.2, z1 = sz + uz * 1.2, x2 = sx - ux * 0.6, z2 = sz - uz * 0.6;
       if (walkable(x1, z1)) person(st, { name: 'conducteur1' }, x1, z1, yawTo(x1, z1, x2, z2), 'point', LINES.accident);
-      if (walkable(x2, z2)) person(st, { name: 'conducteur2' }, x2, z2, yawTo(x2, z2, x1, z1), 'idle', LINES.accident);
+      if (walkable(x2, z2)) person(st, { name: 'conducteur2', attitude: 'crossed' }, x2, z2, yawTo(x2, z2, x1, z1), 'idle', LINES.accident);
     } else if (ev.kind === 'chat' && fx) {
       const cat = fx.makeCat();
       const c = ev.fx;
@@ -730,24 +732,22 @@ export function createCityEvents(g) {
       const ka = walkable(sx + ux * 1.6, sz + uz * 1.6) ? 1.6 : 0.8, kx = sx + ux * ka, kz = sz + uz * ka;
       person(st, { name: 'enfant', age: 9 }, kx, kz, yawTo(kx, kz, c.x, c.z), 'point', LINES.chat);
       const mx = sx - ux * 1.4 + px * 0.4, mz = sz - uz * 1.4 + pz * 0.4;
-      if (walkable(mx, mz)) person(st, { name: 'mamie', age: 72, gender: 'f' }, mx, mz, yawTo(mx, mz, c.x, c.z), 'idle', LINES.chat);
+      if (walkable(mx, mz)) person(st, { name: 'mamie', age: 72, gender: 'f', outfit: { top: 'pull', bottom: 'jupe', shoes: 'derbies', hair: 'chignon', hat: 'none', bag: 'bandouliere', glasses: 1 } }, mx, mz, yawTo(mx, mz, c.x, c.z), 'idle', LINES.chat);
     } else if (ev.kind === 'malaise') {
       const ix = sx + px * 0.9, iz = sz + pz * 0.9; // côté façade
       const ox = walkable(ix, iz) ? ix : sx, oz = walkable(ix, iz) ? iz : sz;
-      const hx = ox - px * 0.9 + ux * 0.2, hz = oz - pz * 0.9 + uz * 0.2;
-      st.sitter = person(st, { name: 'malaise', age: 64 }, ox, oz, yawTo(ox, oz, hx, hz), 'sit', LINES.malaiseSit, { dy: -0.06, state: { recline: 0.05 } });
-      person(st, { name: 'aidant' }, hx, hz, yawTo(hx, hz, ox, oz), 'cower', LINES.malaise);
+      const hx = ox - px * 0.3 + ux * 0.68, hz = oz - pz * 0.3 + uz * 0.68; // (agenouillé à côté de ses jambes)
+      st.sitter = person(st, { name: 'malaise', age: 64, smile: 0, height: 1.68, build: 0, outfit: { top: 'pull', bottom: 'pantalon', hat: 'none', bag: 'none', scarf: false } }, ox, oz, yawTo(ox, oz, ox - px, oz - pz), 'sit', LINES.malaiseSit, { act: sitGround });
+      if (st.sitter) person(st, { name: 'aidant', smile: 0, height: 1.74, build: 0, outfit: { top: 'hoodie', bottom: 'jean', shoes: 'baskets', bag: 'none' } }, hx, hz, yawTo(hx, hz, ox, oz), 'cower', LINES.malaise, { act: (ch) => kneelBy(ch, st.sitter.ch) });
     } else if (ev.kind === 'fuyard') {
       const vx = st.vx ?? sx, vz = st.vz ?? sz;
-      st.victim = person(st, { name: 'victime', gender: 'f' }, vx, vz, st.vyaw ?? 0, 'point', LINES.fuyard);
+      st.victim = person(st, { name: 'victime', gender: 'f', outfit: { bag: 'none' } }, vx, vz, st.vyaw ?? 0, 'point', LINES.fuyard);
     } else if (ev.kind === 'concert' && fx) {
       // musicien dos à la façade, étui ouvert devant lui, petit attroupement en arc de cercle
       const mx = sx + px * 1.4, mz = sz + pz * 1.4, yaw = Math.atan2(px, pz); // regarde vers la rue
-      const mus = person(st, { name: 'musicien', color: '#2a6f97' }, mx, mz, yaw, 'idle', LINES.musician);
+      const mus = person(st, MUSICIAN, mx, mz, yaw, 'idle', LINES.musician, { act: playGuitar });
       if (mus) {
-        const { guitar, box } = fx.makeGuitar();
-        guitar.position.set(0.1, 1.02, -0.2); guitar.rotation.set(0.15, 0, 0.95);
-        mus.ch.group.add(guitar);
+        const { box } = fx.makeGuitar(); // (la guitare tenue : player/acting.js)
         addObj(st, box, mx - px * 1.1, groundAt(mx, mz) + 0.01, mz - pz * 1.1, yaw + Math.PI / 2);
         st.musician = mus;
       }
@@ -756,7 +756,7 @@ export function createCityEvents(g) {
         const a = (i / (n - 1) - 0.5) * 2.2, r = rnd(3, 3.8);
         const x = mx - px * Math.cos(a) * r + ux * Math.sin(a) * r, z = mz - pz * Math.cos(a) * r + uz * Math.sin(a) * r;
         if (!walkable(x, z)) continue;
-        person(st, { name: 'public' + i, age: i === 2 ? 10 : undefined }, x, z, yawTo(x, z, mx, mz), i % 2 ? 'clap' : 'idle', LINES.concert);
+        person(st, { name: 'public' + i, age: i === 2 ? 10 : undefined, attitude: i === 4 ? 'pockets' : 'relax' }, x, z, yawTo(x, z, mx, mz), i % 2 ? 'clap' : 'idle', LINES.concert);
       }
     }
   }
@@ -1159,7 +1159,7 @@ export function createCityEvents(g) {
     // de près : personnages
     if (!headless) { if (!st.near && d < NEAR_BUILD && ev.state !== 'done') { try { stageNear(ev, st); } catch (e) { console.warn('[événements] scène', e); } } else if (st.near && d > NEAR_DROP) dropNear(st); }
     if (st.boardP) stepBoard(st, dt);
-    if (st.near && d < UPDATE_R) for (let i = 0; i < st.people.length; i++) st.people[i].ch.update(dt);
+    if (st.near && d < UPDATE_R) for (let i = 0; i < st.people.length; i++) { const p = st.people[i]; p.ch.update(dt); p.act?.(dt); }
     talk(ev, st, dt, d);
     const fdist = camDist(ev.fx.x, ev.fx.y, ev.fx.z);
     switch (ev.kind) {
@@ -1281,7 +1281,7 @@ export function createCityEvents(g) {
         scar(st);
         dropStage(st);
         leaving.splice(i, 1);
-      } else if (st.near && camDist(x, y, z) < UPDATE_R) for (const p of st.people) p.ch.update(dt);
+      } else if (st.near && camDist(x, y, z) < UPDATE_R) for (const p of st.people) { p.ch.update(dt); p.act?.(dt); }
     }
   }
 
