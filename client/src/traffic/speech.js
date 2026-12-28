@@ -2,11 +2,14 @@
 // n sprites recyclés (6, ou 3 en qualité basse), chacun avec son canvas de 384 x 96 redessiné à l'usage : fond clair
 // arrondi, queue de bulle, texte gras de 30 px (sur deux lignes s'il est long), contour selon l'humeur.
 // Durée 2,2 s avec fondu de 0,2 s ; la bulle suit le piéton, 0,55 m au-dessus de sa tête ; taille apparente constante
-// (hauteur monde = clamp(distance x k, 0,2, 6) m, + 20 % sous 768 px de large) ; ordre de rendu 26, sans écriture ni
+// (hauteur monde = clamp(distance x k, 0,5, 6) m, + 20 % sous 768 px de large ; tout près de la caméra, la largeur est bornée à
+// 26 % de l'écran : voir bubbleHeight) ; ordre de rendu 26, sans écriture ni
 // test de profondeur (le mur voisin ne coupe pas la bulle), sans ombre. La texture n'est retéléversée que si le texte
 // ou l'humeur change.
 //
-// createSpeech(ctx, n) -> { say(objet3D | {x, y, z}, texte, humeur) -> bool, update(dt, cam), clear(), count, dispose() }
+// createSpeech(ctx, n) -> { say(objet3D | {x, y, z}, texte, humeur, opts?) -> bool, update(dt, cam), clear(), count, dispose() }
+// Une bulle est aussi DITE à voix haute (`voice:say` sur le bus, voir audio/street.js), sauf opts.mute. opts, facultatif :
+// { mute, life (s, sinon 2,2), k (taille, sinon 1), alpha (opacité, sinon 1), look, gender, age (pour choisir la voix) }.
 const W = 384, H = 96, LIFE = 2.2, FADE = 0.2, HEAD = 1.75 + 0.55;
 const MOODS = { angry: '#e5484d', happy: '#2f9e5b', surprised: '#f2b705', worried: '#3b82f6' };
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
@@ -45,6 +48,17 @@ function draw(g, text, mood) {
   for (let i = 0; i < lines.length; i++) g.fillText(lines[i], W / 2, by + 6 + lh * (i + 0.5) + 1);
 }
 
+/**
+ * Hauteur (m) d'une bulle. dist : distance à la caméra ; depth : profondeur dans l'axe de vue ; k : part de la distance
+ * voulue ; half : tangente du demi-champ vertical ; aspect : largeur / hauteur de l'image. Le plancher de 0,5 m garde la
+ * bulle lisible de 3 à 8 m ; plus près, il cède pour que la bulle ne dépasse jamais 26 % de la largeur de l'image (sur un
+ * écran étroit : jamais plus que la taille apparente normale, k).
+ */
+export function bubbleHeight(dist, depth, k, half, aspect, floor = 0.5) {
+  const cap = Math.max(0, depth) * Math.max(k, (0.26 * 2 * half * aspect * H) / W);
+  return Math.min(6, Math.max(floor, dist * k), cap);
+}
+
 export function createSpeech(ctx, n = 6) {
   const THREE = ctx.THREE;
   // racine : une ligne vide et invisible (les passes d'occlusion ambiante ignorent lignes et points : pas de rectangle d'ombre)
@@ -61,23 +75,25 @@ export function createSpeech(ctx, n = 6) {
     sprite.name = 'bulle:passant'; sprite.renderOrder = 26; sprite.center.set(0.5, 0); sprite.visible = false; sprite.frustumCulled = false;
     sprite.castShadow = false; sprite.receiveShadow = false;
     root.add(sprite);
-    slots.push({ sprite, mat, tex, g: canvas.getContext('2d'), t: -1, obj: null, x: 0, y: 0, z: 0, text: '', mood: '' });
+    slots.push({ sprite, mat, tex, g: canvas.getContext('2d'), t: -1, obj: null, x: 0, y: 0, z: 0, text: '', mood: '', life: LIFE, k: 1, alpha: 1 });
   }
   let count = 0;
   const _w = new THREE.Vector3();
   /** Taille apparente constante, vue de la caméra qui dessine vraiment (un plan de mission la déplace après update). */
-  function size(sprite, cam) {
+  function size(s, cam) {
+    const { sprite } = s, e = cam.matrixWorld.elements;
     _w.setFromMatrixPosition(cam.matrixWorld);
-    const k = Math.max(0.05, 0.055 * 2 * Math.tan(((cam.fov || 60) * Math.PI) / 360)) * ((typeof innerWidth === 'number' && innerWidth < 768) ? 1.2 : 1);
-    const h = Math.min(6, Math.max(0.2, _w.distanceTo(sprite.position) * k));
+    const half = Math.tan(((cam.fov || 60) * Math.PI) / 360), p = sprite.position, dx = p.x - _w.x, dy = p.y - _w.y, dz = p.z - _w.z;
+    const k = Math.max(0.05, 0.055 * 2 * half) * ((typeof innerWidth === 'number' && innerWidth < 768) ? 1.2 : 1);
+    const h = bubbleHeight(Math.hypot(dx, dy, dz), -(dx * e[8] + dy * e[9] + dz * e[10]), k, half, cam.aspect || 16 / 9, Math.min(0.5, 0.5 * half / 0.5774)) * s.k; // plan serré (champ étroit) : plancher réduit d'autant
     sprite.scale.set(h * (W / H), h, 1); sprite.updateMatrix(); sprite.matrixWorld.copy(sprite.matrix);
   }
-  for (const s of slots) s.sprite.onBeforeRender = (r, sc, cam) => { if (cam?.isPerspectiveCamera) size(s.sprite, cam); };
+  for (const s of slots) s.sprite.onBeforeRender = (r, sc, cam) => { if (cam?.isPerspectiveCamera) size(s, cam); };
   const free = (s) => { if (s.t >= 0) count--; s.t = -1; s.obj = null; s.sprite.visible = false; };
 
   return {
     /** Affiche `text` au-dessus de la cible (groupe d'un piéton, ou point {x, y, z} au sol) pendant 2,2 s. */
-    say(target, text, mood) {
+    say(target, text, mood, opts) {
       if (!target || !text) return false;
       const isObj = !!target.isObject3D;
       let s = null;
@@ -90,7 +106,9 @@ export function createSpeech(ctx, n = 6) {
       const p = isObj ? target.position : target;
       s.x = +p.x || 0; s.y = +p.y || 0; s.z = +p.z || 0;
       if (s.text !== text || s.mood !== mood) { draw(s.g, String(text), mood); s.tex.needsUpdate = true; s.text = text; s.mood = mood; }
+      s.life = opts?.life || LIFE; s.k = opts?.k || 1; s.alpha = opts?.alpha || 1;
       s.mat.opacity = 0; s.sprite.visible = true;
+      if (!opts?.mute && ctx.bus) ctx.bus.emit('voice:say', { who: isObj ? target : { x: s.x, y: s.y, z: s.z }, text: String(text), mood, look: opts?.look, gender: opts?.gender, age: opts?.age, auto: true });
       return true;
     },
     update(dt) {
@@ -99,14 +117,14 @@ export function createSpeech(ctx, n = 6) {
         if (s.t < 0) continue;
         s.t += dt;
         const o = s.obj;
-        if (s.t >= LIFE || (o && !o.visible)) { free(s); continue; }      // fini, ou piéton recyclé
+        if (s.t >= s.life || (o && !o.visible)) { free(s); continue; }      // fini, ou piéton recyclé
         if (o) {
           const p = o.position, jx = p.x - s.x, jz = p.z - s.z;
           if (jx * jx + jz * jz > 400) { free(s); continue; }              // recyclé puis réapparu ailleurs dans la même image
           s.x = p.x; s.y = p.y; s.z = p.z;
         }
         s.sprite.position.set(s.x, s.y + HEAD, s.z);
-        s.mat.opacity = Math.max(0, Math.min(1, s.t / FADE, (LIFE - s.t) / FADE));
+        s.mat.opacity = Math.max(0, Math.min(1, s.t / FADE, (s.life - s.t) / FADE)) * s.alpha;
       }
     },
     clear() { for (const s of slots) free(s); },

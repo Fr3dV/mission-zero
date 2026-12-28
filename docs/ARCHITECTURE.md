@@ -422,3 +422,21 @@ Corrections localisées, sans changer le contrat commun (ctx.cityEvents, ctx.tra
 - **Garde-fous serveur** (shared/jobs.js) : missions de secours, 4 d'affilée puis une toutes les 40 s (`SECOURS_BURST`, `SECOURS_EVERY_MS`, décomptées à la fin réussie, abandon gratuit) ; casernes, 5 emplacements vidés au plus par joueur (`DEPOT_MAX_HELD`). Refus `too_many`.
 - **Caserne** (depotpure.js `lineupOf`) : ambulance en tête de file (sort tout droit) ; places inchangées (même longueur totale).
 - Scripts : tools/out/ville/correctifs-recette/ (port 8640 ; `driver.mjs` + `c.sh`, `pen2.js` pénétration vraie, `camrev.js`, `blocked.mjs`, `park.mjs`, `scenes.mjs`).
+
+## Voix de la rue (les passants parlent vraiment)
+
+Les passants discutent, téléphonent, bavardent en terrasse et réagissent à voix haute, avec les voix françaises **déjà
+installées sur l'appareil** (`speechSynthesis`, seulement `localService === true` : aucun texte n'est envoyé ailleurs) ; sans
+voix française, babil de synthèse et bulle. Un premier geste du joueur est nécessaire (règle des navigateurs).
+
+| Fichier | Rôle |
+|---|---|
+| `shared/voices-script.js` | Textes : `VOICES` (12 personnages), `CLIPS`, `TALKS`, choix purs (`pickTalk`, `pickClip`, `voiceFor`, `speakable`) |
+| `client/src/audio/speechplayer.js` | Lecteur : une phrase à la fois, gardes, choix des voix (les voix de robot ne servent qu'en dernier recours), volume selon la distance |
+| `client/src/audio/street.js` | Qui parle avec quelle voix, babil placé, brouhaha des terrasses, évènements du bus |
+| `client/src/traffic/chatter.js` | Groupes de passants, tours de parole, gestes, silences |
+| `client/src/traffic/speech.js` | Bulles ; `say()` fait aussi parler, sauf `{ mute: true }` |
+| `client/debug/voices.html` | Écoute des voix et des conversations |
+
+Interface : `ctx.traffic.chatter.say(qui, texte, { mood, priority, gender, age })`, `ctx.audio.speak(...)`, ou `voice:say` sur le bus.
+Volume : plein jusqu'à 12 m, éteint vers 32 m ; musique, moteurs, ambiance et pluie s'effacent pendant une phrase proche.

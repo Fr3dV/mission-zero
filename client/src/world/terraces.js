@@ -262,7 +262,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   const cand = [];
   function refresh() {
     cand.length = 0;
-    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([d, s]); }
+    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([s.talk ? 0 : d, s]); } // talk : en pleine conversation (chatter.js), il garde sa chaise
     cand.sort((a, b) => a[0] - b[0]); cand.length = Math.min(cand.length, POOL);
     const want = new Set(cand.map((c) => c[1]));
     for (const c of chars) if (c.seat && !want.has(c.seat)) { c.seat = null; c.ch.group.visible = false; }
@@ -272,11 +272,12 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
       if (!c) { if (chars.length >= POOL) break; const k = chars.length; const ch = createCharacter(ctx, { lod: true, shadow: false, name: 'terrasse' + k, gender: k % 2 ? 'f' : 'm' }); scene.add(ch.group); c = { ch, seat: null }; chars.push(c); }
       c.seat = s; c.ch.group.visible = true;
       c.ch.group.position.set(s.x, s.y - 0.04, s.z); c.ch.group.rotation.y = s.yaw;
-      c.ch.setState?.({ anim: 'sit', speed: 0 });
+      c.ch.setState?.({ anim: 'sit_chair', speed: 0 });
     }
   }
   return {
     count: terr.length, tables: tables.length, chairs: chairs.length, seats, terr, mTables, mChairs, tGeo, cGeo, mat,
+    seated: chars, after: null,   // bavardages (traffic/chatter.js) : [{ ch, seat }] ; after(dt) est appelé une fois les clients animés
     clients: () => chars.filter((c) => c.seat).length, clientsFailed: () => failed,
     /** Une table renversée : ses clients s'en vont. */
     /** Table renversée (hide = true) ou remise en place : masque l'instance et libère ses chaises. */
@@ -286,6 +287,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
       if (!POOL || !createCharacter) return;
       if ((tAcc += dt) > 0.7) { tAcc = 0; try { refresh(); } catch (e) { failed = true; createCharacter = null; console.warn('[ville] clients de terrasse désactivés', e); } }
       for (const c of chars) if (c.seat) c.ch.update?.(dt);
+      if (this.after) this.after(dt);
     },
   };
 }
