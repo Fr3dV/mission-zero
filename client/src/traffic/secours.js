@@ -23,7 +23,8 @@
 // pas de saut sur les pentes) que le joueur peut prendre avec F ; bus 'secours:scene' { run, eventId }. Deux équipiers
 // (createCharacter : pompiers bleu nuit et casque, ambulanciers, policiers en casquette) descendent côté chaussée, font le
 // tour du véhicule et travaillent : pompiers — l'un tient la lance (ctx.cityEvents.spray depuis ses mains vers event.fx,
-// ctx.cityEvents.douse à DOUSE_PER_SEC : un feu plein s'éteint en ~25 s), l'autre tient le tuyau ; ambulanciers — penchés
+// ctx.cityEvents.douse à DOUSE_PER_SEC : un feu plein s'éteint en ~25 s), l'autre tient le tuyau ; feu en hauteur et grande
+// échelle : un pompier arrose depuis la nacelle (vehicles/firelift.js), la lance au sol si elle n'a pas la place ; ambulanciers — penchés
 // sur la personne ; police — quatre plots orange en biseau derrière le véhicule et un policier qui fait circuler.
 // Fin (city:event 'done' ou 'end' de l'événement, ou sceneLimit : 3 min, 45 s sans événement) : l'équipage remonte, le
 // véhicule redevient cinématique (driver 'police', remote) et repart sur le graphe sans sirène, puis disparaît loin et
@@ -69,6 +70,8 @@ import { KIND_PEDESTRIAN, F_NOAI, F_UTURN, F_SERVICE } from './graph.js';
 import { pickSecoursType, secoursDelay, secoursSpeed, sirenKind, fallbackColor, serviceOf, parkAlong, pickStart, sceneLimit, canPass, spotCost, DOUSE_PER_SEC, MAX_DISPATCH } from './fleet.js';
 import { bandLimits, trafficBandRight, junctionReach as jReach, PARK_END, PARK_CURB_GAP } from './cars.js';
 import { createSpeech } from './speech.js';
+import { createCatRescue } from '../vehicles/rescue.js';
+import { createFireLift } from '../vehicles/firelift.js';
 
 const AIR_MIN = 150, AIR_MAX = 250;   // distance d'apparition à vol d'oiseau (m)
 const BACK_MAX = 340;                 // longueur de remontée au plus (m par la route)
@@ -125,11 +128,11 @@ const TICK = 0.25;                    // s entre deux gestes (lance, extinction)
 const STRAY_MIN = 12, STRAY_MAX = 120; // équipage à pied laissé sans véhicule : s'éclipse hors champ après 12 s, au plus tard 120 s
 const CONES = 4;                      // plots par course de police
 const CREW_REACH = 70;                // m : l'équipage va jusqu'à la scène à pied (véhicule garé plus loin, rue bloquée)
-const LADDER_SEC = 6;                 // s : l'échelle aérienne se dresse vers le chat (pompier_echelle, événement 'chat')
+const LADDER_WAIT = 1.5, LADDER_SEC = 15, HAND_SEC = 15; // s : avant de sortir l'échelle ; sauvetage du chat (grande échelle, échelle à coulisse)
 // Tenues : la même pour tout l'équipage ; le visage, la taille et la coiffure viennent de la graine (opts.name).
 const UNIFORM = { bottom: '#1c1e22', shoes: '#17181b', hat: '#1b2333', inner: '#1b2333' };
 const OUTFITS = {
-  pompiers: { color: '#2c3752', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false }, helmet: true },
+  pompiers: { color: '#2c3752', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hair: 'rase', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false }, helmet: true },
   vsav: { color: '#2c3752', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'none', bag: 'none', scarf: false, glasses: 0, headphones: false } },
   police: { color: '#1b2a4a', outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'casquette', bag: 'none', scarf: false, glasses: 0, headphones: false } },
 };
@@ -770,7 +773,7 @@ export function createSecours(T, cars, police) {
   const VIA_MAX = 3;      // coins de rue au plus entre le véhicule et la scène
   function newSlot(k) {
     return { k, drv: createDriver(), pub: null, phase: '', t: 0, v: null, type: '', svc: null, evId: null, ev: null, hasEv: false,
-      sx: 0, sy: 0, sz: 0, ht: -1, sP: 0, hl: 0, finish: false, tickT: 0, checkT: 1, members: [], cones: false, key: '', spray: false, lad: 0, side: 1, blocks: false, held: false, via: new Float32Array(2 * VIA_MAX), viaN: 0,
+      sx: 0, sy: 0, sz: 0, ht: -1, sP: 0, hl: 0, finish: false, tickT: 0, checkT: 1, members: [], cones: false, key: '', spray: false, lad: 0, need: 1, leap: false, saved: false, cat: null, hose: null, noLift: false, side: 1, blocks: false, held: false, via: new Float32Array(2 * VIA_MAX), viaN: 0,
       from: { x: 0, y: 0, z: 0 }, to: { x: 0, y: 0, z: 0 }, park: { x: 0, y: 0, z: 0 } };
   }
   /** Événement de la ville par son id (ctx.cityEvents.list), ou null. */
@@ -941,8 +944,14 @@ export function createSecours(T, cars, police) {
     }
     return n;
   }
-  /** Remplit `spots` (triées) pour la scène en (ox, oz), dans la rue de la demi-arête h0. */
-  function findSpots(S, h0, ox, oz, hw, hl) {
+  /** Grande échelle et chat perché : la nacelle porte de 6,6 à 20,7 m de la tourelle, à l'arrière du camion. reach : point visé. */
+  const TURRET = 3.65, REACH_LO = 9, REACH_HI = 16, REACH_TRY = [-6, 6, 11, 15, -11];
+  function reachCost(h, sP, lat, o) {
+    const d = Math.hypot(G.pointX(h, sP - TURRET, lat) - o.x, G.pointZ(h, sP - TURRET, lat) - o.z);
+    return d < REACH_LO ? 8 + (REACH_LO - d) * 5 : d > REACH_HI ? 4 + (d - REACH_HI) * 5 : 0;
+  }
+  /** Remplit `spots` (triées) pour la scène en (ox, oz), dans la rue de la demi-arête h0 ; reach : chat à atteindre avec la grande échelle. */
+  function findSpots(S, h0, ox, oz, hw, hl, reach = null) {
     spots.length = eH.length = eD.length = eP.length = 0; seenE.clear();
     const along = (h) => Math.max(0, Math.min(hLen[h], (ox - G.nx[hFrom[h]]) * hUx[h] + (oz - G.nz[hFrom[h]]) * hUz[h]));
     const sO = along(h0), put = (h, d, from) => { if (seenE.has(h >> 1) || eH.length >= EDGES_MAX) return; seenE.add(h >> 1); eH.push(h); eD.push(d); eP.push(from); };
@@ -968,8 +977,9 @@ export function createSecours(T, cars, police) {
             const w = k === 0 ? Math.hypot(G.pointX(h, sP, lat) - ox, G.pointZ(h, sP, lat) - oz) : d0 + (t ? L - sP : sP);
             if (k > 0 && w > WALK_MAX) return;
             const blocks = !lets(h, sP, lat, hw, hl), far = Math.abs(lat) < 0.6; // (au milieu d'une rue étroite : ni bon ni mauvais côté)
-            spots.push({ h, s: sP, lat, side, blocks, k, cost: spotCost(w, blocks, wrong && !far, !par) + (cluttered(h, sP, lat, hw, hl) ? CLUTTER : 0) });
+            spots.push({ h, s: sP, lat, side, blocks, k, cost: spotCost(w, blocks, wrong && !far, !par) + (cluttered(h, sP, lat, hw, hl) ? CLUTTER : 0) + (reach ? reachCost(h, sP, lat, reach) : 0) });
           };
+          if (reach && k === 0) for (const d of REACH_TRY) { const s2 = spotOn(S, h, s0 + d, hl, true); if (s2 >= 0 && s2 !== sB) add(s2, bandLat(h, side, hw)); } // (la tourelle à bonne distance du chat)
           if (sB >= 0) {
             const lat = bandLat(h, side, hw);
             // place encombrée par un véhicule vide : aussi la plus proche qui ne l'est pas, de 6 en 6 m
@@ -1001,7 +1011,8 @@ export function createSecours(T, cars, police) {
     if ((tmpN.lat < 0 || !okRoute(ht)) && okRoute(ht ^ 1)) { ht ^= 1; sT = hLen[ht] - sT; }
     if (!okRoute(ht)) { fail = 'street closed'; return null; }
     // la moins chère des places qui a un itinéraire sans remonter d'abord sa rue à contresens (à défaut : le plus long)
-    findSpots(S, ht, o.x, o.z, hw, hl);
+    const evC = type === 'pompier_echelle' && o.eventId != null ? findEvent(o.eventId) : null;
+    findSpots(S, ht, o.x, o.z, hw, hl, evC && (evC.kind === 'chat' || evC.kind === 'feu') && evC.fx && isFinite(evC.fx.x) ? evC.fx : null);
     let n = 0, P = null, bestD = 0, bestP = null;
     for (let k = 0; k < spots.length && k < TRY_MAX; k++) {
       const m = routeTo(spots[k].h, spots[k].s, spots[k].h ^ 1);
@@ -1024,10 +1035,11 @@ export function createSecours(T, cars, police) {
     const pub = { id: 'sec' + (++dispSerial), eventId: o.eventId != null ? o.eventId : null, typeId: type, vehicle: null, state: 'route' };
     // non énumérable : JSON ou une sonde de page (evaluate) emporteraient par lui toute la scène 3D (7 à 11 s de page figée)
     Object.defineProperty(pub, 'vehicle', { value: v, writable: true, enumerable: false });
+    if (evC && ctx.renderer) { try { v.group?.userData?.aerial?.prepare?.(ctx); } catch (e) { console.warn('[traffic] échelle', e); } } // (échelle et pompier prêts avant l'arrivée)
     S.pub = pub; S.phase = 'route'; S.t = 0; S.v = v; S.type = type; S.svc = serviceOf(type) || 'police';
     S.evId = pub.eventId; S.ev = findEvent(S.evId); S.hasEv = S.evId != null; S.finish = false;
     S.sx = o.x; S.sz = o.z; S.sy = isFinite(o.y) ? o.y : ctx.heightAt(o.x, o.z);
-    S.ht = ht; S.sP = sP; S.hl = hl; S.key = 'secours:' + pub.id; S.spray = false; S.cones = false;
+    S.ht = ht; S.sP = sP; S.hl = hl; S.key = 'secours:' + pub.id; S.spray = false; S.cones = false; S.lad = 0; S.leap = S.saved = S.noLift = false;
     S.side = P.side; S.blocks = P.blocks; S.viaN = corners(P.k, S.via);
     S.drv.endPoint(S.park); S.drv.run.i = 0;
     hold(S, S.park.x, S.park.y, S.park.z, S.blocks ? ht : -1);
@@ -1106,7 +1118,7 @@ export function createSecours(T, cars, police) {
   }
   /** Repart (événement fini ou trop long) : l'équipage remonte à bord. */
   function finishScene(S) {
-    cutSpray(S); lowerLadder(S);
+    cutSpray(S); if (S.hose && S.hose.active) S.hose.finish(); lowerLadder(S);
     if (S.cones) { hideCones(S); S.cones = false; }
     S.phase = 'board'; S.t = 0;
     for (let k = 0; k < S.members.length; k++) { const m = S.members[k]; doorSpot(S.v, k, tmpP); routeAround(m, S.v, tmpP.x, tmpP.z, m.far ? S : null, true); m.rest = 'idle'; m.task = 0; }
@@ -1288,8 +1300,10 @@ export function createSecours(T, cars, police) {
   /** Gestes du poste (tous les TICK s) : la lance (pompiers) — jet vers event.fx et extinction. */
   function work(S, dt) {
     const ce = ctx.cityEvents, m = S.members[0];
-    if (S.svc === 'pompiers' && S.ev && S.ev.kind === 'chat') { raiseLadder(S, dt); cutSpray(S); return; }
+    if (S.svc === 'pompiers' && S.ev && S.ev.kind === 'chat') { cutSpray(S); return; } // (raiseLadder, à chaque image : updateSlot)
+    if (byLift(S)) { cutSpray(S); if (m) m.rest = 'idle'; return; } // (la nacelle s'en charge, à chaque image : raiseHose)
     if (!m || m.task !== 1 || m.wi < m.wn || !ce || !ce.spray) { cutSpray(S); return; }
+    m.rest = 'point';
     const ev = S.ev, fire = ev && ev.kind === 'feu';
     if (S.hasEv && !fire) { cutSpray(S); return; } // (jet d'eau : un feu seulement)
     if (fire && !(ev.fire > 0)) { cutSpray(S); return; }
@@ -1304,55 +1318,37 @@ export function createSecours(T, cars, police) {
       if (fire && ce.douse) ce.douse(ev.id, DOUSE_PER_SEC * dt);
     } catch (e) { /* module événements en cours de remplacement */ }
   }
-  // --- échelle aérienne (chat) : une instance par course, du pied de la tourelle arrière vers le chat (event.fx)
-  let ladders = null, lq = null, lv = null, lz = null, lp = null, ls = null;
-  function laddersMesh() {
-    if (ladders || !ctx.THREE || !ctx.scene) return ladders;
-    const THREE = ctx.THREE, pos = [], idx = [];
-    // deux montants et 14 barreaux sur 1 m le long de +Z (étiré à la longueur voulue), une seule géométrie
-    const box = (w, h, d, x, y, z) => {
-      const b = pos.length / 3;
-      for (let i = 0; i < 8; i++) pos.push(x + (i & 1 ? w : -w) / 2, y + (i & 2 ? h : -h) / 2, z + (i & 4 ? d : -d) / 2);
-      for (const f of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) idx.push(b + f[0], b + f[1], b + f[2], b + f[0], b + f[2], b + f[3]);
-    };
-    for (const sx of [-0.4, 0.4]) box(0.1, 0.12, 1, sx, 0, 0.5);
-    for (let i = 0; i < 14; i++) box(0.8, 0.05, 0.05, 0, 0, (i + 0.5) / 14);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    ladders = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: '#c4c8cd', roughness: 0.4, metalness: 0.7 }), MAX_DISPATCH);
-    ladders.name = 'secours:echelles'; ladders.frustumCulled = false; ladders.castShadow = false; ladders.receiveShadow = false;
-    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
-    for (let i = 0; i < MAX_DISPATCH; i++) ladders.setMatrixAt(i, zero);
-    ladders.userData.zero = zero;
-    lq = new THREE.Quaternion(); lv = new THREE.Vector3(); lz = new THREE.Vector3(0, 0, 1); lp = new THREE.Vector3(); ls = new THREE.Vector3(1, 1, 1);
-    ladders.userData.m = new THREE.Matrix4();
-    ctx.scene.add(ladders);
-    return ladders;
-  }
-  /** L'échelle se dresse (LADDER_SEC s) du pied de la tourelle (pompier_echelle) ou du haut de la cabine vers le chat. */
+  // --- chat perché : la même scène que pour le joueur (vehicles/rescue.js), nacelle de la grande échelle ou échelle à coulisse
+  /** Avance le sauvetage, à chaque image ; le chat au sol, l'événement est résolu et l'échelle se range toute seule. */
   function raiseLadder(S, dt) {
-    const v = S.v, ev = S.ev, mesh = laddersMesh();
-    if (!mesh || !v || !ev || !ev.fx || !isFinite(ev.fx.x)) return;
-    S.lad = Math.min(1, (S.lad || 0) + dt / LADDER_SEC);
-    const sy = Math.sin(v.yaw), cy = Math.cos(v.yaw), L = v.spec && v.spec.length ? v.spec.length : 8, turret = S.type === 'pompier_echelle';
-    const fwd = turret ? -(L * 0.5 - 1.35) : L * 0.18, up = turret ? 3.15 : (v.spec && v.spec.height ? v.spec.height : 3) + 0.2;
-    lp.set(v.pos.x - sy * fwd, v.pos.y + up, v.pos.z - cy * fwd);
-    lv.set(ev.fx.x - lp.x, ev.fx.y - 0.3 - lp.y, ev.fx.z - lp.z);
-    const len = Math.max(1, lv.length());
-    lv.multiplyScalar(1 / len);
-    lq.setFromUnitVectors(lz, lv);
-    ls.set(1, 1, Math.max(0.05, len * S.lad));
-    mesh.userData.m.compose(lp, lq, ls);
-    mesh.setMatrixAt(S.k, mesh.userData.m);
-    mesh.instanceMatrix.needsUpdate = true;
+    const v = S.v, ev = S.ev, ce = ctx.cityEvents;
+    if (!ctx.THREE || !ctx.scene || !v || !v.group || !ev || !ev.fx || !isFinite(ev.fx.x) || ev.state === 'done') return;
+    if (S.t < LADDER_WAIT) return; // (l'équipage descend d'abord)
+    if (!S.cat) S.cat = createCatRescue(ctx);
+    if (!S.lad) { if (S.cat.active || S.saved) return; S.need = (S.cat.begin(v, ev, S.members) === 'nacelle' ? LADDER_SEC : HAND_SEC) * S.cat.pace; }
+    const q = Math.min(1, (S.lad || 0) + dt / S.need);
+    S.lad = S.leap && q > S.cat.holdK ? Math.max(S.lad, S.cat.holdK) : q;
+    S.leap = S.cat.step(S.lad, dt) === 'jump' && S.lad >= S.cat.holdK;
+    if (S.lad >= 1) {
+      S.saved = true;
+      try { if (ce && ce.resolve) ce.resolve(ev.id, 'ai'); } catch (e) { console.warn('[trafic] chat', e); }
+      S.cat.finish(); S.lad = 0; S.leap = false;
+    }
   }
-  function lowerLadder(S) {
-    if (!S.lad) return;
-    S.lad = 0;
-    if (ladders) { ladders.setMatrixAt(S.k, ladders.userData.zero); ladders.instanceMatrix.needsUpdate = true; }
+  /** Feu et grande échelle : arrosé depuis la nacelle (sauf si elle n'a pas la place : lance au sol) ? */
+  function byLift(S) { return !S.noLift && !!S.ev && S.ev.kind === 'feu' && !!S.v && !!S.v.group && !!(S.v.group.userData && S.v.group.userData.aerial); }
+  /** Avance l'extinction depuis la nacelle, à chaque image : même scène que pour le joueur (vehicles/firelift.js). */
+  function raiseHose(S, dt) {
+    const ev = S.ev, ce = ctx.cityEvents;
+    if (!ctx.THREE || !ctx.scene || !ce || !ce.spray) { S.noLift = true; return; }
+    if (S.t < LADDER_WAIT || ev.state === 'done') return;
+    if (!S.hose) S.hose = createFireLift(ctx);
+    if (!S.hose.active && !S.hose.begin(S.v, ev)) { S.noLift = true; return; }
+    S.hose.step(dt, true, S.key);
+    if (S.hose.flowing && ce.douse) ce.douse(ev.id, DOUSE_PER_SEC * dt);
   }
+  /** Abandon (course finie, camion pris par le joueur) : le chat est rendu à sa branche, l'échelle se range. */
+  function lowerLadder(S) { S.lad = 0; S.leap = false; if (S.cat && S.cat.active) S.cat.cancel(false); if (S.hose && S.hose.active) S.hose.cancel(false); }
   let cones = null;
   const coneMx = [];
   function conesMesh() {
@@ -1417,11 +1413,16 @@ export function createSecours(T, cars, police) {
       if (!S.finish && S.hasEv && ctx.cityEvents && (S.t % 2) < dt) { const ev = findEvent(S.evId); if (ev) S.ev = ev; else if (S.t > 5) S.finish = true; } // événement disparu sans bus
       if (S.ev && S.ev.state === 'done') S.finish = true;
       if (S.finish || S.t > sceneLimit(S.hasEv)) { finishScene(S); return; }
+      if (S.svc === 'pompiers' && S.ev && S.ev.kind === 'chat') raiseLadder(S, dt);
+      else if (byLift(S)) raiseHose(S, dt);
       if ((S.tickT -= dt) <= 0) { S.tickT = TICK; work(S, TICK); }
     } else if (S.phase === 'board') {
       let aboard = true;
       for (let k = 0; k < S.members.length; k++) if (S.members[k].wi < S.members[k].wn) aboard = false;
       if (!aboard && S.t < BOARD_MAX) return;
+      // la grande échelle finit de se replier avant le départ
+      const ae = v.group && v.group.userData ? v.group.userData.aerial : null;
+      if (ae && ae.active && S.t < BOARD_MAX) { ae.release(false); return; }
       for (let k = 0; k < S.members.length; k++) disposeMember(S.members[k]);
       S.members.length = 0;
       if (d.depart(v, S.type)) { S.phase = 'leave'; S.pub.state = 'leaving'; }
@@ -1445,6 +1446,7 @@ export function createSecours(T, cars, police) {
 
   function update(dt) {
     clock += dt;
+    for (let k = 0; k < slots.length; k++) { if (slots[k].cat) slots[k].cat.update(dt); if (slots[k].hose) slots[k].hose.update(dt); } // échelles : rangement
     for (let k = 0; k < slots.length; k++) if (slots[k].pub) updateSlot(slots[k], dt);
     if (crew.length) updateCrew(dt);
     if (speech && speech.count) speech.update(dt);
@@ -1492,7 +1494,7 @@ export function createSecours(T, cars, police) {
       for (const S of slots) { if (S.drv.run.on) S.drv.end(); else if (S.v && S.phase !== 'leave' && ctx.vehicles) { try { ctx.vehicles.remove(S.v); } catch (e) { /* déjà retiré */ } } freeSlot(S); }
       while (crew.length) disposeMember(crew[crew.length - 1]);
       if (cones) { cones.removeFromParent(); cones.geometry.dispose(); cones.material.dispose(); cones = null; }
-      if (ladders) { ladders.removeFromParent(); ladders.geometry.dispose(); ladders.material.dispose(); ladders = null; }
+      for (const S of slots) { if (S.cat) { S.cat.dispose(); S.cat = null; } if (S.hose) { S.hose.dispose(); S.hose = null; } }
       if (speech) { speech.dispose(); speech = null; }
     },
     _debug: { run, get points() { return amb.points; }, get sPass() { return amb.sPass; }, slots, crew, get clock() { return clock; }, get fail() { return fail; } },

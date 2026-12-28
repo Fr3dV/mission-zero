@@ -263,7 +263,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   const cand = [], SEATED = ['blouson', 'pull', 'shirt', 'veste', 'hoodie', 'tshirt', 'doudoune']; // assis, ni robe ni manteau long (les pans traversent la chaise), ni sac
   function refresh() {
     cand.length = 0;
-    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([d, s]); }
+    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([s.talk ? 0 : d, s]); } // talk : en pleine conversation (chatter.js), il garde sa chaise
     cand.sort((a, b) => a[0] - b[0]); cand.length = Math.min(cand.length, POOL);
     const want = new Set(cand.map((c) => c[1]));
     for (const c of chars) if (c.seat && !want.has(c.seat)) { c.seat = null; c.ch.group.visible = false; if (c.near) { c.near = false; c.ch.setNear?.(false); } }
@@ -280,9 +280,9 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
     }
     // version proche : au plus une bascule par passage (0,7 s), les plus proches d'abord ; marge entre l'aller et le retour
     let n = 0, sw = false;
-    for (const [d2, s] of cand) {
+    for (const [, s] of cand) {
       const c = chars.find((q) => q.seat === s); if (!c) continue;
-      c.d = Math.sqrt(d2);
+      c.d = Math.hypot(s.x - cam.x, s.z - cam.z); // (vraie distance : un client qui parle est trié en tête à 0)
       const on = n < NEAR_MAX && c.d < (c.near ? NEAR_OUT : NEAR_IN);
       if (on) n++;
       if (on !== c.near && (!sw || !on)) { c.near = on; c.ch.setNear?.(on); sw = true; }
@@ -290,6 +290,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   }
   return {
     count: terr.length, tables: tables.length, chairs: chairs.length, seats, terr, mTables, mChairs, tGeo, cGeo, mat,
+    seated: chars, after: null,   // bavardages (traffic/chatter.js) : [{ ch, seat }] ; after(dt) est appelé une fois les clients animés
     clients: () => chars.filter((c) => c.seat).length, clientsFailed: () => failed,
     /** Une table renversée : ses clients s'en vont. */
     /** Table renversée (hide = true) ou remise en place : masque l'instance et libère ses chaises. */
@@ -299,6 +300,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
       if (!POOL || !createCharacter) return;
       if ((tAcc += dt) > 0.7) { tAcc = 0; try { refresh(); } catch (e) { failed = true; createCharacter = null; console.warn('[ville] clients de terrasse désactivés', e); } }
       for (const c of chars) if (c.seat) { c.ch.update?.(dt); if (c.d < HANDS_R) c.hands(dt); c.hands.show(c.d < HANDS_R); }
+      if (this.after) this.after(dt);
     },
   };
 }

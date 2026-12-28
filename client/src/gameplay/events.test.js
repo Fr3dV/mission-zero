@@ -71,6 +71,8 @@ test('serviceOf / dispatchType : service attendu et véhicule IA', () => {
   assert.equal(serviceOf('accident', 0.1), 'vsav');
   assert.equal(serviceOf('accident', 0.9), 'police');
   assert.equal(dispatchType('feu', 'pompiers'), 'pompier_fpt');
+  assert.equal(dispatchType('feu', 'pompiers', 5), 'pompier_fpt');
+  assert.equal(dispatchType('feu', 'pompiers', 12), 'pompier_echelle'); // (fenêtre haute : la grande échelle)
   assert.equal(dispatchType('chat', 'pompiers'), 'pompier_echelle');
   assert.equal(dispatchType('malaise', 'vsav'), 'pompier_vsav');
   assert.equal(dispatchType('fuyard', 'police'), 'police_patrouille');
@@ -224,20 +226,36 @@ test('windowGrid : même grille que les façades dessinées ; windowFire : les v
   assert.equal(E.windowFire(2, 1), 1);
 });
 
-test('chat : descend de la branche au sol sans saut, tête en bas sur le tronc, et finit près de la personne', () => {
-  const P = { ax: 1.7, ay: 5, az: 0, tx: 0, tz: 0, ty: 0.1, r: 0.2, ox: 1, oz: 0, gx: 3, gz: 1, gy: 0 };
-  const o = {}, prev = { x: P.ax, y: P.ay, z: P.az };
-  let t = 0, bas = false;
-  for (; t < 20; t += 1 / 60) {
-    E.catPath(t, P, o);
-    assert.ok(Math.hypot(o.x - prev.x, o.y - prev.y, o.z - prev.z) < 0.16, `pas de saut (t=${t.toFixed(2)})`);
-    assert.ok(o.y >= -1e-6 && o.y <= P.ay + 1e-6, 'jamais sous le sol');
-    if (o.pitch < -1.5) bas = true;
-    prev.x = o.x; prev.y = o.y; prev.z = o.z;
-    if (o.end) break;
-  }
-  assert.ok(o.end && t < 8 && bas);
-  assert.deepEqual([o.x, o.y, o.z].map((v) => +v.toFixed(6)), [3, 0, 1]);
+test('chat : holdCat — saut (jump) puis tenu (held) dans la nacelle, relâché il revient à sa branche, sauvé il saute au sol', async () => {
+  const THREE = await import('three'), { createCatKit } = await import('./cat.js');
+  const { ctx } = fakeCtx();
+  const ce = createCityEvents({ ctx, toast: () => {} });
+  const m = ce._inject('chat', 0, 0), st = ce._debug.stages.get(m.id), pose = { x: m.fx.x, y: m.fx.y - 0.6, z: m.fx.z - 1.2, yaw: 0.5 };
+  assert.equal(ce.holdCat(m.id, pose), null, 'chat pas construit');
+  assert.equal(ce.holdCat('ev999', pose), null, 'événement inconnu');
+  const cat = st.cat = createCatKit(THREE, {}).make('gris'), pos = cat.group.position;
+  st.aiAt = Infinity; st.tEnd = 1e9;
+  const run = (sec, p) => { let r; for (let i = 0; i < sec * 60; i++) { if (p) r = ce.holdCat(m.id, p); ctx.time += 1 / 60; ce.update(1 / 60); } return r; };
+  run(0.5);
+  assert.ok(pos.distanceTo(new THREE.Vector3(m.fx.x, m.fx.y - 0.05, m.fx.z)) < 1e-6, 'perché');
+  assert.equal(run(0.5, pose), 'jump');
+  assert.ok(pos.y > pose.y, 'en l’air');
+  assert.equal(run(0.6, pose), 'held');
+  pose.x += 1; pose.y -= 1;
+  assert.equal(run(0.3, pose), 'held');
+  assert.ok(Math.hypot(pos.x - pose.x, pos.y - pose.y, pos.z - pose.z) < 1e-6 && cat.mode === 'assis', 'il suit la nacelle');
+  assert.equal(ce.holdCat(m.id, null), null);
+  run(1.5);
+  assert.ok(Math.hypot(pos.x - m.fx.x, pos.z - m.fx.z) < 1e-6 && cat.mode === 'tapi', 'revenu sur sa branche');
+  run(1.2, pose); run(1.6 + 1); // nacelle qui n'appelle plus : il rentre aussi
+  assert.equal(cat.mode, 'tapi');
+  run(1.2, pose);
+  ce.resolve(m.id, 'player');
+  assert.equal(ce.holdCat(m.id, pose), null, 'événement fini');
+  let trunk = false;
+  for (let i = 0; i < 9 * 60; i++) { run(1 / 60); if (cat.mode === 'tronc') trunk = true; }
+  assert.ok(!trunk && st.catEnd && cat.mode === 'assis' && pos.y < 0.05, 'au sol, assis, sans passer par le tronc');
+  ce.dispose();
 });
 
 test('accident : une voiture percutée est rendue à la physique, puis reposée ; ni prise ni oubliée', () => {
@@ -408,5 +426,19 @@ test('leafy : un arbre entre l’œil et la fenêtre la cache ; pas s’il est �
   assert.equal(ce.leafy(8, g + 3, 0, 8, g + 12, 14), false);
   assert.equal(ce.leafy(0, g + 1, 0, 0, g + 3, 14), false);
   assert.equal(ce.leafy(0, g + 3, -20, 0, g + 12, -2), false);
+  assert.equal(ce.leafy(1, g + 10, 10, 1, g + 10, 10), true, 'un point dans le houppier');
+  assert.equal(ce.leafy(1, g + 17, 10, 1, g + 17, 10), false, 'au-dessus de l’arbre');
+  ce.dispose();
+});
+
+test('leafy : les arbres vraiment plantés autour de la caméra passent avant ceux de la carte ; un arbre abattu ne cache rien', () => {
+  const M = new Float32Array(32); // deux arbres : l'un debout en (0, 10), échelle 1 ; l'autre abattu en (20, 10)
+  M.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 10, 1], 0); M.set([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 10, 1], 16);
+  const loaded = new Map([['t', { n: 2, srcM: M, box: [0, 20, 10, 10, 6, 6] }]]);
+  const { ctx } = fakeCtx({ worldData: { pois: { trees: [40, 10] } }, world: { _veg: { loaded } }, camera: { position: { x: 0, y: 5, z: 0 } } });
+  const ce = createCityEvents({ ctx, toast: () => {} });
+  assert.equal(ce.leafy(0, 3, 0, 0, 14, 16), true);
+  assert.equal(ce.leafy(20, 3, 0, 20, 14, 16), false);
+  assert.equal(ce.leafy(40, 3, 0, 40, 14, 16), false, 'arbre de la carte qui n’est pas planté');
   ce.dispose();
 });

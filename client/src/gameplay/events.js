@@ -10,11 +10,15 @@
 //   claim(id, who) -> bool        'open' -> 'claimed' (who = 'player' | 'ai')
 //   resolve(id, who)              -> 'done' (bulles de fin, rangement en douceur)
 //   douse(id, amount)             feu : fire -= amount ; resolve automatique à 0 (par celui qui l'a réclamé)
-//   spray(key, from|null, to)     jet d'eau visible entre deux points ; from null coupe le jet 'key'
+//   spray(key, from|null, to, force?)  jet d'eau visible entre deux points ; from null coupe le jet 'key'
 //   release(id) -> bool           (intégration, hors contrat d'origine) 'claimed' -> 'open' : voir release()
 //   board(id, to{x,z}, sec?) -> bool   (hors contrat, lot D) la personne prise en charge (malaise, blessé léger d'un
 //                                 accident) se lève et marche jusqu'à (x, z), l'arrière de l'ambulance du joueur, en ~sec s,
 //                                 puis disparaît (« à bord ») ; à 'done', les autres disent « Bon courage ! », pas « Ça va mieux »
+//   holdCat(id, pose{x, y, z, yaw}|null) -> 'jump'|'held'|null   (grande échelle) chat perché : au premier appel il saute de
+//                                 sa branche dans la nacelle (pose : son plancher, à rappeler à chaque image), puis s'y assoit et
+//                                 la suit ; null : relâché, il retourne à sa branche. Rend null si l'événement est inconnu, fini,
+//                                 ou le chat pas encore construit. resolve() pendant qu'il est tenu : il saute de la nacelle au sol
 // }
 // event = { id: 'ev<n>', kind, label, x, y, z (trottoir au pied de la scène), fx: {x, y, z} (point visé par la lance),
 //           service: 'pompiers'|'vsav'|'police'|null, state: 'open'|'claimed'|'done', claimedBy: null|'player'|'ai',
@@ -34,6 +38,8 @@ import { createSpeech } from '../traffic/speech.js';
 import { applyDamage } from '../vehicles/damage.js';
 import { KIND_PEDESTRIAN, KIND_QUAY, F_TUNNEL, F_BRIDGE, F_ELEV, F_SERVICE, F_NOAI, F_UTURN, F_FAST } from '../traffic/graph.js';
 import { createEventsFx } from './eventsfx.js';
+import { fireLook, fireStep, TALL_FIRE } from './firepure.js';
+import { catPath, coatOf, leapAt, leapTime, PERCH, trunkR, yawOf } from './cat.js';
 import { heOf, layoutOf, shopBays } from '../world/facade.js';
 
 export const KINDS = ['feu', 'accident', 'chat', 'malaise', 'fuyard', 'concert'];
@@ -56,6 +62,8 @@ const UPDATE_R = 95;                   // m (caméra) : animation des personnage
 const FIRE_GROW = 90;                  // s pour qu'un feu passe de 0,6 à 1 sans intervention
 const SHOVE_MAX = 6;        // s : au plus, une voiture accidentée percutée reste livrée à la physique
 const SOOT_LIFE = 240, SOOT_FADE = 25, SOOT_MAX = 6; // s de suie visible après un feu, s d'effacement, murs noircis au plus
+const WET_LIFE = 100;                  // s : le mur arrosé sèche
+const FIRE_FLARE = 0.035, FLARE_TO = 0.95; // par s : le joueur arrive, le feu reprend de la force jusqu'à ce qu'il l'arrose
 const GETAWAY_LIFE = 120;              // s : le voleur disparaît s'il n'est pas rattrapé (compté depuis l'appel accepté par le joueur)
 const GETAWAY_HOLD = 60;               // m : tant que le joueur le talonne d'aussi près, il ne s'échappe pas, délai dépassé ou non
 const PLAYER_LIFE = 300;               // s de vie au moins une fois réclamé par le joueur
@@ -63,7 +71,10 @@ const AI_RETAKE = 60;                  // s : événement rendu (release) — le
 const AI_AGAIN = 3;                    // s : véhicule des secours IA barré en route — rappel d'un autre
 const LOST_SEEN = 220;                 // m (caméra) : secours IA jamais arrivés (AI_LOST) — en deçà, l'événement est rendu, pas « traité »
 const BOARD_V = 1.3, BOARD_MAX = 8;    // m/s (au moins) et s au plus : la personne prise en charge monte dans l'ambulance
-const LEAF_R = 3.2, LEAF_LO = 4.2, LEAF_HI = 13; // m : houppier d'un arbre courant (world/vegetation.js, échelle ≈ 0,85)
+const LEAF_R = 4.2, LEAF_Y = 10.2, LEAF_H = 5.2; // m : houppier d'un arbre à l'échelle 1 (world/vegetation.js) : rayon, hauteur du centre, demi-hauteur
+const CAT_JUMP = 0.8, CAT_WIND = 0.2;    // s : saut du chat vers la nacelle, dont l'élan sur place
+const CAT_LOST = 1.5;                  // s : nacelle qui ne rappelle plus holdCat — le chat retourne à sa branche
+const CAT_STAY = 14;                   // s : au plus, une scène terminée reste pour le chat que l'on regarde encore
 const FUYARD_BLOCK = 110;              // m devant le voleur : barrage de police (secours IA), le voleur s'y arrête
 const FUYARD_STOP = 4;                 // s après l'arrivée de la police au barrage : voleur arrêté ('done' par 'ai')
 
@@ -109,9 +120,9 @@ export function serviceOf(kind, r = 0) {
     default: return null;
   }
 }
-/** Véhicule de secours IA à envoyer (catalogue shared/catalog.js). */
-export function dispatchType(kind, service) {
-  if (service === 'pompiers') return kind === 'chat' ? 'pompier_echelle' : 'pompier_fpt';
+/** Véhicule de secours IA à envoyer (catalogue shared/catalog.js) ; tall : hauteur du feu (m) — en hauteur, la grande échelle. */
+export function dispatchType(kind, service, tall = 0) {
+  if (service === 'pompiers') return kind === 'chat' || (kind === 'feu' && tall >= TALL_FIRE) ? 'pompier_echelle' : 'pompier_fpt';
   if (service === 'vsav') return 'pompier_vsav';
   if (service === 'police') return 'police_patrouille';
   return null;
@@ -146,29 +157,6 @@ export function windowGrid(L, h, styleRaw) {
 }
 /** Intensité du feu à la fenêtre n (0 : la première ; 1, 2 : les voisines, prises quand le feu grandit). */
 export const windowFire = (n, fire) => (n === 0 ? fire : fire * Math.max(0, Math.min(1, (fire - (n === 1 ? 0.68 : 0.84)) / 0.12)));
-
-/**
- * Descente du chat, t s après son sauvetage : il rentre le long de la branche, descend le tronc tête en bas, puis trotte
- * jusqu'à la personne. P : { ax, ay, az (branche), tx, tz, ty (pied du tronc), r (rayon), ox, oz (du tronc vers la rue,
- * unitaire), gx, gz, gy (arrivée) }. Écrit dans out { x, y, z, yaw, pitch, walk, end } et le retourne (aucune allocation).
- */
-export function catPath(t, P, out) {
-  const bx = P.tx + P.ox * P.r, bz = P.tz + P.oz * P.r, topY = P.ay - 0.35, T1 = 1.1, T2 = Math.max(1, (topY - P.ty) / 2.4);
-  const d3 = Math.hypot(P.gx - bx, P.gz - bz), T3 = Math.max(0.4, d3 / 1.5);
-  out.end = false; out.walk = 1; out.pitch = 0;
-  if (t < T1) {
-    const k = Math.max(0, t / T1);
-    out.x = P.ax + (bx - P.ax) * k; out.z = P.az + (bz - P.az) * k; out.y = P.ay + (topY - P.ay) * k * k; out.yaw = Math.atan2(P.ox, P.oz);
-  } else if (t < T1 + T2) {
-    const k = (t - T1) / T2;
-    out.x = bx; out.z = bz; out.y = topY + (P.ty + 0.12 - topY) * k; out.yaw = Math.atan2(-P.ox, -P.oz); out.pitch = -Math.PI / 2 * Math.min(1, (1 - k) / 0.08);
-  } else {
-    const k = Math.min(1, (t - T1 - T2) / T3);
-    out.x = bx + (P.gx - bx) * k; out.z = bz + (P.gz - bz) * k; out.y = P.ty + (P.gy - P.ty) * k + Math.abs(Math.sin(k * T3 * 7)) * 0.05 * (k < 1 ? 1 : 0);
-    out.yaw = yawTo(bx, bz, P.gx, P.gz); out.end = k >= 1; out.walk = out.end ? 0 : 1;
-  }
-  return out;
-}
 
 // Voleur et piétons : demi-largeur de sa voiture plus celle d'un passant, marge où il s'arrête, marge où il passe au pas,
 // et écarts permis vers la rue (gauche) et vers le trottoir (droite), en m.
@@ -288,6 +276,7 @@ const LINES = {
   feu: ['Au feu !', 'Appelez les pompiers !', 'Ça fume là-haut !', 'Il y a quelqu\'un ? Non, ouf !'],
   feuDone: ['Bravo les pompiers !', 'Ouf, c\'est éteint !', 'Merci !'],
   chat: ['Mon chat est coincé !', 'Pompon, descends !', 'Au secours, il a peur !'],
+  chatHeld: ['Il a sauté dedans !', 'Doucement, Pompon…', 'Il arrive !'],
   chatDone: ['Merci ! Pompon est sauvé !', 'Merci beaucoup !'],
   malaise: ['Appelez les secours !', 'Restez assis, ça va aller.', 'Il fait un malaise !'],
   malaiseSit: ['J\'ai la tête qui tourne…', 'Juste un petit vertige…'],
@@ -454,7 +443,7 @@ export function createCityEvents(g) {
       // (un étage plus bas une fois sur deux, seulement s'il en reste deux au-dessous : une fenêtre à 5 m ne se voit pas de loin)
       let wy = gy + 4 + 3 * Math.max(0, floors - 1 - (floors >= 3 && Math.random() < 0.5 ? 1 : 0)) + 1.4;
       if (wy > top - 1.6) wy = top - 1.6;
-      return { x: fxp, z: fzp, y: wy, gy, d: lo, nx: -px, nz: -pz, hw: 0.55, hh: 0.95, lft: 1.2, rgt: 1.2, up: top - wy, seed: Math.random(), nb: [] };
+      return { x: fxp, z: fzp, y: wy, gy, d: lo, nx: -px, nz: -pz, hw: 0.55, hh: 0.95, lft: 1.2, rgt: 1.2, up: top - wy, seed: Math.random(), nb: [], blind: !!ctx.world?._bld }; // (blind : mur sans fenêtre, seulement à défaut de mieux)
     }
     return null;
   }
@@ -486,19 +475,40 @@ export function createCityEvents(g) {
       for (let k = I.start[c]; k < I.start[c + 1]; k++) { const i = I.items[k], tx = I.T[2 * i], tz = I.T[2 * i + 1]; if ((tx - x) ** 2 + (tz - z) ** 2 < r * r) cb(tx, tz); }
     }
   }
-  /** Un houppier (LEAF_*, taille courante) cache-t-il le point b depuis le point a ? Coordonnées du monde. */
+  // Houppiers autour du dernier endroit demandé : ceux des arbres réellement plantés (world/vegetation.js, tuiles chargées :
+  // alignements et parcs compris, à leur taille), sinon les arbres de la carte à la taille courante. Tableau plat x, y centre,
+  // z, rayon, demi-hauteur ; gardé une seconde (la mise en place d'un camion interroge le même coin des centaines de fois).
+  const CR = { x: 0, z: 0, r: -1, t: -1e9, n: 0, a: new Float32Array(5 * 900) };
+  const pushCrown = (x, y, z, sc, sy) => { if (CR.n >= 900) return; const o = CR.n++ * 5, a = CR.a; a[o] = x; a[o + 1] = y + LEAF_Y * sy; a[o + 2] = z; a[o + 3] = LEAF_R * sc; a[o + 4] = LEAF_H * sy; };
+  function crownsAt(x, z, r) {
+    const now = performance.now();
+    if (Math.hypot(x - CR.x, z - CR.z) + r <= CR.r && now - CR.t < 1000) return;
+    const R = Math.max(r + 25, 45), c = ctx.camera?.position, T = ctx.world?._veg?.loaded;
+    CR.x = x; CR.z = z; CR.r = R; CR.t = now; CR.n = 0;
+    let real = false;
+    if (T && T.size && c && Math.hypot(x - c.x, z - c.z) < 260) for (const g of T.values()) {
+      real = true;
+      const b = g.box, M = g.srcM;
+      if (x + R < b[0] || x - R > b[1] || z + R < b[2] || z - R > b[3]) continue;
+      for (let j = 0; j < g.n; j++) {
+        const o = j * 16, tx = M[o + 12], tz = M[o + 14];
+        if ((tx - x) ** 2 + (tz - z) ** 2 > R * R) continue;
+        const sc = Math.hypot(M[o], M[o + 2]), up = M[o + 5];
+        if (sc > 0.2 && up > 0.2) pushCrown(tx, M[o + 13], tz, sc, up); // (arbre abattu : couché ou réduit à rien)
+      }
+    }
+    if (!real) eachTree(x, z, R, (tx, tz) => pushCrown(tx, baseHeightAt(tx, tz), tz, 0.9, 0.9));
+  }
+  /** Un houppier coupe-t-il le segment de a à b (coordonnées du monde) ? Un point : a = b. */
   function leafy(ax, ay, az, bx, by, bz) {
-    const ux = bx - ax, uz = bz - az, L2 = ux * ux + uz * uz;
-    if (!(L2 > 1)) return false;
-    let hid = false;
-    eachTree((ax + bx) / 2, (az + bz) / 2, Math.sqrt(L2) / 2 + LEAF_R, (tx, tz) => {
-      if (hid) return;
-      const t = Math.max(0, Math.min(1, ((tx - ax) * ux + (tz - az) * uz) / L2)), d = Math.hypot(ax + ux * t - tx, az + uz * t - tz);
-      if (d > LEAF_R) return;
-      const y = ay + (by - ay) * t - baseHeightAt(tx, tz);
-      if (y > LEAF_LO && y < LEAF_HI) hid = true;
-    });
-    return hid;
+    crownsAt((ax + bx) / 2, (az + bz) / 2, Math.hypot(bx - ax, bz - az) / 2 + LEAF_R * 1.4);
+    const A = CR.a;
+    for (let i = 0, o = 0; i < CR.n; i++, o += 5) {
+      const r = A[o + 3], h = A[o + 4], px = (ax - A[o]) / r, py = (ay - A[o + 1]) / h, pz = (az - A[o + 2]) / r, ux = (bx - ax) / r, uy = (by - ay) / h, uz = (bz - az) / r;
+      const L = ux * ux + uy * uy + uz * uz, t = L > 1e-9 ? Math.max(0, Math.min(1, -(px * ux + py * uy + pz * uz) / L)) : 0;
+      if ((px + ux * t) ** 2 + (py + uy * t) ** 2 + (pz + uz * t) ** 2 < 1) return true;
+    }
+    return false;
   }
   /** Arbre réel et planté (collision 'tree' présente) près du trottoir : { x, z, y (pied), scale } | null. */
   function findTree(cx, cz, Gr, ax, az, ux, uz, px, pz, half) {
@@ -523,13 +533,14 @@ export function createCityEvents(g) {
   /**
    * Lieu d'un événement : une rue roulable ordinaire du graphe du trafic (ni voie rapide, ni pont, ni tunnel, ni desserte),
    * hors carrefour, au niveau du sol, loin des monuments et de l'eau, à plus de SEP m des autres événements ; puis, selon
-   * le type, une façade (feu) ou un arbre réel (chat). hidden : de préférence hors du champ de la caméra.
+   * le type, une façade (feu) ou un arbre réel (chat). hidden : de préférence hors du champ de la caméra. leaves : à défaut de mieux,
+   * une fenêtre en feu cachée par un arbre (la nacelle n'y a souvent pas la place).
    */
-  function findSpot(kind, cx, cz, rMin, rMax, hidden) {
+  function findSpot(kind, cx, cz, rMin, rMax, hidden, leaves = true) {
     const Gr = G();
     if (!Gr || !Gr.edgeCount) return null;
     const { hDrive, hKind, hFlag, hLen, hUx, hUz, hFrom, nx, nz, hWidth } = Gr;
-    let leafSpot = null; // premier lieu trouvé dont un arbre cache la fenêtre : à défaut de mieux
+    let blindSpot = null, leafSpot = null; // premiers lieux trouvés au mur aveugle, ou dont un arbre cache la fenêtre : à défaut de mieux
     for (let attempt = 0; attempt < 60; attempt++) {
       if (!Gr.randomEdgeNear(cx, cz, rMin, rMax, tmpE, 4)) continue;
       const e = tmpE.e;
@@ -560,8 +571,11 @@ export function createCityEvents(g) {
         if (kind === 'feu') {
           const f = spot.facade = findFacade(ax, az, px, pz, half);
           if (!f) continue;
-          // de préférence une fenêtre visible depuis la chaussée, pas derrière un arbre d'alignement
-          if (leafy(ax, groundAt(ax, az) + 3, az, f.x, f.y, f.z)) { leafSpot ||= spot; continue; }
+          // de préférence une fenêtre visible depuis la chaussée (de face et de biais), pas derrière un arbre d'alignement, et
+          // la place de la nacelle devant elle
+          const g3 = groundAt(ax, az) + 3, fx = f.x + f.nx * 5, fz = f.z + f.nz * 5;
+          if (leafy(ax, g3, az, f.x, f.y, f.z) || leafy(ax + ux * 9, g3, az + uz * 9, f.x, f.y, f.z) || leafy(ax - ux * 9, g3, az - uz * 9, f.x, f.y, f.z) || leafy(fx, f.y - 1, fz, fx, f.y - 1, fz)) { leafSpot ||= spot; continue; }
+          if (f.blind) { blindSpot ||= spot; continue; }
         }
         if (kind === 'chat') {
           spot.tree = findTree(sx, sz, Gr, ax, az, ux, uz, px, pz, half);
@@ -575,7 +589,7 @@ export function createCityEvents(g) {
         return spot;
       }
     }
-    return leafSpot;
+    return blindSpot || (leaves ? leafSpot : null);
   }
 
   // ------------------------------------------------------------------ mise en scène
@@ -724,9 +738,9 @@ export function createCityEvents(g) {
       if (walkable(x1, z1)) person(st, { name: 'conducteur1' }, x1, z1, yawTo(x1, z1, x2, z2), 'point', LINES.accident);
       if (walkable(x2, z2)) person(st, { name: 'conducteur2', attitude: 'crossed' }, x2, z2, yawTo(x2, z2, x1, z1), 'idle', LINES.accident);
     } else if (ev.kind === 'chat' && fx) {
-      const cat = fx.makeCat();
-      const c = ev.fx;
-      addObj(st, cat, c.x, c.y - 0.05, c.z, yawTo(c.x, c.z, sx, sz));
+      const cat = fx.makeCat(coatOf(ev.id, sp.tree.x, sp.tree.z)), c = ev.fx, k = st.perch;
+      addObj(st, fx.makePerch(sp.tree, k.az), sp.tree.x, sp.tree.y, sp.tree.z, -k.az);
+      addObj(st, cat.group, c.x, c.y - 0.05, c.z, k.yaw);
       st.cat = cat;
       // (à 1,6 m du pied de l'arbre : le chat descend le long du tronc, pas sur sa tête)
       const ka = walkable(sx + ux * 1.6, sz + uz * 1.6) ? 1.6 : 0.8, kx = sx + ux * ka, kz = sz + uz * ka;
@@ -766,9 +780,9 @@ export function createCityEvents(g) {
     for (const p of st.people) { try { p.ch.dispose(); } catch { /* déjà retiré */ } }
     st.people.length = 0;
     // objets de près : chat, étui (la fenêtre et le triangle restent : ils sont « de loin »)
-    if (st.cat) { st.cat.removeFromParent(); const k = st.objs.indexOf(st.cat); if (k >= 0) st.objs.splice(k, 1); st.cat = null; }
+    if (st.cat) { st.cat.dispose(); const k = st.objs.indexOf(st.cat.group); if (k >= 0) st.objs.splice(k, 1); st.cat = null; st.hold = null; st.leap = null; }
     st.musician = null; st.sitter = null; st.victim = null; st.boardP = null;
-    for (let i = st.objs.length - 1; i >= 0; i--) if (st.objs[i].name === 'evenement:etui') { st.objs[i].removeFromParent(); st.objs.splice(i, 1); }
+    for (let i = st.objs.length - 1; i >= 0; i--) if (st.objs[i].name === 'evenement:etui' || st.objs[i].name === 'evenement:branche') { st.objs[i].removeFromParent(); if (st.objs[i].isInstancedMesh) st.objs[i].dispose(); st.objs.splice(i, 1); }
   }
   function dropStage(st) {
     dropNear(st);
@@ -909,6 +923,15 @@ export function createCityEvents(g) {
     const f = ev.fx; f.x = R.x; f.y = R.y + 1; f.z = R.z;
   }
 
+  // ------------------------------------------------------------------ chat perché
+  /** Azimut de la branche : presque le long de la rue (on y voit le chat de profil), du côté opposé à l'enfant, sans toucher de mur. */
+  function perchAz(sp) {
+    const t = sp.tree, a0 = Math.atan2(sp.sz - t.z, sp.sx - t.x), D = 1.05, L = 2.7 * t.scale;
+    const away = Math.cos(a0 + D) * sp.ux + Math.sin(a0 + D) * sp.uz < Math.cos(a0 - D) * sp.ux + Math.sin(a0 - D) * sp.uz ? D : -D;
+    for (const d of [away, -away, away / 2, 0]) if (!inBld(t.x + Math.cos(a0 + d) * L, t.z + Math.sin(a0 + d) * L, 0.3)) return a0 + d;
+    return a0;
+  }
+
   // ------------------------------------------------------------------ cycle de vie
   function create(kind, spot) {
     const t0 = now();
@@ -917,21 +940,24 @@ export function createCityEvents(g) {
       x: spot.sx, y: spot.sy, z: spot.sz, fx: { x: spot.sx, y: spot.sy + 1, z: spot.sz },
       service: serviceOf(kind, Math.random()), state: 'open', claimedBy: null, t0, fire: 0, getaway: null,
     };
-    if (kind === 'feu') { ev.fire = 0.6; ev.fx = { x: spot.facade.x, y: spot.facade.y, z: spot.facade.z }; }
+    if (kind === 'feu') { const f = spot.facade; ev.fire = 0.6; ev.fx = { x: f.x, y: f.y, z: f.z, nx: f.nx, nz: f.nz, hw: f.hw, hh: f.hh }; } // (nx, nz : normale du mur, vers la rue)
+    let perch = null;
     if (kind === 'chat') {
-      // chat sur une branche basse, au bord du houppier côté rue
-      const t = spot.tree, dx = spot.sx - t.x, dz = spot.sz - t.z, l = Math.hypot(dx, dz) || 1, r = 1.7 * t.scale;
-      ev.fx = { x: t.x + (dx / l) * r, y: t.y + 5.1 * t.scale, z: t.z + (dz / l) * r };
+      // chat sur une branche basse (cat.js, PERCH), sous le houppier, vers la rue et du côté opposé à l'enfant
+      const t = spot.tree, r = PERCH.r * t.scale, az = perchAz(spot);
+      ev.fx = { x: t.x + Math.cos(az) * r, y: t.y + PERCH.top(PERCH.r) * t.scale + 0.05, z: t.z + Math.sin(az) * r };
+      perch = { az, yaw: yawOf(Math.cos(az), Math.sin(az)), br: PERCH.radius(PERCH.r) * t.scale };
+      if (fx) { try { fx.prepareCat(); } catch (e) { console.warn('[événements] chat', e); } }
     }
     if (kind === 'malaise') ev.fx = { x: spot.sx + spot.px * 0.9, y: spot.sy + 0.6, z: spot.sz + spot.pz * 0.9 };
     if (kind === 'concert') ev.fx = { x: spot.sx + spot.px * 1.4, y: spot.sy + 1.2, z: spot.sz + spot.pz * 1.4 };
     const st = {
-      spot, people: [], objs: [], cars: [], near: false, getaway: null, run: null, seated: null, burn: null, cat: null, hoodCar: null, hoodF: 1, shove: [],
+      spot, people: [], objs: [], cars: [], near: false, getaway: null, run: null, seated: null, burn: null, cat: null, perch, hold: null, leap: null, hoodCar: null, hoodF: 1, shove: [],
       tEnd: t0 + (kind === 'concert' ? rnd(150, 210) : kind === 'fuyard' ? GETAWAY_LIFE : lifeOf(Math.random())),
       aiAt: ev.service ? t0 + rnd(AI_MIN, AI_MAX) : Infinity, aiTries: 0, aiClaimT: 0, sceneAt: 0, run2: null,
       talkT: rnd(1, 3), noteT: 0, doneT: 0, catP: null, catEnd: false, acc: { f: 0, s: 0, v: 0, h: 0 }, steamK: 0, catT: 0, fake: false, doneBy: null,
     };
-    if (kind === 'feu' && fx) { const f = spot.facade; st.burn = { win: [f, ...f.nb], soot: [0.5, 0, 0], acc: [st.acc, {}, {}], t: 0, scar: false }; }
+    if (kind === 'feu' && fx) { try { fx.prepareFire(); } catch (e) { console.warn('[événements] feu', e); } const f = spot.facade; st.burn = { win: [f, ...f.nb], soot: [0.5, 0, 0], acc: [st.acc, {}, {}], t: 0, scar: false, wet: 0, step: 4 }; for (const w of st.burn.win) w.dn = Math.max(1.5, Math.min(9, w.y - ev.y - 3.6)); } // (coulures : jusqu'au-dessus des devantures)
     if (!headless) { try { stageFar(ev, st, spot); } catch (e) { console.warn('[événements] mise en scène', e); } }
     if (kind === 'fuyard' && !ev.getaway && !headless) { dropStage(st); return null; } // pas de voiture : pas de fuyard
     list.push(ev);
@@ -956,7 +982,7 @@ export function createCityEvents(g) {
     let skip = lastKind, k = null, spot = null;
     for (let tries = fixed ? 1 : 3; tries > 0 && !spot; tries--) {
       k = fixed ? kind : pickKind(Math.random(), skip);
-      try { spot = near ? findSpot(k, p.x, p.z, NEAR_MIN, NEAR_MAX, false) || findSpot(k, p.x, p.z, NEAR_MIN, NEAR_MAX * 1.8, false) : findSpot(k, p.x, p.z, R_MIN, R_MAX, true); } catch (e) { console.warn('[événements] lieu', e); spot = null; }
+      try { spot = near ? findSpot(k, p.x, p.z, NEAR_MIN, NEAR_MAX, false, false) || findSpot(k, p.x, p.z, NEAR_MIN, NEAR_MAX * 1.8, false, false) || (k === 'feu' ? findSpot(k, p.x, p.z, NEAR_MIN, NEAR_MAX * 1.8, false) : null) : findSpot(k, p.x, p.z, R_MIN, R_MAX, true, fixed); } catch (e) { console.warn('[événements] lieu', e); spot = null; }
       skip = k;
     }
     if (!spot) return null;
@@ -1008,13 +1034,17 @@ export function createCityEvents(g) {
   function drawFire(ev, st, dt, camD) {
     const B = st.burn;
     if (!B || !fx) return;
-    const wet = st.dousedT > now() - 0.7;
+    const wet = st.dousedT > now() - 0.7, look = fireLook(ev.fire), step = fireStep(ev.fire);
+    B.wet = wet ? Math.min(1, B.wet + dt * 0.3) : Math.max(0, B.wet - dt * 0.02);
+    // palier franchi : les flammes tombent d'un cran dans une bouffée de vapeur
+    if (step < B.step && wet && camD < 220) fx.puff(B.win[0], ctx.quality === 'low' ? 5 : 9, 1.1 + 0.15 * (4 - step));
+    B.step = step;
     for (let i = 0; i < B.win.length; i++) {
-      const w = B.win[i], k = windowFire(i, ev.fire), so = Math.min(1, 0.35 + 0.75 * k);
+      const w = B.win[i], k = i ? windowFire(i, ev.fire) : look, so = Math.min(1, 0.35 + 0.75 * k);
       if (k > 0.02 && B.soot[i] < so) B.soot[i] = Math.min(so, B.soot[i] + dt * 0.08);
-      fx.scorch(w, B.soot[i], k);
-      fx.fire(w, k, dt, camD, B.acc[i], i === 0);
-      if (wet && (i === 0 || k > 0.02) && camD < 220) fx.hiss(w, dt, Math.max(0.3, k), B.acc[i]);
+      fx.scorch(w, B.soot[i], k, i ? B.wet * 0.45 : B.wet);
+      fx.fire(w, k, dt, camD, B.acc[i], i === 0, B.wet);
+      if (wet && (i === 0 || k > 0.02) && camD < 220) fx.hiss(w, dt, k, B.acc[i]);
     }
   }
   function stepScars(dt) {
@@ -1023,7 +1053,7 @@ export function createCityEvents(g) {
       B.t += dt;
       if (B.t > SOOT_LIFE) { scars.splice(i, 1); continue; }
       const a = Math.min(1, (SOOT_LIFE - B.t) / SOOT_FADE);
-      for (let j = 0; j < B.win.length; j++) fx.scorch(B.win[j], B.soot[j] * a, 0);
+      for (let j = 0; j < B.win.length; j++) fx.scorch(B.win[j], B.soot[j] * a, 0, (j ? 0.45 : 1) * B.wet * Math.max(0, 1 - B.t / WET_LIFE)); // (le mur sèche en premier)
     }
   }
   function douse(id, amount) {
@@ -1114,7 +1144,11 @@ export function createCityEvents(g) {
     if ((st.talkT -= dt) > 0) return;
     st.talkT = rnd(3.5, 6);
     const done = ev.state === 'done';
-    if (ev.kind === 'chat' && st.cat && !done && Math.random() < 0.45) { speech.say({ x: ev.fx.x, y: ev.fx.y - 1.75, z: ev.fx.z }, 'Miaou !', 'worried'); return; }
+    if (ev.kind === 'chat' && st.cat && !done && Math.random() < 0.45) {
+      const p = st.cat.group.position;
+      if (speech.say({ x: p.x, y: p.y - 1.65, z: p.z }, 'Miaou !', st.hold ? 'happy' : 'worried') !== false) st.cat.meow();
+      return;
+    }
     if (ev.kind === 'fuyard' && done && st.getaway && camDist(st.getaway.pos.x, st.getaway.pos.y, st.getaway.pos.z) < TALK_R && Math.random() < 0.5) {
       speech.say({ x: st.getaway.pos.x, y: st.getaway.pos.y - 0.3, z: st.getaway.pos.z }, pickLine(LINES.thief), 'surprised'); return;
     }
@@ -1122,34 +1156,117 @@ export function createCityEvents(g) {
     const p = st.people[(Math.random() * st.people.length) | 0];
     let lines = p.lines, mood = ev.kind === 'concert' ? 'happy' : 'worried';
     if (p === st.boardP) return; // (la personne qui monte dans l'ambulance ne parle pas)
-    if (done) { lines = (st.boarded && LINES.boardDone) || LINES[ev.kind + 'Done'] || LINES.accidentDone; mood = 'happy'; if (ev.kind === 'chat' && Math.random() < 0.3) { speech.say({ x: st.catX ?? ev.fx.x, y: (st.catY ?? ev.fx.y) - 1.9, z: st.catZ ?? ev.fx.z }, 'Miaou !', 'happy'); return; } }
+    if (done) { lines = (st.boarded && LINES.boardDone) || LINES[ev.kind + 'Done'] || LINES.accidentDone; mood = 'happy'; if (ev.kind === 'chat' && st.cat && st.catEnd && Math.random() < 0.35) { speech.say({ x: st.catX, y: st.catY - 1.6, z: st.catZ }, 'Miaou !', 'happy'); st.cat.meow(); return; } }
+    else if (st.hold) { lines = LINES.chatHeld; mood = 'happy'; } // (le chat descend avec les pompiers : soulagement)
     else if (ev.kind === 'accident') mood = 'angry';
     if (lines && lines.length) speech.say(p.ch.group, pickLine(lines), mood);
   }
-  const catOut = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, walk: 0, end: false };
-  /** Chat sauvé : il descend par le tronc et rejoint l'enfant, que l'on voit applaudir puis le regarder. */
-  function stepCat(ev, st, dt) {
-    const cat = st.cat, kid = st.people[0] || null, tr = st.spot.tree;
-    if (!st.catP) {
-      const dx = ev.fx.x - tr.x, dz = ev.fx.z - tr.z, l = Math.hypot(dx, dz) || 1, r = 0.2 * tr.scale;
-      const kx = kid ? kid.x : ev.x, kz = kid ? kid.z : ev.z, fx0 = tr.x + dx / l * r - kx, fz0 = tr.z + dz / l * r - kz, fl = Math.hypot(fx0, fz0) || 1, stop = Math.min(0.55, fl * 0.5);
-      const gx = kx + fx0 / fl * stop, gz = kz + fz0 / fl * stop;
-      st.catP = { ax: ev.fx.x, ay: ev.fx.y - 0.05, az: ev.fx.z, tx: tr.x, tz: tr.z, ty: groundAt(tr.x + dx / l * r, tr.z + dz / l * r), r, ox: dx / l, oz: dz / l, gx, gz, gy: groundAt(gx, gz) };
-      cat.rotation.order = 'YXZ';
-      for (const p of st.people) p.ch.setState({ anim: 'clap' });
+  const catOut = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, mode: 'assis', v: 0, surf: 0, k: 0, end: false };
+  const catO = { v: 0, surf: 0, k: 0, roll: 0, dist: 0, night: 0 };
+  /**
+   * Contrat avec la grande échelle : le chat saute dans la nacelle, puis la suit. Voir l'en-tête du fichier.
+   */
+  function holdCat(id, pose) {
+    const ev = get(id), st = ev ? stages.get(id) : null;
+    if (!st || ev.kind !== 'chat' || ev.state === 'done' || !st.cat) return null;
+    if (!pose || !fin(pose.x + pose.y + pose.z)) { dropHold(ev, st); return null; }
+    let h = st.hold;
+    if (!h) {
+      const p = st.cat.group.position;
+      h = st.hold = { t: 0, age: 0, x: 0, y: 0, z: 0, yaw: 0, from: { x: p.x, y: p.y, z: p.z }, yaw0: st.cat.group.rotation.y };
+      st.leap = null; speech?.clear(); st.talkT = 1.4; // (la bulle inquiète s'efface quand il saute)
     }
-    if (st.catEnd) return;
+    h.x = pose.x; h.y = pose.y; h.z = pose.z; h.yaw = fin(pose.yaw) ? pose.yaw : h.yaw; h.mode = pose.mode || 'assis'; h.age = 0;
+    return h.t < CAT_JUMP ? 'jump' : 'held';
+  }
+  /** La nacelle le relâche : d'un bond, il retourne à sa branche. */
+  function dropHold(ev, st) {
+    if (!st.hold) return;
+    const p = st.cat.group.position;
+    st.hold = null;
+    st.leap = { t: 0, T: 0.75, from: { x: p.x, y: p.y, z: p.z }, to: { x: ev.fx.x, y: ev.fx.y - 0.05, z: ev.fx.z }, home: true };
+  }
+  const turn = (g, yaw, k) => { let d = yaw - g.rotation.y; d -= Math.round(d / (Math.PI * 2)) * Math.PI * 2; g.rotation.y += d * k; };
+  /** Un bond : élan, vol, réception. Rend true quand il est posé. */
+  function stepLeap(cat, L, dt) {
+    const g = cat.group, W = CAT_WIND;
+    L.t += dt;
+    if (L.t < W) { cat.set('elan'); turn(g, yawOf(L.to.x - L.from.x, L.to.z - L.from.z), Math.min(1, dt * 14)); g.position.set(L.from.x, L.from.y, L.from.z); g.rotation.x *= Math.exp(-dt * 12); return false; }
+    const k = Math.min(1, (L.t - W) / (L.T - W)), d = Math.hypot(L.to.x - L.from.x, L.to.z - L.from.z);
+    catOut.yaw = g.rotation.y;
+    leapAt(k, L.from, L.to, L.up ?? 0.16 + 0.12 * d, catOut);
+    g.position.set(catOut.x, catOut.y, catOut.z); turn(g, catOut.yaw, Math.min(1, dt * 14));
+    g.rotation.x += (catOut.pitch * (k > 0.88 ? 0.3 : 1) - g.rotation.x) * Math.min(1, dt * 14);
+    cat.set(k > 0.82 ? 'recep' : 'vol');
+    return k >= 1;
+  }
+  /** Une image du chat : perché, dans la nacelle, ou sauvé (il redescend et rejoint l'enfant). d : distance à la caméra. */
+  function stepCat(ev, st, dt, d) {
+    const cat = st.cat, g = cat.group, o = catO;
+    o.v = 0; o.surf = 0; o.k = 0; o.roll = 0; o.dist = d; o.night = nightK;
+    if (ev.state === 'done') stepSaved(ev, st, dt, o);
+    else if (st.hold) {
+      const h = st.hold;
+      h.t += dt; h.age += dt;
+      if (h.age > CAT_LOST) dropHold(ev, st); // (nacelle partie sans le dire)
+      else if (h.t < CAT_JUMP) { h.L ||= { t: 0, T: CAT_JUMP, from: h.from, to: h, up: 0.5 }; h.L.t = h.t - dt; stepLeap(cat, h.L, dt); if (cat.mode === 'elan') o.surf = st.perch.br; }
+      else {
+        g.position.set(h.x, h.y, h.z); g.rotation.x *= Math.exp(-dt * 14);
+        if (h.t < CAT_JUMP + 0.22) cat.set('recep'); else { cat.set(h.mode); turn(g, h.yaw, Math.min(1, dt * 5)); }
+        cat.look(Math.sin(h.t * 0.7) * 0.7, -0.12 + 0.1 * Math.sin(h.t * 1.1));
+      }
+    } else if (st.leap) { if (stepLeap(cat, st.leap, dt)) st.leap = null; }
+    else { // perché
+      g.position.set(ev.fx.x, ev.fx.y - 0.05, ev.fx.z); g.rotation.x *= Math.exp(-dt * 10); turn(g, st.perch.yaw, Math.min(1, dt * 5));
+      cat.set('tapi'); o.surf = st.perch.br;
+    }
+    if (d < UPDATE_R) cat.step(dt, o);
+  }
+  /** Où le chat sorti de la nacelle touche terre : vers l'enfant, à 80 cm au moins de chacun, jamais dans un mur ni un tronc. */
+  function landSpot(st, p, kx, kz, gy) {
+    const l = Math.hypot(kx - p.x, kz - p.z), a0 = Math.atan2(kz - p.z, kx - p.x), dy = Math.max(0, p.y - gy), q0 = Math.max(0.9, Math.min(l - 0.9, 0.9 + 0.35 * dy));
+    const to = { x: 0, y: 0, z: 0 };
+    let best = Infinity;
+    for (const b of [0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6]) for (const q of [q0, q0 + 0.5, Math.max(0.9, q0 - 0.4)]) {
+      const x = p.x + Math.cos(a0 + b) * q, z = p.z + Math.sin(a0 + b) * q;
+      let c = Math.abs(b) + Math.abs(q - q0);
+      for (const m of st.people) { const g = m.ch.group.position, d = Math.hypot(g.x - x, g.z - z); if (d < 0.85) c += 4 + (0.85 - d) * 6; }
+      if (ctx.collision?.test?.(x, z, 0.25, gy + 0.3)) c += 20;
+      if (c < best) { best = c; to.x = x; to.z = z; }
+    }
+    to.y = groundAt(to.x, to.z);
+    return to;
+  }
+  /** Chat sauvé : par le tronc, ou d'un bond s'il était dans la nacelle ; il trotte jusqu'à l'enfant, se frotte à lui et s'assoit. */
+  function stepSaved(ev, st, dt, o) {
+    const cat = st.cat, g = cat.group, kid = st.people[0] || null, tr = st.spot.tree;
+    if (!st.catP) {
+      const kx = kid ? kid.x : ev.x, kz = kid ? kid.z : ev.z, s = tr.scale, p = g.position, gy = groundAt(kx, kz);
+      const P = st.catP = { kx, kz, gy, side: 1, ax: ev.fx.x, ay: ev.fx.y - 0.05, az: ev.fx.z, tx: tr.x, tz: tr.z, r: trunkR(2.4) * s, bo: st.perch.az, go: Math.atan2(kz - tr.z, kx - tr.x), br: st.perch.br, top: (r) => tr.y + PERCH.top(r / s) * s, ty: 0, ground: null };
+      P.ty = groundAt(tr.x + Math.cos(P.go) * 0.6, tr.z + Math.sin(P.go) * 0.6);
+      if (st.hold ? st.hold.t > CAT_WIND : st.leap) { // de la nacelle (ou en plein saut) au sol, vers l'enfant
+        const to = landSpot(st, p, kx, kz, gy);
+        st.leap = { t: 0, T: CAT_WIND + Math.max(0.5, Math.min(1.1, leapTime(to.y - p.y, 0.45))), from: { x: p.x, y: p.y, z: p.z }, to, up: 0.45 };
+        P.ground = { x: to.x, y: to.y, z: to.z, yaw: yawOf(kx - to.x, kz - to.z) };
+      }
+      else st.leap = null;
+      st.hold = null; st.catT = 0;
+      for (const q of st.people) q.ch.setState({ anim: 'clap' });
+    }
+    if (st.leap) { if (!stepLeap(cat, st.leap, dt)) { st.catX = g.position.x; st.catY = g.position.y; st.catZ = g.position.z; return; } st.leap = null; st.catT = -0.16; }
     st.catT += dt;
-    const o = catPath(st.catT, st.catP, catOut), k = Math.min(1, dt * 9);
-    let da = o.yaw - cat.rotation.y; da -= Math.round(da / (Math.PI * 2)) * Math.PI * 2;
-    cat.rotation.y += da * k; cat.rotation.x += (o.pitch - cat.rotation.x) * k;
-    cat.position.set(o.x, o.y, o.z);
-    st.catX = o.x; st.catY = o.y; st.catZ = o.z;
-    const legs = cat.userData.legs, w = o.walk ? Math.sin(st.catT * 15) * 0.6 : 0;
-    if (legs) for (let i = 0; i < legs.length; i++) legs[i].rotation.x = i === 0 || i === 3 ? w : -w;
-    // l'enfant suit le chat des yeux
-    if (kid) { const g0 = kid.ch.group; let dk = yawTo(g0.position.x, g0.position.z, o.x, o.z) - g0.rotation.y; dk -= Math.round(dk / (Math.PI * 2)) * Math.PI * 2; g0.rotation.y += dk * Math.min(1, dt * 4); }
-    if (o.end) { st.catEnd = true; cat.rotation.x = 0; for (const p of st.people) p.ch.setState({ anim: 'idle' }); }
+    if (st.catT < 0) { cat.set('recep'); g.rotation.x *= Math.exp(-dt * 14); return; }
+    const w = catPath(st.catT, st.catP, catOut), k = Math.min(1, dt * 16);
+    g.position.set(w.x, w.y, w.z); turn(g, w.yaw, k); g.rotation.x += (w.pitch - g.rotation.x) * k; g.rotation.z += (w.roll - g.rotation.z) * Math.min(1, dt * 6);
+    cat.set(w.mode); o.v = w.v; o.surf = w.surf; o.k = w.k; o.roll = w.roll;
+    st.catX = w.x; st.catY = w.y; st.catZ = w.z;
+    if (kid) {
+      // l'enfant suit le chat des yeux ; assis, le chat lève la tête vers lui
+      const g0 = kid.ch.group;
+      if (w.mode !== 'frotte') turn(g0, yawTo(g0.position.x, g0.position.z, w.x, w.z), Math.min(1, dt * 3));
+      cat.look(0, w.end ? 0.42 : 0);
+    }
+    if (w.end && !st.catEnd) { st.catEnd = true; for (const p of st.people) p.ch.setState({ anim: 'idle' }); }
   }
   function stepEvent(ev, st, dt) {
     const t = now();
@@ -1165,7 +1282,7 @@ export function createCityEvents(g) {
     switch (ev.kind) {
       case 'feu':
         if (ev.state !== 'done') {
-          if (!(st.dousedT > t - 3)) ev.fire = Math.min(1, ev.fire + (0.4 / FIRE_GROW) * dt);
+          if (!(st.dousedT > t - 3)) ev.fire = Math.min(1, ev.fire + (ev.claimedBy === 'player' && !st.dousedT && ev.fire < FLARE_TO ? FIRE_FLARE : 0.4 / FIRE_GROW) * dt);
           // secours IA sans module de lot B : extinction simulée une fois « sur place »
           if (st.fake && st.sceneAt && t > st.sceneAt) douse(ev.id, dt / 25);
           if (ev.state !== 'done') drawFire(ev, st, dt, fdist);
@@ -1182,11 +1299,7 @@ export function createCityEvents(g) {
         break;
       }
       case 'chat':
-        if (st.cat) {
-          const cat = st.cat, tail = cat.userData.tail;
-          if (tail) tail.rotation.z = Math.sin(t * 3.1) * 0.35;
-          if (ev.state === 'done') stepCat(ev, st, dt);
-        }
+        if (st.cat) stepCat(ev, st, dt, camDist(st.cat.group.position.x, st.cat.group.position.y, st.cat.group.position.z));
         break;
       case 'fuyard':
         driveGetaway(ev, st, dt);
@@ -1226,12 +1339,13 @@ export function createCityEvents(g) {
     if (now() < aiGate) return;
     aiGate = now() + 0.6;
     const sec = ctx.traffic?.secours;
-    const type = dispatchType(ev.kind, ev.service);
+    const type = dispatchType(ev.kind, ev.service, ev.fx.y - ev.y);
     if (sec && typeof sec.dispatch === 'function') {
       let run = null, tx = ev.x, ty = ev.y, tz = ev.z, blk = -1;
       // voleur en fuite : la patrouille va BARRER sa route, FUYARD_BLOCK m devant lui (pas là où il était)
       if (ev.kind === 'fuyard' && st.run && !st.run.stopped) { blk = blockPoint(st.run); if (blk >= 0) { tx = st.run.pX[blk]; ty = st.run.pY[blk]; tz = st.run.pZ[blk]; } }
       try { run = sec.dispatch(type, { x: tx, y: ty, z: tz, eventId: ev.id }); } catch (e) { console.warn('[événements] dispatch', e); run = null; }
+      if (!run && ev.kind === 'feu' && type === 'pompier_echelle') { try { run = sec.dispatch('pompier_fpt', { x: tx, y: ty, z: tz, eventId: ev.id }); } catch (e) { run = null; } } // (rue où la grande échelle ne tient pas : le fourgon)
       if (run) {
         st.run2 = run; st.aiVeh = run.vehicle || null; claim(ev.id, 'ai');
         // le voleur roule jusqu'au barrage et s'y arrête (fin de son itinéraire), le temps que la police arrive
@@ -1277,11 +1391,16 @@ export function createCityEvents(g) {
       if (ev.kind === 'fuyard' && st.getaway && !st.run.stopped && st.leaveT < LEAVE_MAX) driveGetaway(ev, st, dt);
       const x = st.getaway ? st.getaway.pos.x : ev.x, z = st.getaway ? st.getaway.pos.z : ev.z;
       const y = st.getaway ? st.getaway.pos.y : ev.y;
-      if (st.leaveT > LEAVE_MAX || !inView(x, y + 1.5, z) || camDist(x, y, z) > 160) {
+      // chat sauvé encore en route (ou déjà assis et sous les yeux du joueur) : on attend qu'il ait rejoint l'enfant
+      const cp = st.cat && st.catP && st.leaveT < CAT_STAY ? st.cat.group.position : null, stay = cp && camDist(cp.x, cp.y, cp.z) < 60 && (!st.catEnd || inView(cp.x, cp.y + 0.3, cp.z));
+      if (st.leaveT > LEAVE_MAX || !(stay || inView(x, y + 1.5, z)) || camDist(x, y, z) > 160) {
         scar(st);
         dropStage(st);
         leaving.splice(i, 1);
-      } else if (st.near && camDist(x, y, z) < UPDATE_R) for (const p of st.people) { p.ch.update(dt); p.act?.(dt); }
+      } else if (st.near && camDist(x, y, z) < UPDATE_R) {
+        for (const p of st.people) { p.ch.update(dt); p.act?.(dt); }
+        if (st.cat) stepCat(ev, st, dt, camDist(st.cat.group.position.x, st.cat.group.position.y, st.cat.group.position.z));
+      }
     }
   }
 
@@ -1325,11 +1444,13 @@ export function createCityEvents(g) {
     claim,
     resolve,
     douse,
-    spray(key, from, to) { if (fx) fx.spray(key, from || null, to); },
+    spray(key, from, to, power) { if (fx) fx.spray(key, from || null, to, power); },
     // hors contrat : rendre un événement réclamé (intégration : camion des secours IA pris par le joueur, abandon)
     release,
     // hors contrat (lot D) : la personne prise en charge monte dans l'ambulance du joueur
     board,
+    // grande échelle : le chat saute dans la nacelle et la suit
+    holdCat,
     /** Hors contrat (lot D) : secondes avant que l'événement disparaisse de lui-même (compte à rebours de la poursuite), ou null. */
     timeLeft(id) { const st = stages.get(id); return st ? Math.max(0, st.tEnd - now()) : null; },
     /** Hors contrat (lot D) : le feuillage cache-t-il (bx, by, bz) vu de (ax, ay, az) ? (choix de l'angle de la caméra) */

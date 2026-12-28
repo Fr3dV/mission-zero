@@ -5,6 +5,7 @@ import { createMesh, getCarGeometry, PLATE_COUNT } from './models.js';
 import { initPhysics, stepVehicle, collideVehicles, applyImpulse, resetVertical, SAFE_DROP_V } from './physics.js';
 import { initDamage, applyDamage, repairDamage, disposeDamage, IMPACT_MIN } from './damage.js';
 import { createEffects } from './effects.js';
+import { createFirefighter } from './firefighter.js';
 import { updateEnvFallback, setFallbackEnvIntensity } from './materials.js';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -92,12 +93,25 @@ export function createVehicles(ctx) {
       ry: 0, sim: false, yGiven: opts.remote && Number.isFinite(opts.y) ? opts.y : null, heave: 0, heaveV: 0,
     };
     initDamage(v);
+    // échelle aérienne : sol sous les patins, obstacles (décor, autres véhicules), pompier de la nacelle
+    if (group.userData.aerial) group.userData.aerial.bind({ heightAt, blocked: (p) => jackBlocked(v, p), hit: (x, y, z, r) => !!ctx.collision?.test?.(x, z, r, y), crew: () => createFirefighter(ctx, nextId) });
     v.setPlate(Number.isInteger(opts.plate) ? opts.plate : otherPlate(geo.info.plate));
     if (opts.beacon) v.setBeacon(true);
     place(v, 0, true);
     scene.add(group);
     list.push(v);
     return v;
+  }
+
+  /** Un patin de stabilisateur en p (monde) toucherait-il le décor ou un autre véhicule ? */
+  function jackBlocked(v, p) {
+    if (ctx.collision?.test?.(p.x, p.z, 0.2, p.y + 0.2)) return true;
+    for (const w of list) {
+      if (w === v || !w.group.visible || Math.abs(w.pos.x - p.x) > 7 || Math.abs(w.pos.z - p.z) > 7) continue;
+      const s = Math.sin(w.yaw), c = Math.cos(w.yaw), dx = p.x - w.pos.x, dz = p.z - w.pos.z;
+      if (Math.abs(dx * c - dz * s) < w.spec.width * 0.5 + 0.3 && Math.abs(dx * s + dz * c) < w.spec.length * 0.5 + 0.3) return true;
+    }
+    return false;
   }
 
   function setTransform(v, x, z, yaw, speed, y) {
@@ -202,6 +216,9 @@ export function createVehicles(ctx) {
     if (!s.sim) { s.yGiven = null; resetVertical(v); }
     // percuté alors qu'il était cinématique, puis rendu dynamique par le trafic : l'impulsion en attente s'applique
     if (p.pending) { const q = p.pending; p.pending = null; if (ctx.time - q.t < 0.6) applyImpulse(v, q.ix, q.iz, q.x, q.z); }
+    // échelle dressée, patins au sol : le camion est calé, un choc ne le déplace pas (il faut accélérer ou reculer pour repartir)
+    const jk = v.group.userData.aerial;
+    if (jk && jk.active && jk.pose.jack > 0.4 && !(v.controls.throttle > 0.1) && !(v.controls.brake > 0.1)) { v.vel.x = v.vel.z = 0; v.yawRate = 0; v.speed = 0; }
     const wasSleeping = p.sleeping;
     stepVehicle(v, dt, ctx);
     s.sim = !p.sleeping;
@@ -357,6 +374,10 @@ export function createVehicles(ctx) {
       s.lightKey = key;
       ud.setLights({ head: head ? 1 : 0, drl: hasDriver ? 1 : 0, brake: braking ? 1 : 0, reverse: reverse ? 1 : 0, blinkL: bl ? 1 : 0, blinkR: br ? 1 : 0, sign: v.typeId === 'taxi' ? (night ? 1 : 0.25) : 0 });
     }
+
+    // échelle aérienne sortie : elle se range toute seule (vite si le camion repart) ; rien à faire tant qu'elle est repliée
+    const ae = ud.aerial;
+    if (ae !== null && ae.active) { if (Math.abs(v.speed) > 0.7) ae.release(true); ae.update(dt); }
 
     // gyrophare : deux éclats brefs d'un côté, puis de l'autre (cycle de 0,6 s, décalé d'une voiture à l'autre) ;
     // rampe de série des véhicules de service : visible (et clignotante) aussi en LOD

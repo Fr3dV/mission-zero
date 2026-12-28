@@ -20,9 +20,12 @@ import * as THREE from 'three';
 import { ICON } from './markers.js';
 import { fmtZ, gainZ } from './text.js';
 import { createSpeech } from '../traffic/speech.js';
+import { createCatRescue } from '../vehicles/rescue.js';
+import { createFireLift } from '../vehicles/firelift.js';
+import { stepText } from './firepure.js';
 import {
   OFFER_RANGE, OFFER_ROAD, ACT_R, ACT_SPEED, HOSP_R, CATCH_R, KIND_LABEL,
-  vehicleService, compatible, actionFor, actionSec, doneTitle, roundDist, eventLabel, offerText, offerShort, nozzle, ladderBase,
+  vehicleService, compatible, actionFor, actionSec, doneTitle, roundDist, eventLabel, offerText, offerShort, nozzle, catText, liftText, moveText,
 } from './dutypure.js';
 
 // ---- réglages
@@ -32,7 +35,6 @@ const OFFER_TTL = 25;         // s : sans réponse, la radio passe l'appel à un
 const OFFER_LOST = 1100;      // m : appel perdu de vue
 const ROUTE_KEEP = 20, ROUTE_MOVE = 40; // s, m : distance par la route d'un appel recalculée au plus toutes les 20 s ou 40 m
 const ROUTE_TRIES = 3;        // appels examinés par écoute (les plus proches à vol d'oiseau)
-const LADDER_UP = 0.8;        // part de l'action où l'échelle touche l'arbre (le chat descend ensuite)
 const FIRST_WAIT = 4;         // s au volant avant le premier appel
 const NEXT_WAIT = 6;          // s après une intervention réussie (série)
 const SKIP_WAIT = 12;         // s après un refus ou un abandon
@@ -44,6 +46,9 @@ const DROP_HOLD = 0.5;        // s à l'arrêt devant l'hôpital
 const HIT_IMPACT = 5, HIT_GAP = 1.2, MAX_HITS = 5; // chocs ressentis par le patient (évacuation)
 const HUD_DT = 0.25;
 const AIM_WAIT = 0.5, AIM_AFTER = 2.5; // s à l'arrêt avant que la caméra cadre le feu ou le chat ; s de cadrage gardées après la fin
+const LIFT_FORCE = 4;                   // s de touche maintenue, mal garé, avant d'arroser quand même depuis la nacelle repliée (ou de sortir l'échelle à main)
+const BANNER_FIRE = 2.8;                // s : on voit la façade fumer avant le bandeau de fin
+const BANNER_LATE = 3.2;                // s : le chat rejoint l'enfant avant que le bandeau de fin ne les couvre
 const CHASE_RENAV = 25;       // m : poursuite, l'itinéraire suit le fuyard par bonds de 25 m
 const SCENE_COLOR = '#ff5a3c', HOSP_COLOR = '#3d8bff', OFFER_COLOR = '#ff9f1c';
 const CONES = 6;              // plots de balisage (police)
@@ -63,7 +68,8 @@ export function createDuty(g) {
   let wait = FIRST_WAIT, scanT = 0, askT = 0, payT = 0, doneCool = 0, hudT = 0, footT = 0, latch = 0, hitT = -1e9, coneT = 0;
   let offer = null;   // { ev, t }
   let job = null;     // intervention : voir begin()
-  let selfGuard = false, sprayOn = false, speech = null, gauge = null, gaugeFill = null, gaugeTxt = null, gaugeV = -1;
+  let lateT = 0, late = null;   // bandeau de fin retenu le temps de voir le chat rejoindre l'enfant
+  let selfGuard = false, sprayOn = false, scene = false, low = false, speech = null, gauge = null, gaugeFill = null, gaugeTxt = null, gaugeV = -1;
   const skipped = new Map(); // id d'événement -> instant (ctx.time) où la radio l'a laissé passer
   const pseudo = { id: null, title: '', kind: 'job' };
   const stepEv = { label: '', kind: 'dropoff', x: 0, z: 0, radius: 0 };
@@ -91,47 +97,17 @@ export function createDuty(g) {
     return j.tgt;
   }
 
-  // ---------------------------------------------------------------- décor : échelle (chat) et plots (police)
-  let ladder = null, cones = null;
-  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3(), _d = new THREE.Vector3(), _z = new THREE.Vector3(0, 0, 1);
-  function ensureLadder() {
-    if (ladder) return ladder;
-    // une seule géométrie (deux montants + 12 barreaux) de 1 m le long de +Z, étirée à la longueur voulue
-    const parts = [];
-    for (const sx of [-0.34, 0.34]) { const b = new THREE.BoxGeometry(0.11, 0.11, 1); b.translate(sx, 0, 0.5); parts.push(b); }
-    for (let i = 0; i < 12; i++) { const b = new THREE.BoxGeometry(0.68, 0.06, 0.06); b.translate(0, 0, (i + 0.5) / 12); parts.push(b); }
-    const pos = [], idx = [];
-    let base = 0;
-    for (const b of parts) {
-      const a = b.attributes.position.array;
-      for (let i = 0; i < a.length; i++) pos.push(a[i]);
-      const ix = b.index.array;
-      for (let i = 0; i < ix.length; i++) idx.push(ix[i] + base);
-      base += a.length / 3;
-      b.dispose();
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    ladder = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xc4c8cd, roughness: 0.4, metalness: 0.7 }));
-    ladder.name = 'secours:echelle';
-    ladder.frustumCulled = false;
-    return ladder;
+  // ---------------------------------------------------------------- décor : sauvetage du chat, nacelle (feu), plots (police)
+  // l'échelle est celle du camion (vehicles/aerial.js) ; la scène est partagée avec les secours IA (vehicles/rescue.js)
+  const rescue = createCatRescue(ctx, { cine: true }), lift = createFireLift(ctx, { cine: true });
+  let cones = null;
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3();
+  /** Tout est rendu : le chat (abandon), l'échelle, la nacelle se rangent d'eux-mêmes. */
+  function putAway(j, fast) {
+    if (rescue.active) rescue.cancel(fast);
+    if (lift.active) lift.cancel(fast);
+    if (j) { j.bad = null; j.badX = NaN; j.force = 0; j.creep = false; }
   }
-  function showLadder(v, tx, ty, tz, k) {
-    const L = ensureLadder();
-    ladderBase(v, from); // pied : la tourelle arrière (où pivote l'échelle couchée du camion), pas l'avant de la cabine
-    _p.set(from.x, from.y, from.z);
-    _d.set(tx - _p.x, ty - _p.y, tz - _p.z);
-    const len = Math.max(1, _d.length());
-    _d.multiplyScalar(1 / len);
-    L.position.copy(_p);
-    L.quaternion.setFromUnitVectors(_z, _d);
-    L.scale.set(1, 1, Math.max(0.05, len * k));
-    if (!L.parent) ctx.scene.add(L);
-  }
-  const hideLadder = () => { if (ladder?.parent) ladder.removeFromParent(); };
   function placeCones(x, z, yaw, n) {
     if (!cones) {
       const geo = new THREE.ConeGeometry(0.22, 0.7, 10);
@@ -175,7 +151,7 @@ export function createDuty(g) {
       + 'font:700 13px/1.2 system-ui,sans-serif;color:#fff;text-align:center;text-shadow:0 1px 4px rgba(0,0,0,.6)}'
       + '.gp-duty b{display:block;height:10px;box-sizing:border-box;margin-top:4px;border-radius:6px;background:rgba(12,15,22,.7);border:1px solid rgba(255,255,255,.25);overflow:hidden}'
       + '.gp-duty i{display:block;height:100%;width:0;background:linear-gradient(90deg,#ff5a3c,#ffd60a);transition:width .12s linear}'
-      + '.gp-photo .gp-duty{display:none}'
+      + '.gp-photo .gp-duty{display:none}.gp-duty.is-low:not(.is-touch){bottom:92px}'
       + '@media (max-width:559px){.gp-duty.is-touch{top:215px;bottom:auto}'
       + ':has(>.mzp-touch .mzp-siren.vis)>.gp-hint.is-touch.is-drive{right:calc(68px + max(14px,env(safe-area-inset-right)))}}'
       + '@media (max-height:500px) and (min-width:560px){.gp-duty.is-touch{left:calc(266px + max(18px,env(safe-area-inset-left)));right:calc(228px + max(16px,env(safe-area-inset-right)));'
@@ -219,7 +195,7 @@ export function createDuty(g) {
 
   // ---------------------------------------------------------------- marqueurs, GPS, suivi
   function refreshMarkers() {
-    if (job && job.step === 'act') markers.clear('duty'); // sur place : la colonne masquerait la scène (flammes, arbre)
+    if (job && job.step === 'act') { markers.clear('duty'); g.nav.clear('duty'); } // sur place : la colonne et le bout du ruban GPS masqueraient la scène
     else if (job) {
       const t = job.step === 'evac' ? job.to : targetOf(job);
       const color = job.step === 'evac' ? HOSP_COLOR : SCENE_COLOR;
@@ -287,6 +263,7 @@ export function createDuty(g) {
   function propose(ev, v, road) {
     const d = fin(road) ? road : roadDist(ev, v);
     offer = { ev, t: 0, d };
+    if (ev.kind === 'feu' || ev.kind === 'chat') try { v.group?.userData?.aerial?.prepare?.(ctx); } catch (e) { console.warn('[gameplay] secours', e); } // (avant l'action : aucune saccade au déploiement)
     phase = 'offer';
     wait = OFFER_EVERY;
     refreshMarkers();
@@ -357,7 +334,7 @@ export function createDuty(g) {
   }
   /** Fin d'intervention (état seulement) : GPS, marqueur, suivi, jauge, lance. */
   function endJob() {
-    stopSpray(); hideLadder(); setGauge(-1, '');
+    stopSpray(); putAway(job, false); setGauge(-1, '');
     // abandon (ou refus) avant la fin : l'événement est rendu, les secours IA pourront s'en charger (events.js release)
     if (job && !job.resolved && job.ev.state === 'claimed' && job.ev.claimedBy === 'player') { try { EV()?.release?.(job.ev.id); } catch { /* repli sans release */ } }
     if (job?.action === 'cones') coneT = CONE_KEEP; else hideCones();
@@ -378,6 +355,8 @@ export function createDuty(g) {
     stopSpray();
     if ((job.action === 'hose' || job.action === 'ladder') && myCar()) aim(job.ev, AIM_AFTER); // on voit le feu mourir, le chat descendre
     resolveEvent();
+    if (rescue.active) { rescue.finish(); lateT = BANNER_LATE; } // le chat saute au sol : l'échelle se range toute seule
+    if (lift.active) { lift.finish(); lateT = BANNER_FIRE; } // on reste devant la façade noircie, puis la nacelle redescend
     setGauge(-1, '');
     phase = 'paying'; payT = 0;
     bus.emit('intent:jobDone', { id: job.id, hits: job.hits });
@@ -414,6 +393,7 @@ export function createDuty(g) {
     }
     if (!v) {
       footT += dt; stopSpray();
+      if (rescue.active || lift.active) { putAway(j, false); setGauge(-1, ''); if (j.action === 'ladder') j.prog = 0; }
       if (footT > FOOT_MAX) { giveUp(); return ''; }
       return 'Remontez dans votre véhicule';
     }
@@ -456,40 +436,135 @@ export function createDuty(g) {
   }
   /** La caméra montre le camion ET ce qu'il vise (fenêtre en feu à 9–17 m de haut, chat dans l'arbre) : player/camera.js. */
   function aim(ev, sec) {
-    const f = ev.fx;
+    const f = rescue.active && job?.action === 'ladder' ? rescue.look : ev.fx; // (le chat, puis la nacelle qui redescend avec lui)
     if (f && fin(f.x)) ctx.player?.camera?.aimAt?.(f.x, f.y, f.z, sec, EV()?.leafy);
+  }
+  /**
+   * Incendie avec la grande échelle : dès l'arrêt, la nacelle se dresse vers la fenêtre (vehicles/firelift.js) ; E tenu, le
+   * pompier arrose. Mal garé (mur, arbres, trop loin) : on dit au joueur où aller, repère au sol compris. Rend le texte de
+   * suivi, ou null : aucune place alentour, ou le joueur insiste — la lance de la nacelle repliée fait l'affaire.
+   */
+  function actLift(dt, j, v, parked) {
+    const ev = j.ev, k = keyName(), g0 = fin(ev.fire) ? 1 - clamp01(ev.fire) : j.prog;
+    if (!parked) { if (lift.active) putAway(j, true); stopSpray(); setGauge(-1, ''); return j.bad ? 'Allez jusqu\'au repère' : 'Arrêtez-vous sur place'; }
+    if (!lift.active) {
+      if ((j.aimT || 0) < AIM_WAIT) { stopSpray(); return 'Vous y êtes…'; }
+      if (!(Math.hypot(v.pos.x - j.badX, v.pos.z - j.badZ) < 1)) { // (nouvel arrêt : nouvel essai)
+        j.badX = v.pos.x; j.badZ = v.pos.z; j.force = 0; j.bad = j.goto = null; markers.clear('duty');
+        if (!lift.begin(v, ev)) {
+          const a = lift.advise(v, ev);
+          j.bad = a ? moveText(a.d) : '';
+          if (a) { j.goto = { x: a.x, z: a.z }; badMark(a, j.bad, ` Ou maintenez ${k} : le camion se place.`); }
+        }
+      }
+      if (!lift.active) {
+        if (j.bad && j.force > LIFT_FORCE) { j.bad = ''; markers.clear('duty'); } // (d'ici quand même : la vue va au feu, plus de repère)
+        if (!j.bad) return null;
+        stopSpray(); nudge(dt, j);
+        setGauge(g0, j.bad);
+        return j.bad;
+      }
+    }
+    const down = held(), ph = lift.step(dt, down, 'player');
+    if (!lift.flowing) {
+      const s = ph === 'there' ? (down ? 'À l\'eau !' : 'La nacelle est en place') : liftText(ph);
+      setGauge(g0, s);
+      return ph === 'there' ? `Maintenez ${k} : canon à eau` : s;
+    }
+    try { EV()?.douse?.(ev.id, dt / j.need); } catch (e) { console.warn('[gameplay] secours', e); }
+    j.prog = fin(ev.fire) ? clamp01(1 - ev.fire) : clamp01(j.prog + dt / j.need);
+    const s = fin(ev.fire) ? stepText(ev.fire) : 'Extinction';
+    setGauge(j.prog, s);
+    if ((fin(ev.fire) && ev.fire <= 0) || ev.state === 'done' || j.prog >= 1) { finish(); return 'Feu éteint !'; }
+    return s;
+  }
+  /**
+   * Chat et grande échelle : la nacelle a-t-elle la place ici ? Sinon, où avancer (repère au sol et message). Rend le texte de
+   * suivi, ou null : elle a la place ; ou il n'y a nulle part de mieux, ou le joueur insiste — l'échelle à main, en dernier recours.
+   */
+  function seekBasket(dt, j, v) {
+    if ((j.aimT || 0) < AIM_WAIT) return 'Vous y êtes…';
+    if (!(Math.hypot(v.pos.x - j.badX, v.pos.z - j.badZ) < 1)) { // (nouvel arrêt : nouvel essai)
+      j.badX = v.pos.x; j.badZ = v.pos.z; j.force = 0; markers.clear('duty');
+      j.bad = null; j.goto = null; j.seek = rescue.fits(v, j.ev) ? 0 : 1;
+      if (j.seek) return 'Vous y êtes…';
+    }
+    if (j.seek) { // (un essai par image)
+      const a = rescue.advise(v, j.ev, j.seek === 1);
+      j.seek = 2;
+      if (a === null) return 'Vous y êtes…';
+      j.seek = 0;
+      if (a) { j.bad = moveText(a.d); j.goto = { x: a.x, z: a.z }; badMark(a, j.bad, ` Ou maintenez ${keyName()} : le camion se place.`); }
+    }
+    if (!j.bad || j.force > LIFT_FORCE) return null;
+    nudge(dt, j);
+    setGauge(0, j.bad);
+    return j.bad;
+  }
+  /** Mal garé, E tenu : le camion part se placer tout seul (trois essais) ; à défaut, on compte l'insistance (LIFT_FORCE). */
+  function nudge(dt, j) {
+    if (held() && (j.force += dt) > 0.3 && j.goto && (j.crept || 0) < 3) { j.creep = true; j.crept = (j.crept || 0) + 1; j.stuck = 0; j.pace = 0; j.rem = Infinity; }
+  }
+  /**
+   * E tenu, mal garé : le camion va au repère tout seul, au pas, et attend si quelqu'un est devant. Relâcher l'arrête ; conduire
+   * reprend la main. Bloqué pour de bon : on fait d'ici (échelle à main, ou lance de la nacelle repliée).
+   */
+  function creep(dt, j, v) {
+    const st = ctx.player?.input?.state, fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw), rem = (j.goto.x - v.pos.x) * fx + (j.goto.z - v.pos.z) * fz, dir = Math.sign(rem);
+    const mine = st && (st.throttle > 0.05 || st.brake > 0.05 || st.handbrake);
+    let sp = 0;
+    if (Math.abs(rem) < j.rem - 0.02) { j.rem = Math.abs(rem); j.stuck = 0; } else j.stuck += dt;
+    if (mine || !held()) j.creep = false;
+    else if (Math.abs(rem) < 0.1) { j.creep = false; j.badX = NaN; } // (arrivé : nouvel essai)
+    else if (j.stuck > 6) { j.creep = false; j.force = LIFT_FORCE + 1; }
+    else if (rescue.roomAhead(v, dir)) sp = Math.min(1.9, j.pace + 1.2 * dt, 0.25 + Math.sqrt(1.4 * Math.abs(rem)));
+    j.pace = sp;
+    if (!mine) { v.vel.x = fx * dir * sp; v.vel.z = fz * dir * sp; v.yawRate = 0; if (v.phys) v.phys.sleeping = false; }
+    setGauge(j.action === 'hose' && fin(j.ev.fire) ? 1 - clamp01(j.ev.fire) : 0, 'Le camion se place…');
+    return 'Le camion se place…';
+  }
+  /** Repère au sol et message : pas la place pour l'échelle ici, aller là. */
+  function badMark(a, text, more = '') {
+    markers.set('duty', [{ x: a.x, z: a.z, y: g.groundY(a.x, a.z), color: SCENE_COLOR, icon: ICON.pin, radius: 2.6, beamH: 14, beamR: 0.5, range: 1e5, iconSize: 2.2, iconY: 4 }]);
+    g.toast(`Pas la place pour l'échelle ici. ${text}.${more}`, 'info');
   }
   /** Action sur place selon le type. */
   function act(dt, j, v, here, still) {
-    if (!here) { j.step = 'go'; j.stepIndex = 0; j.boarding = false; j.aimT = 0; stopSpray(); hideLadder(); setGauge(-1, ''); refreshMarkers(); return `Rendez-vous sur place : ${j.label}`; }
-    const ev = j.ev, k = keyName();
-    if ((j.action === 'hose' || j.action === 'ladder') && still && (j.aimT = (j.aimT || 0) + dt) > AIM_WAIT) aim(ev, 0.3);
+    if (!here) { j.step = 'go'; j.stepIndex = 0; j.boarding = false; j.aimT = 0; stopSpray(); putAway(j, true); if (j.action === 'ladder') j.prog = 0; setGauge(-1, ''); refreshMarkers(); return `Rendez-vous sur place : ${j.label}`; }
+    const ev = j.ev, k = keyName(), parked = Math.abs(v.speed || 0) < 0.6; // (les stabilisateurs ne se posent qu'à l'arrêt complet)
+    if ((j.action === 'hose' || j.action === 'ladder') && still && (j.aimT = (j.aimT || 0) + dt) > AIM_WAIT && !j.bad) aim(ev, 0.3); // (mal garé : la vue reste sur la route et le repère)
     if (j.action === 'hose') {
+      if (j.creep) { stopSpray(); return creep(dt, j, v); }
+      if (v.group?.userData?.aerial) { const r = actLift(dt, j, v, parked); if (r !== null) return r; }
       if (!held()) { stopSpray(); setGauge(fin(ev.fire) ? 1 - clamp01(ev.fire) : j.prog, 'Extinction'); return `Maintenez ${k} : lance à incendie`; }
-      nozzle(v, from);
+      const lad = v.group?.userData?.aerial;
+      if (lad) lad.nozzle(from); else nozzle(v, from);
       const fx = ev.fx && fin(ev.fx.x) ? ev.fx : null;
       to.x = fx ? fx.x : ev.x; to.y = fx ? fx.y : g.groundY(ev.x, ev.z) + 6; to.z = fx ? fx.z : ev.z;
       sprayOn = true;
       try { EV()?.spray?.('player', from, to); EV()?.douse?.(ev.id, dt / j.need); } catch (e) { console.warn('[gameplay] secours', e); }
       j.prog = fin(ev.fire) ? clamp01(1 - ev.fire) : clamp01(j.prog + dt / j.need);
-      setGauge(j.prog, 'Extinction');
+      setGauge(j.prog, fin(ev.fire) ? stepText(ev.fire) : 'Extinction');
       if ((fin(ev.fire) && ev.fire <= 0) || ev.state === 'done' || j.prog >= 1) { finish(); return 'Feu éteint !'; }
       return 'Arrosez les flammes !';
     }
     if (j.action === 'ladder') {
-      const fx = ev.fx && fin(ev.fx.x) ? ev.fx : { x: ev.x, y: g.groundY(ev.x, ev.z) + 7, z: ev.z };
-      if (held() && still) j.prog = clamp01(j.prog + dt / j.need);
-      if (j.prog > 0) showLadder(v, fx.x, fx.y, fx.z, Math.min(1, j.prog / LADDER_UP)); // l'échelle touche l'arbre à 80 %
-      const left = Math.ceil((1 - j.prog) * j.need), up = j.prog < LADDER_UP;
-      const step = up ? 'L\'échelle se dresse…' : `Le chat descend… ${left} s`; // même texte pour la jauge et le suivi
+      if (j.resolved) { if (doneCool <= 0) finish(); return 'Chat sauvé !'; } // (fin à renvoyer au serveur)
+      if (j.creep) return creep(dt, j, v);
+      if (!parked) { if (rescue.active) { putAway(j, true); j.prog = 0; } setGauge(-1, ''); return j.bad ? 'Allez jusqu\'au repère' : 'Arrêtez-vous sur place'; }
+      if (!rescue.active && v.group?.userData?.aerial) { const r = seekBasket(dt, j, v); if (r !== null) return r; }
+      const down = held();
+      if (down && !rescue.active) { j.prog = 0; j.leap = false; j.need = actionSec('ladder', rescue.begin(v, ev) === 'nacelle' ? v.typeId : '') * rescue.pace; markers.clear('duty'); }
+      if (!rescue.active) { setGauge(0, 'Sauvetage du chat'); return `Maintenez ${k} : échelle`; }
+      // (le chat en plein saut : on ne redescend pas sans lui)
+      if (down) { const q = clamp01(j.prog + dt / j.need); j.prog = j.leap && q > rescue.holdK ? Math.max(j.prog, rescue.holdK) : q; }
+      const ph = rescue.step(j.prog, dt);
+      j.leap = ph === 'jump' && j.prog >= rescue.holdK;
+      const step = catText(ph, (1 - j.prog) * j.need); // même texte pour la jauge et le suivi
       setGauge(j.prog, step);
       // le merci tombe pendant la descente : le bandeau de fin (« Chat sauvé ! ») le masquerait
-      if (!up && !j.thanks) { j.thanks = pick(THANKS_LINES); say(ev.x, g.groundY(ev.x, ev.z) + 0.1, ev.z, j.thanks, 'happy'); }
-      if (j.prog >= 1) {
-        hideLadder();
-        finish();
-        return 'Chat sauvé !';
-      }
+      if (ph === 'down' && !j.thanks) { j.thanks = pick(THANKS_LINES); const c = rescue.child?.position; say(c ? c.x : ev.x, (c ? c.y - 0.35 : g.groundY(ev.x, ev.z)) + 0.1, c ? c.z : ev.z, j.thanks, 'happy'); }
+      if (j.prog >= 1) { finish(); return 'Chat sauvé !'; }
       return held() ? step : `Maintenez ${k} : échelle`;
     }
     // prise en charge (ambulance) ou balisage (police) : à l'arrêt, sans touche
@@ -534,8 +609,9 @@ export function createDuty(g) {
     if (e.capped) sub += ' · plafond de l\'heure atteint';
     endJob();
     wait = NEXT_WAIT;
-    if (total <= 0 && e.capped) bus.emit('ui:banner', { kind: 'info', eyebrow: 'Secours', title, sub: 'Plafond de l\'heure atteint : vos interventions ne rapportent plus rien pour l\'instant.', ms: 3800 });
-    else bus.emit('ui:banner', { kind: 'ok', eyebrow: 'Secours', title: `${title} ${gainZ(total)}`, sub, ms: 3400 });
+    const msg = total <= 0 && e.capped ? { kind: 'info', eyebrow: 'Secours', title, sub: 'Plafond de l\'heure atteint : vos interventions ne rapportent plus rien pour l\'instant.', ms: 3800 }
+      : { kind: 'ok', eyebrow: 'Secours', title: `${title} ${gainZ(total)}`, sub, ms: 3400 };
+    if (lateT > 0 || rescue.hushed) late = msg; else bus.emit('ui:banner', msg);
   }
 
   // ---------------------------------------------------------------- réponses du serveur (ou du repli hors-ligne)
@@ -600,6 +676,9 @@ export function createDuty(g) {
     if (what === 'job' && serviceOf(myCar())) return 'Un véhicule de secours ne prend pas de client.';
     return null;
   });
+  /** Nacelle qui monte, ou jet en cours : pas d'invite au milieu de la scène (au tactile, elle reste : c'est elle qu'on touche). */
+  const quiet = () => (lift.active && (lift.k < 1 || (lift.flowing && !g.touch()))) || (rescue.active && !g.touch() && held());
+  const parkedOnce = () => Math.abs(ctx.player.vehicle.speed || 0) < 0.6 && Math.hypot(ctx.player.vehicle.pos.x - job.badX, ctx.player.vehicle.pos.z - job.badZ) < 1;
   function collect(px, pz, out) {
     if (phase === 'offer' && offer) {
       const d = fin(offer.d) ? offer.d : Math.hypot(offer.ev.x - px, offer.ev.z - pz);
@@ -607,12 +686,26 @@ export function createDuty(g) {
       return;
     }
     if (phase !== 'job' || !job || job.step !== 'act' || (job.action !== 'hose' && job.action !== 'ladder')) return;
-    out.push({ d: 0, key: true, text: job.action === 'hose' ? 'Lance à incendie' : 'Échelle', sub: g.touch() ? 'Maintenez « Interagir » (ou touchez-le plusieurs fois)' : 'Maintenez E', action: () => { latch = HOLD_LATCH; } });
+    if (quiet() || !ctx.player?.vehicle) return;
+    if (job.action === 'hose' && !lift.active && ctx.player.vehicle.group?.userData?.aerial) { // (l'échelle se déploie d'elle-même à l'arrêt)
+      if (job.bad === null || job.creep || !parkedOnce()) return;
+      if (job.bad) { out.push({ d: 0, key: true, text: job.goto && (job.crept || 0) < 3 ? 'Placer le camion' : 'Arroser d\'ici quand même', sub: g.touch() ? 'Maintenez « Interagir »' : 'Maintenez E', action: () => { latch = HOLD_LATCH; } }); return; }
+    }
+    if (job.action === 'ladder' && !rescue.active && ctx.player.vehicle.group?.userData?.aerial) {
+      if (job.seek || job.creep || !parkedOnce()) return;
+      if (job.bad && !(job.force > LIFT_FORCE)) { out.push({ d: 0, key: true, text: job.goto && (job.crept || 0) < 3 ? 'Placer le camion' : 'Sortir l\'échelle d\'ici quand même', sub: g.touch() ? 'Maintenez « Interagir »' : 'Maintenez E', action: () => { latch = HOLD_LATCH; } }); return; }
+    }
+    out.push({ d: 0, key: true, text: job.action === 'hose' ? (lift.active ? 'Canon à eau' : 'Lance à incendie') : 'Échelle', sub: g.touch() ? 'Maintenez « Interagir » (ou touchez-le plusieurs fois)' : 'Maintenez E', action: () => { latch = HOLD_LATCH; } });
   }
 
   // ---------------------------------------------------------------- boucle
   function update(dt) {
     if (speech) speech.update(dt, ctx.camera);
+    rescue.update(dt); lift.update(dt);
+    if ((lift.cine || rescue.filming) !== scene) { scene = !scene; markers.group.visible = !scene; } // (ni colonnes ni pastilles dans le plan)
+    if (gauge && low !== quiet()) { low = !low; gauge.classList.toggle('is-low', low); }
+    if (lateT > 0) lateT -= dt;
+    if (lateT <= 0 && late && !rescue.hushed) { bus.emit('ui:banner', late); late = null; } // (jamais sur l'enfant ni sur le chat)
     if (coneT > 0 && (coneT -= dt) <= 0) hideCones();
     if (active()) {
       const text = updateJob(dt);
@@ -685,7 +778,7 @@ export function createDuty(g) {
     if (ev.state === 'open' && compatible(ev.kind, service)) propose(ev, v);
     return ev;
   }
-  if (typeof window !== 'undefined') { const mz = window.__mz || (window.__mz = {}); mz.duty = probe; }
+  if (typeof window !== 'undefined') { const mz = window.__mz || (window.__mz = {}); mz.duty = probe; mz.sauvetage = rescue._debug; }
 
   return {
     update, collect,
@@ -696,6 +789,8 @@ export function createDuty(g) {
       return { phase, offer: o ? { id: o.id, kind: o.kind, x: o.x, z: o.z } : null, job: job ? { id: job.id, kind: job.kind, action: job.action, step: job.step, prog: job.prog, label: job.label, to: job.to, hits: job.hits } : null };
     },
     get active() { return active(); },
+    /** Sur place, ou une scène est filmée : les invites des missions d'à côté se taisent (missionRunner.js). */
+    get busy() { return (phase === 'job' && job?.step === 'act') || rescue.filming; },
     probe,
   };
 }
