@@ -147,7 +147,7 @@ export function createMissionRunner(g) {
 
   // ---------------------------------------------------------------- interaction (touche E)
   function collect(px, pz, out, py) {
-    if (active) return;
+    if (active || g.duty?.busy) return;
     // départ suivi tout proche : seul celui-là est proposé (les départs voisins sont à 11 m, leurs anneaux se touchent)
     const only = tracked && within({ x: px, z: pz, y: py }, resolved[tracked].start, 25) ? tracked : null;
     for (const m of MISSIONS) {

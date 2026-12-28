@@ -223,6 +223,8 @@ export function createTraffic(ctx) {
     ejectDriver(vehicle, opts) { return cars ? cars.ejectDriver(vehicle, opts) : false; },
     /** Sirène (secours, gyrophare du joueur) : les voitures IA devant (x, z), dans le sens (fx, fz), se rangent `sec` s. */
     giveWay(x, y, z, fx, fz, range, sec) { if (cars) cars.giveWay(x, y, z, fx, fz, range, sec); },
+    /** Scène filmée entre a et b : les promeneurs s'arrêtent au bord et regardent (pedestrians.js hold). */
+    holdPeds(ax, az, bx, bz, r, y) { peds?.hold(ax, az, bx, bz, r, y); },
     setDensity(d) { density = Math.max(0, Math.min(1, +d || 0)); applyTargets(); },
     cars: cars ? cars.active : [],
     pedestrians: peds ? peds.list : [],

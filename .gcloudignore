@@ -1,0 +1,6 @@
+# Fichiers jamais envoyés lors de la publication (s'ajoute à .gitignore).
+#!include:.gitignore
+.git
+.gitignore
+.gcloudignore
+.claude/

@@ -13,9 +13,12 @@ export const CARE_SEC = 4;       // s de prise en charge (ambulance)
 export const MARK_SEC = 4;       // s de balisage (police)
 export const CATCH_R = 8, CATCH_SEC = 3; // fuyard : 3 s cumulées à moins de 8 m
 /** Secondes de lance pour éteindre un feu entier, selon le camion (repli : 10 s). */
-export const DOUSE_SEC = { pompier_fpt: 10, pompier_echelle: 7, pompier_ccf: 14 };
-/** Secondes d'échelle pour descendre un chat (l'échelle aérienne va plus vite ; repli : 8 s). */
-export const CAT_SEC = { pompier_echelle: 5 };
+export const DOUSE_SEC = { pompier_fpt: 10, pompier_echelle: 11, pompier_ccf: 14 };
+/**
+ * Secondes de sauvetage d'un chat, touche maintenue : la grande échelle (stabilisateurs, lever, tourner, allonger, le chat
+ * saute dans la nacelle, on redescend) ; repli : un pompier à l'échelle à coulisse. Étapes : vehicles/rescue.js.
+ */
+export const CAT_SEC = { pompier_echelle: 11 }, CAT_SEC_HAND = 13;
 /** Nom court d'un type d'événement, sans lieu (repli quand event.label manque). */
 export const KIND_LABEL = { feu: 'Incendie', chat: 'Chat coincé dans un arbre', malaise: 'Malaise', accident: 'Accident', fuyard: 'Fuyard en voiture' };
 
@@ -40,7 +43,7 @@ export function actionFor(kind, service) {
 /** Durée nominale de l'action (s) pour ce véhicule. */
 export function actionSec(action, typeId) {
   if (action === 'hose') return DOUSE_SEC[typeId] || 10;
-  if (action === 'ladder') return CAT_SEC[typeId] || 8;
+  if (action === 'ladder') return CAT_SEC[typeId] || CAT_SEC_HAND;
   if (action === 'care') return CARE_SEC;
   if (action === 'cones') return MARK_SEC;
   if (action === 'chase') return CATCH_SEC;
@@ -61,22 +64,22 @@ export function eventLabel(ev, lower = false) {
 export const offerText = (ev, dist) => `Radio : ${eventLabel(ev, true)} à ${distText(dist)}`;
 /** Invite tactile (colonne étroite entre le compteur et les boutons) : sans la rue, que le message radio vient de dire. */
 export const offerShort = (ev, dist) => `${KIND_LABEL[ev?.kind] || eventLabel(ev)} à ${distText(dist)}`;
-/** Point de départ de la lance : canon au-dessus de la cabine, ou en haut de l'échelle (écrit dans out, rendu). */
+/** Phases du sauvetage (vehicles/rescue.js) -> texte de la jauge et du suivi ; left : secondes de touche qui restent. */
+const CAT_TEXT = {
+  jacks: 'Stabilisateurs au sol…', raise: 'L\'échelle se lève…', turn: 'La tourelle tourne…', reach: 'La nacelle approche du chat…', there: 'La nacelle est en place',
+  run: 'Un pompier apporte l\'échelle…', plant: 'L\'échelle se dresse…', slide: 'L\'échelle coulisse…', climb: 'Le pompier monte…', jump: 'Le chat saute !',
+};
+export const catText = (phase, left) => CAT_TEXT[phase] || `On redescend avec le chat… ${Math.max(0, Math.ceil(left))} s`;
+/** Déploiement de la nacelle vers un incendie (vehicles/firelift.js) -> texte de la jauge et du suivi. */
+const LIFT_TEXT = { jacks: 'Stabilisateurs au sol…', raise: 'L\'échelle se lève…', turn: 'La tourelle tourne…', reach: 'La nacelle monte vers le feu…' };
+export const liftText = (phase) => LIFT_TEXT[phase] || 'La nacelle est en place';
+/** Mal garé : où aller (d m le long de la rue, > 0 devant). */
+export const moveText = (d) => `${d > 0 ? 'Avancez' : 'Reculez'} de ${Math.abs(Math.round(d))} m, jusqu'au repère`;
+/** Point de départ de la lance : canon au-dessus de la cabine ; grande échelle repliée : canon de la nacelle (dans out, rendu). */
 export function nozzle(v, out) {
   const sy = Math.sin(v.yaw || 0), cy = Math.cos(v.yaw || 0), spec = v.spec || {};
   const ladder = v.typeId === 'pompier_echelle';
-  const fwd = (spec.length || 6) * (ladder ? 0.32 : 0.18), up = (spec.height || 3) + (ladder ? 1.4 : 0.35);
-  out.x = v.pos.x - sy * fwd; out.y = v.pos.y + up; out.z = v.pos.z - cy * fwd;
-  return out;
-}
-/**
- * Pied de l'échelle aérienne (pompier_echelle) : la tourelle, à l'arrière de la caisse, au-dessus du toit (là où pivote
- * l'échelle couchée du modèle, vehicles/service.js) ; pour un autre camion, le haut de la cabine. Écrit dans out.
- */
-export function ladderBase(v, out) {
-  const sy = Math.sin(v.yaw || 0), cy = Math.cos(v.yaw || 0), spec = v.spec || {}, L = spec.length || 6;
-  const turret = v.typeId === 'pompier_echelle';
-  const fwd = turret ? -(L * 0.5 - 1.35) : L * 0.18, up = turret ? 3.15 : (spec.height || 3) + 0.2;
+  const fwd = (spec.length || 6) * (ladder ? 0.5 : 0.18), up = (spec.height || 3) + (ladder ? 0.3 : 0.35);
   out.x = v.pos.x - sy * fwd; out.y = v.pos.y + up; out.z = v.pos.z - cy * fwd;
   return out;
 }

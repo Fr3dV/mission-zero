@@ -400,7 +400,7 @@ export function createPedestrians(T) {
     return p;
   }
   function activate(p, x, z) {
-    p.x = x; p.z = z; p.active = true; activeCount++;
+    p.x = x; p.z = z; p.active = true; p.held = false; p.pass = 0; activeCount++;
     p.onRoad = false; p.dodgeT = 0; p.stallT = 0; p.stalls = 0; p.crossCd = 5 + Math.random() * 20;
     p.mode = 0; p.vx = p.vz = p.vy = p.hy = 0; p.downT = 0; p.hitCd = 0; p.hurt = false; p.threatT = 0;
     p.dgT = 0; p.dgV = null; p.dgCd = 0;
@@ -590,6 +590,7 @@ export function createPedestrians(T) {
       mx = p.wx - p.x; mz = p.wz - p.z; moving = true;
       p.watchT -= dt;
       if (p.watchT <= 0) {
+        p.held = false;
         if (p.needSnap) { p.needSnap = false; resnap(p); }
         else { p.mode = 0; if (p.idle || p.stage === 2 || p.stage === 5 || p.stage === 6) setAnim(p, 'idle', 0); else walkAnim(p); }
       }
@@ -738,8 +739,38 @@ export function createPedestrians(T) {
     }
   }
 
+  /**
+   * Une scène se joue entre a et b : les promeneurs qui allaient passer à moins de r m de ce segment s'arrêtent au bord et regardent b.
+   * À rappeler quelques fois par seconde ; ils repartent une demi-seconde après le dernier appel. Ceux qui y sont déjà continuent leur chemin,
+   * même arrêtés là pour un plan précédent.
+   */
+  function hold(ax, az, bx, bz, r, y) {
+    const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz || 1, r2 = r * r;
+    for (let i = 0; i < peds.length; i++) {
+      const p = peds[i];
+      if (!p.active || (y !== undefined && Math.abs(p.y - y) > LEVEL)) continue;
+      if (p.pass > 0) { p.pass--; continue; }
+      const kept = p.mode === 4 && p.held;
+      if (!kept && (p.mode !== 0 || p.idle || p.onRoad || p.dodgeT > 0)) continue;
+      if (!kept && p.stage !== 0 && p.stage !== 1 && p.stage !== 4) continue;
+      const x = p.x - ax, z = p.z - az; if (x * x + z * z > 900) continue;
+      let t = Math.max(0, Math.min(1, (x * dx + z * dz) / L)), ex = x - dx * t, ez = z - dz * t;
+      const e2 = ex * ex + ez * ez;
+      if (kept) {
+        // arrêté pour un plan précédent, il gêne celui-ci : il reprend sa marche (60 appels, deux secondes environ) ; loin d'ici, il repart de lui-même
+        if (e2 < r2 * 0.8) { p.watchT = 0; p.pass = 60; } else if (e2 < (r + 1.5) * (r + 1.5) && p.watchT < 0.6) p.watchT = 0.6;
+        continue;
+      }
+      if (e2 < r2) continue;
+      const nx = x - Math.sin(p.yaw) * p.cur * 0.8, nz = z - Math.cos(p.yaw) * p.cur * 0.8;
+      t = Math.max(0, Math.min(1, (nx * dx + nz * dz) / L)); ex = nx - dx * t; ez = nz - dz * t;
+      if (ex * ex + ez * ez > r2) continue;
+      p.mode = 4; p.held = true; p.watchT = 0.6; p.wx = bx; p.wz = bz; setAnim(p, 'idle', 0);
+    }
+  }
+
   return {
-    update, onHorn, list: peds, alarm, probe, promenades: proms.length,
+    update, onHorn, hold, list: peds, alarm, probe, promenades: proms.length,
     setTarget(n) { target = n; },
     get activeCount() { return activeCount; },
     dispose() { for (const p of peds) { p.group.removeFromParent(); p.ch.dispose && p.ch.dispose(); } peds.length = 0; activeCount = 0; },

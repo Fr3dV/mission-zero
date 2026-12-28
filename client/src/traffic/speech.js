@@ -2,7 +2,7 @@
 // n sprites recyclés (6, ou 3 en qualité basse), chacun avec son canvas de 384 x 96 redessiné à l'usage : fond clair
 // arrondi, queue de bulle, texte gras de 30 px (sur deux lignes s'il est long), contour selon l'humeur.
 // Durée 2,2 s avec fondu de 0,2 s ; la bulle suit le piéton, 0,55 m au-dessus de sa tête ; taille apparente constante
-// (hauteur monde = clamp(distance x k, 0,5, 6) m, + 20 % sous 768 px de large) ; ordre de rendu 26, sans écriture ni
+// (hauteur monde = clamp(distance x k, 0,2, 6) m, + 20 % sous 768 px de large) ; ordre de rendu 26, sans écriture ni
 // test de profondeur (le mur voisin ne coupe pas la bulle), sans ombre. La texture n'est retéléversée que si le texte
 // ou l'humeur change.
 //
@@ -64,6 +64,15 @@ export function createSpeech(ctx, n = 6) {
     slots.push({ sprite, mat, tex, g: canvas.getContext('2d'), t: -1, obj: null, x: 0, y: 0, z: 0, text: '', mood: '' });
   }
   let count = 0;
+  const _w = new THREE.Vector3();
+  /** Taille apparente constante, vue de la caméra qui dessine vraiment (un plan de mission la déplace après update). */
+  function size(sprite, cam) {
+    _w.setFromMatrixPosition(cam.matrixWorld);
+    const k = Math.max(0.05, 0.055 * 2 * Math.tan(((cam.fov || 60) * Math.PI) / 360)) * ((typeof innerWidth === 'number' && innerWidth < 768) ? 1.2 : 1);
+    const h = Math.min(6, Math.max(0.2, _w.distanceTo(sprite.position) * k));
+    sprite.scale.set(h * (W / H), h, 1); sprite.updateMatrix(); sprite.matrixWorld.copy(sprite.matrix);
+  }
+  for (const s of slots) s.sprite.onBeforeRender = (r, sc, cam) => { if (cam?.isPerspectiveCamera) size(s.sprite, cam); };
   const free = (s) => { if (s.t >= 0) count--; s.t = -1; s.obj = null; s.sprite.visible = false; };
 
   return {
@@ -84,12 +93,8 @@ export function createSpeech(ctx, n = 6) {
       s.mat.opacity = 0; s.sprite.visible = true;
       return true;
     },
-    update(dt, cam) {
+    update(dt) {
       if (!count) return;
-      cam = cam || ctx.camera;
-      const cx = cam.position.x, cy = cam.position.y, cz = cam.position.z;
-      // taille apparente constante : 5 % de la distance, et jamais moins de 5,5 % de la hauteur de l'écran
-      const k = Math.max(0.05, 0.055 * 2 * Math.tan(((cam.fov || 60) * Math.PI) / 360)) * ((typeof innerWidth === 'number' && innerWidth < 768) ? 1.2 : 1);
       for (const s of slots) {
         if (s.t < 0) continue;
         s.t += dt;
@@ -100,10 +105,7 @@ export function createSpeech(ctx, n = 6) {
           if (jx * jx + jz * jz > 400) { free(s); continue; }              // recyclé puis réapparu ailleurs dans la même image
           s.x = p.x; s.y = p.y; s.z = p.z;
         }
-        const y = s.y + HEAD, dx = s.x - cx, dy = y - cy, dz = s.z - cz;
-        const h = Math.min(6, Math.max(0.5, Math.sqrt(dx * dx + dy * dy + dz * dz) * k));
-        s.sprite.position.set(s.x, y, s.z);
-        s.sprite.scale.set(h * (W / H), h, 1);
+        s.sprite.position.set(s.x, s.y + HEAD, s.z);
         s.mat.opacity = Math.max(0, Math.min(1, s.t / FADE, (LIFE - s.t) / FADE));
       }
     },

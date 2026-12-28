@@ -11,6 +11,7 @@ import { GeoBuilder, mat } from './geo.js';
 import { DEFS } from './defs.js';
 import { CH, textUV } from './materials.js';
 import { addWheel } from './wheels.js';
+import { DECK_Y } from './aerial.js';
 
 // ---------------------------------------------------------------------------------------------
 // Couleurs
@@ -23,6 +24,7 @@ const GLASS_T = { color: 0x080b0e, rough: 0.35, metal: 0 };         // vitrage t
 const ALU = { color: 0xc4c8cd, rough: 0.35, metal: 0.85 };
 const CHROME = { color: 0xd0d3d6, rough: 0.12, metal: 1 };
 const TEXT = { color: 0xffffff, rough: 0.4, metal: 0 };
+const STEEL_D = { color: 0x3a3e44, rough: 0.5, metal: 0.6 };
 
 // ---------------------------------------------------------------------------------------------
 // Rampe lumineuse : socle sombre, deux blocs bleus (gauche = BEACON_L, droite = BEACON_R), module central clair.
@@ -276,7 +278,7 @@ function onLine(p, q, f0, f1) {
 }
 /** Cabine avancée (camion) : coque, pare-brise, vitres de portes, calandre, phares, pare-chocs, marchepieds. */
 function truckCab(K, o) {
-  const { zF, lod } = K, z0 = zF, z1 = zF + o.len, yb = o.yb, yt = o.yt, w = o.w ?? K.W;
+  const { zF, lod } = K, z0 = o.z0 ?? zF, z1 = z0 + o.len, yb = o.yb, yt = o.yt, w = o.w ?? K.W;
   const rk = o.rake ?? 0.12, hw = o.hw ?? 0.86;   // pare-brise : partie haute de la face avant, inclinée de rk sur hw
   K.shell([[z0, yb, 0.03], [z1, yb, 0], [z1, yt, 0.05], [z0 + rk, yt, 0.16], [z0, yt - hw, 0.06], [z0, yb + 0.2, 0.05]], w, null, 0, 0.07);
   const xs = w / 2;
@@ -285,7 +287,7 @@ function truckCab(K, o) {
   const n = [0, rk, -hw].map((v) => v / Math.hypot(rk, hw));
   K.pane([[-xs + 0.12, ya, zOn(ya)], [xs - 0.12, ya, zOn(ya)], [xs - 0.12, yw, zOn(yw)], [-xs + 0.12, yw, zOn(yw)]], n, { grille: o.wsGrille });
   // bandeau avant sous le pare-brise, avec texte
-  const fy0 = yb + 0.62, fy1 = yt - hw - 0.04;
+  const fy0 = yb + (o.front?.y0 ?? 0.62), fy1 = yt - hw - 0.04;
   if (o.front) {
     K.face('misc', -xs + 0.08, xs - 0.08, fy0, fy1, z0 - 0.006, -1, { color: o.front.band, rough: 0.35, metal: 0.05 });
     const th = Math.min(0.26, fy1 - fy0 - 0.02);
@@ -295,6 +297,15 @@ function truckCab(K, o) {
   const yw0 = yt - 0.92, yw1 = yt - 0.14;
   K.sideWindow([[z0 + 0.22, yw0], [z0 + 1.0, yw0], [z0 + 1.0, yw1], [z0 + 0.3, yw1]], xs);
   if (o.crew) K.sideWindow([[z0 + 1.18, yw0], [z1 - 0.18, yw0], [z1 - 0.18, yw1], [z0 + 1.18, yw1]], xs);
+  // intérieur deviné derrière les vitres : dossiers et appuie-tête, planche de bord, reflet du ciel en haut
+  if (!lod) {
+    const IN = { color: 0x272d34, rough: 0.9, metal: 0 }, SKY = { color: 0x1d2a35, rough: 0.5, metal: 0 }, m = 0.0065;
+    const ws = (x0, x1, y0, y1, st, d = m, x2 = x0, x3 = x1) => K.quad('misc', [[x0, y0], [x1, y0], [x3, y1], [x2, y1]].map(([x, y]) => [x + n[0] * d, y + n[1] * d, zOn(y) + n[2] * d]), n, st);
+    ws(-xs + 0.14, xs - 0.14, yw - 0.2, yw - 0.02, SKY, 0.0055); ws(-xs + 0.14, xs - 0.14, ya + 0.02, ya + 0.1, IN);
+    for (const x of [-0.62, 0.62]) { ws(x - 0.24, x + 0.24, ya + 0.12, yw - 0.32, IN, m, x - 0.19, x + 0.19); ws(x - 0.11, x + 0.11, yw - 0.3, yw - 0.14, IN); }
+    const door = (zz) => { K.side('misc', [[zz, yw0 + 0.02], [zz + 0.2, yw0 + 0.02], [zz + 0.26, yw1 - 0.27], [zz + 0.1, yw1 - 0.27]], xs + m, IN); K.side('misc', [[zz + 0.13, yw1 - 0.25], [zz + 0.24, yw1 - 0.25], [zz + 0.26, yw1 - 0.1], [zz + 0.15, yw1 - 0.1]], xs + m, IN); };
+    door(z0 + 0.6); if (o.crew) door(z1 - 0.62);
+  }
   // joints de portes et poignées
   if (!lod) {
     const seam = { color: 0x050505, rough: 0.9, metal: 0 };
@@ -343,6 +354,53 @@ function shutter(K, z0, z1, y0, y1, xs) {
   const lame = { color: 0x7d8289, rough: 0.5, metal: 0.6 };
   for (let y = y0 + 0.07; y < y1 - 0.03; y += 0.07) K.sideRect('misc', z0, z1, y - 0.006, y + 0.006, xs + 0.007, lame);
   K.sideRect('misc', z0 + 0.04, z1 - 0.04, y0 + 0.03, y0 + 0.08, xs + 0.012, { color: 0x2a2c30, rough: 0.4, metal: 0.7 });
+}
+
+/** Détails d'une cabine de camion : essuie-glaces, poignées montoirs, avertisseurs, antibrouillards, garde-boue, liseré. */
+function cabTrim(K, z0, yb, yt, hw, xs, za) {
+  const n = K.lod ? 5 : 9, r = 0.57;
+  for (const s of [-1, 1]) for (let i = 0; i < n; i++) { // garde-boue avant : demi-anneau sombre au-dessus de la roue
+    const a = Math.PI * (0.06 + 0.88 * (i + 0.5) / n);
+    K.box('misc', 0.34, 0.03, Math.PI * r / n * 1.02, s * (xs - 0.13), 0.5 + Math.sin(a) * r, za + Math.cos(a) * r, DARK, a - Math.PI / 2 > 0 ? -(a - Math.PI / 2) : Math.PI / 2 - a);
+  }
+  K.face('misc', -xs + 0.05, xs - 0.05, yb - 0.1, yb - 0.06, z0 - 0.052, -1, { color: 0xf2d21a, rough: 0.35, metal: 0.05 });
+  if (K.lod) return;
+  const zg = z0 - 0.01;
+  for (const s of [-1, 1]) {
+    K.box('misc', 0.62, 0.022, 0.022, s * 0.38 - 0.1, yt - hw + 0.12, zg, DARK);          // balais
+    K.box('misc', 0.03, 0.1, 0.03, s * 0.38 + 0.12, yt - hw + 0.06, zg, DARK);
+    for (const z of [z0 + 0.12, z0 + 1.1]) K.cyl('misc', 0.014, 0.014, 0.62, 6, s * (xs + 0.045), yb + 0.72, z, 0, 0, 0, CHROME); // montoirs
+    K.box('misc', 0.2, 0.1, 0.02, s * (xs - 0.42), yb - 0.22, z0 - 0.055, { color: 0xe8ebee, rough: 0.2, metal: 0.4 }); // antibrouillards
+    K.cyl('misc', 0.045, 0.02, 0.4, 10, s * 0.62, yt + 0.06, z0 + 0.62, Math.PI / 2, 0, 0, CHROME); // avertisseurs deux tons
+  }
+  K.box('misc', 0.9, 0.05, 0.12, 0, yb - 0.4, z0 - 0.06, STEEL_D);
+}
+/** Plateau en tôle larmée (larmes en relief clair, HD seulement), rives, garde-corps bas et coffre central bas. */
+function deck(K, z0, z1, y, xs) {
+  const plate = { color: 0x8d9298, rough: 0.5, metal: 0.55 }, tear = { color: 0xc3c8cd, rough: 0.35, metal: 0.7 }, tube = { color: 0xd2d6da, rough: 0.4, metal: 0.55 };
+  K.quad('misc', [[-xs + 0.05, y + 0.006, z0 + 0.03], [xs - 0.05, y + 0.006, z0 + 0.03], [xs - 0.05, y + 0.006, z1 - 0.04], [-xs + 0.05, y + 0.006, z1 - 0.04]], [0, 1, 0], plate);
+  if (!K.lod) {
+    const zt = 3.65, up = [0, 1, 0];
+    let k = 0, row = 0;
+    for (let z = z0 + 0.14; z < z1 - 0.1; z += 0.155, k = ++row) for (let x = -xs + 0.14 + (row & 1) * 0.08; x < xs - 0.1; x += 0.16) {
+      k++;
+      if ((Math.abs(x) < 0.42 && z < 2.1 && z > z0 + 0.6) || Math.hypot(x, z - zt) < 0.95) continue; // (sous le coffre, sous la tourelle)
+      const s = k & 1 ? 1 : -1, a = 0.036, b = 0.011, h = y + 0.011;
+      K.quad('misc', [[x - a, h, z - s * a], [x + b, h, z - s * b], [x + a, h, z + s * a], [x - b, h, z + s * b]], up, tear);
+    }
+  }
+  // garde-corps bas, jusqu'à la zone balayée par la tourelle
+  const za = z0 + 0.12, zb = 2.15, n = K.lod ? 3 : 5;
+  for (const s of [-1, 1]) {
+    const x = s * (xs - 0.06);
+    for (let i = 0; i <= n; i++) K.cyl('misc', 0.017, 0.017, 0.3, 6, x, y + 0.15, za + (zb - za) * i / n, 0, 0, 0, tube);
+    K.cyl('misc', 0.02, 0.02, zb - za, 6, x, y + 0.3, (za + zb) / 2, Math.PI / 2, 0, 0, tube);
+    if (!K.lod) K.cyl('misc', 0.013, 0.013, zb - za, 5, x, y + 0.16, (za + zb) / 2, Math.PI / 2, 0, 0, tube);
+    K.box('misc', 0.04, 0.06, z1 - z0 - 0.1, s * (xs - 0.03), y + 0.02, (z0 + z1) / 2, tube);
+  }
+  // coffre central bas (matériel), sous l'échelle : couvercles et poignées
+  K.rbox('misc', 0.78, 0.34, 2.55, 0.03, 0, y + 0.17, 0.75, { color: 0xc8102e, rough: 0.32, metal: 0.05 });
+  if (!K.lod) for (let i = 0; i < 3; i++) { K.box('misc', 0.7, 0.012, 0.76, 0, y + 0.345, -0.08 + i * 0.83, plate); K.box('misc', 0.16, 0.03, 0.03, 0, y + 0.365, 0.2 + i * 0.83, DARK); }
 }
 
 // ---- modèles
@@ -510,51 +568,55 @@ const BOX_DEFS = {
       K.anchors.seatY = 1.55;
     },
   },
-  // Échelle aérienne : cabine double basse, caisse à coffres, tourelle arrière et échelle couchée au-dessus de la cabine.
+  // Grande échelle : cabine basse en retrait, plateau en tôle larmée avec garde-corps, coffres à rideaux, support de route.
+  // La tourelle, l'échelle, la nacelle et les stabilisateurs sont dans aerial.js (def.aerial) : c'est la même échelle, posée
+  // au-dessus de la cabine ou dressée.
   pompier_echelle: {
-    kind: 'box', wheelR: 0.5, tireW: 0.3, wheel: { style: 'five', rimRatio: 0.58, rimColor: 0xd4d7da, dish: 0.07 }, plateIdx: 0, paint: 'solid',
+    kind: 'box', aerial: true, wheelR: 0.5, tireW: 0.3, wheel: { style: 'five', rimRatio: 0.58, rimColor: 0xd4d7da, dish: 0.07 }, plateIdx: 0, paint: 'solid',
     build(K) {
       const { zF, zR, W, lod } = K, R = 0.5, xs = W / 2, a1 = zF + 1.55, a2 = zF + 6.1, a3 = zF + 7.45, Ra = R + 0.1;
-      truckCab(K, { len: 2.4, yb: 1.12, yt: 2.85, hw: 0.78, crew: true, front: { band: 0xf4f4f2, text: 'pompiers' } });
-      const zb0 = zF + 2.46, yt = 2.3;
-      K.shell([[zb0, 0.62], { arch: [a2, R, Ra] }, { arch: [a3, R, Ra] }, [zR, 0.62], [zR, yt, 0.04], [zb0, yt, 0.04]], W, null, 0, 0.05);
-      steps(K, zF + 0.25, zF + 1.0, 1.12, xs); steps(K, zF + 1.95, zF + 2.3, 1.12, xs);
+      const zc = zF + 0.45, yt = DECK_Y; // la nacelle dépasse un peu devant la cabine, en retrait de 45 cm dans le gabarit
+      truckCab(K, { z0: zc, len: 2.4, yb: 1.08, yt: 2.6, hw: 0.72, crew: true, front: { band: 0xf4f4f2, text: 'pompiers', y0: 0.6 } });
+      const zb0 = zc + 2.46;
+      cabTrim(K, zc, 1.08, 2.6, 0.72, xs, a1);
+      K.shell([[zb0, 0.62], { arch: [a2, R, Ra] }, { arch: [a3, R, Ra] }, [zR, 0.62], [zR, yt, 0.03], [zb0, yt, 0.03]], W, null, 0, 0.04);
+      steps(K, zc + 0.08, zc + 0.42, 1.08, xs); steps(K, zc + 1.8, zc + 2.3, 1.08, xs);
       K.axle(a1, { R, W: 0.3, front: true }); K.axle(a2, { R, W: 0.28, dual: true }); K.axle(a3, { R, W: 0.28, dual: true });
-      frame(K, zF + 0.3, zR - 0.2, 0.55, 1.12, W - 0.6);
-      shutter(K, zb0 + 0.1, zb0 + 1.6, 0.72, 2.1, xs); shutter(K, zb0 + 1.68, a2 - Ra - 0.06, 0.72, 2.1, xs);
-      shutter(K, a3 + Ra + 0.06, zR - 0.1, 0.72, 2.1, xs);
+      frame(K, zc + 0.3, zR - 0.2, 0.55, 1.08, W - 0.6);
+      // coffres à rideaux, puis logements des stabilisateurs (z de JACKS, aerial.js)
+      const y0 = 0.72, y1 = 1.46;
+      shutter(K, -1.55, -0.6, y0, y1, xs); shutter(K, -0.5, a2 - Ra - 0.06, y0, y1, xs);
+      shutter(K, a3 + Ra + 0.08, 4.28, y0, y1, xs);
+      for (const z of [-1.8, 4.5]) K.sideRect('misc', z - 0.15, z + 0.15, 0.66, 1.06, xs + 0.003, DARK);
+      // livrée : bande blanche sous le plateau, liseré jaune réfléchissant, POMPIERS au-dessus des roues
       const band = { color: 0xf4f4f2, rough: 0.35, metal: 0.05 };
-      K.sideRect('misc', zb0 + 0.04, zR - 0.02, 2.13, 2.27, xs + 0.003, band);
-      K.sideRect('misc', zF + 0.1, zF + 2.35, 1.5, 1.62, xs + 0.003, band);
-      K.sideText('pompiers', a2 - Ra + 0.02, a3 + Ra - 0.02, 1.3, 1.56, xs + 0.006);
-      K.side('misc', [[a2 - Ra + 0.02, 1.27], [a3 + Ra - 0.02, 1.27], [a3 + Ra - 0.02, 1.59], [a2 - Ra + 0.02, 1.59]], xs + 0.003, band);
-      // tourelle et pied d'échelle
-      const zt = zR - 1.35;
-      K.cyl('misc', 0.95, 0.95, 0.22, 24, 0, yt + 0.11, zt, 0, 0, 0, { color: 0x2a2c30, rough: 0.5, metal: 0.5 });
-      K.rbox('paint', 1.1, 0.55, 1.3, 0.06, 0, yt + 0.5, zt);
-      // échelle : trois plans emboîtés, montants et barreaux alu, posée sur un support au-dessus de la cabine
-      const ly = 3.0, lz0 = zt + 0.9, lz1 = zF + 0.35;
-      const RUNG = { color: 0x9aa0a7, rough: 0.35, metal: 0.85 };
-      for (const [k, wd, h] of [[0, 1.0, 0.17], [1, 0.86, 0.15], [2, 0.72, 0.13]]) {
-        // plans empilés (chacun posé sur le précédent), de plus en plus courts vers l'avant
-        const za = lz0 - k * 0.3, zb = lz1 + k * 0.7, len = za - zb, y0 = ly + 0.085 * k, yc = y0 + h / 2;
-        for (const s of [-1, 1]) {
-          K.box('misc', 0.045, h, len, s * wd / 2, yc, (za + zb) / 2, ALU);
-          if (!lod) K.box('misc', 0.07, 0.025, len, s * (wd / 2 - 0.01), y0 + h - 0.012, (za + zb) / 2, RUNG);
-        }
-        if (!lod) for (let z = zb + 0.15; z < za - 0.1; z += 0.3) K.cyl('misc', 0.022, 0.022, wd, 6, 0, y0 + 0.04, z, 0, 0, Math.PI / 2, RUNG);
+      K.sideRect('misc', zb0 + 0.04, zR - 0.02, 1.5, 1.66, xs + 0.003, band);
+      K.sideRect('misc', zb0 + 0.04, zR - 0.02, 1.475, 1.5, xs + 0.003, { color: 0xf2d21a, rough: 0.35, metal: 0.05 });
+      K.sideRect('misc', zc + 0.1, zc + 2.35, 1.44, 1.56, xs + 0.003, band);
+      K.sideText('pompiers', a2 - Ra + 0.1, a3 + Ra - 0.1, 1.15, 1.44, xs + 0.006);
+      deck(K, zb0, zR, yt, xs);
+      // support de route : portique jaune et noir derrière la cabine, berceau en caoutchouc sous l'échelle
+      const zs = zb0 + 0.3, top = DECK_Y + 0.96 + 0.05;
+      for (const s of [-1, 1]) {
+        K.box('misc', 0.09, top - yt - 0.05, 0.09, s * 0.5, (top + yt) / 2 - 0.02, zs, { color: 0xf2b90c, rough: 0.5, metal: 0.05 });
+        for (let k = 0; k < 3; k++) K.box('misc', 0.094, 0.1, 0.094, s * 0.5, yt + 0.22 + k * 0.24, zs, DARK);
+        if (!lod) K.box('misc', 0.06, 0.95, 0.06, s * 0.5, yt + 0.4, zs + 0.3, STEEL_D, 0.62);
+        K.box('misc', 0.1, 0.16, 0.16, s * 0.62, top + 0.04, zs, DARK);
       }
-      K.box('misc', 1.08, 0.08, 0.4, 0, ly - 0.02, zt + 0.2, { color: 0x2a2c30, rough: 0.5, metal: 0.5 });
-      K.rbox('paint', 0.5, 0.5, 0.5, 0.05, 0, yt + 0.6, zt + 0.55);
-      // support avant (portique sur la caisse, derrière la cabine)
-      for (const s of [-1, 1]) K.box('misc', 0.08, ly - yt, 0.08, s * 0.45, (ly + yt) / 2, zb0 + 0.25, DARK);
-      K.box('misc', 1.0, 0.06, 0.12, 0, ly - 0.03, zb0 + 0.25, DARK);
-      // arrière
-      K.face('misc', -xs + 0.12, xs - 0.12, 0.85, 2.15, zR + 0.004, 1, ALU);
+      K.box('misc', 1.34, 0.08, 0.14, 0, top - 0.05, zs, STEEL_D);
+      // arrière : hayon alu, feux, échelle d'accès au plateau
+      K.face('misc', -xs + 0.62, xs - 0.12, 0.95, 1.5, zR + 0.004, 1, ALU);
+      if (!lod) for (let y = 1.02; y < 1.47; y += 0.07) K.face('misc', -xs + 0.62, xs - 0.12, y - 0.006, y + 0.006, zR + 0.007, 1, { color: 0x7d8289, rough: 0.5, metal: 0.6 });
+      K.face('misc', -xs + 0.05, xs - 0.05, 1.53, 1.67, zR + 0.004, 1, band);
+      K.faceText('pompiers', 0.2, 1.6, 0.9, 0.125, zR + 0.008, 1);
+      for (const x of [-xs + 0.12, -xs + 0.5]) K.box('misc', 0.035, 1.5, 0.035, x, 1.28, zR + 0.05, STEEL_D);
+      for (let y = 0.62; y < 1.95; y += 0.27) K.box('misc', 0.38, 0.03, 0.05, -xs + 0.31, y, zR + 0.05, ALU);
       truckRear(K, 0.76, xs);
-      K.cornerBeacons(xs - 0.2, yt, zR - 0.15);
-      K.bar(1.9, 2.85, zF + 0.7, 0.3);
-      K.anchors.seatY = 1.55;
+      K.cornerBeacons(xs - 0.16, yt, zR - 0.12);
+      // deux demi-rampes, de part et d'autre de l'échelle couchée
+      if (!lod) for (const s of [-1, 1]) addLightBar(K.lights, 0.48, 2.6, zc + 1.0, 0.3, s * 0.97);
+      K.anchors.bar = { w: 1.9, y: 2.6, z: zc + 1.0 };
+      K.anchors.seatY = 1.45;
     },
   },
   // Camion feux de forêt : 4×4 haut sur pattes, gros pneus simples, cabine double protégée (arceaux), citerne arrondie.
@@ -618,6 +680,9 @@ export function buildBox(spec, def, lod = false, shared = null) {
       const m = mat(w.x, w.y, w.z, 0, w.side > 0 ? 0 : Math.PI, 0);
       if (w.dual) { addWheel(K.misc, { ...wopt, lod: true }, m.clone().multiply(mat(dx))); addWheel(K.misc, { ...wopt, lod: true }, m.clone().multiply(mat(-dx))); }
       else addWheel(K.misc, { ...wopt, lod: true }, m);
+      // jante du loin : disque gris, moyeu et creux sombres (un disque clair uni se voyait comme une assiette)
+      const e = tw / 2 + (w.dual ? dx : 0) + 0.012;
+      for (const [r, st, d] of [[0.56, { color: 0x4a4f55, rough: 0.6, metal: 0.4 }, 0], [0.42, { color: 0xa4aab0, rough: 0.45, metal: 0.5 }, 0.004], [0.17, DARK, 0.008]]) { const g = new THREE.CircleGeometry(w.R * r, 10); g.rotateY(Math.PI / 2); K.misc.add(g, m.clone().multiply(mat(e + d, 0, 0)), st); g.dispose(); }
     }
   } else {
     const b = new GeoBuilder(); addWheel(b, wopt, null); wheelGeo = b.build(['uv', 'color', 'pbr']);
@@ -642,22 +707,22 @@ export function buildBox(spec, def, lod = false, shared = null) {
 export function boxInfo(spec, def, hi, lo, plateCount) {
   const A = hi.P.anchors, ax = hi.P.axles, L = spec.length, W = spec.width;
   const zFa = ax[0].z, rear = ax.filter((a) => !a.front), zRa = rear.reduce((s, a) => s + a.z, 0) / rear.length;
-  const cab = A.cab, xs = cab.w / 2;
+  const cab = A.cab, xs = cab.w / 2, zN = (A.head?.z ?? -L / 2) > -L / 2 + 0.3 ? A.head.z : -L / 2; // face avant (cabine en retrait sous la nacelle : grande échelle)
   const seat = { x: -Math.min(0.55, xs * 0.5), y: A.seatY ?? cab.yb + 0.4, z: cab.z0 + 0.95 };
   const triCount = (g) => (g ? g.attributes.position.count / 3 : 0);
   const wheelTris = hi.wheels.reduce((s, w) => s + triCount(w.geo || hi.wheelGeo), 0);
   return {
     wheelbase: zRa - zFa, cgToFront: -zFa, cgToRear: zRa,
     wheelR: def.wheelR, track: Math.abs(hi.wheels[0].x) * 2,
-    noseZ: -L / 2, tailZ: L / 2,
+    noseZ: zN, tailZ: L / 2,
     headY: Math.min(A.head?.y ?? 1, 1.3),
     seat, wheelPos: { x: seat.x, y: seat.y + 0.36, z: seat.z - 0.36, r: 0.2 },
     plate: (def.plateIdx ?? 0) % plateCount,
     roof: { z: A.bar?.z ?? cab.z0 + 0.6, y: A.bar?.y ?? cab.yt, sx: 1 },
     lightBar: true,
     regions: {
-      lampZF: -L / 2 + 0.45, lampZR: L / 2 - 0.45, lampY: Math.max(A.head?.y ?? 1, A.tail?.y ?? 1) + 0.2,
-      bumperF: { z: -L / 2 + 0.25, yMax: (A.head?.y ?? 1) - 0.08, hx: W / 2 },
+      lampZF: zN + 0.45, lampZR: L / 2 - 0.45, lampY: Math.max(A.head?.y ?? 1, A.tail?.y ?? 1) + 0.2,
+      bumperF: { z: zN + 0.25, yMax: (A.head?.y ?? 1) - 0.08, hx: W / 2 },
       bumperR: { z: L / 2 - 0.2, yMax: (A.tail?.y ?? 1) - 0.12, hx: W / 2 },
       ...(A.mirror ? { mirror: { x: A.mirror.x, y: A.mirror.y, z: A.mirror.z } } : {}),
     },
