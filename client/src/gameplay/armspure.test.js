@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const src = readFileSync(new URL('./armspure.js', import.meta.url), 'utf8');
 const shared = new URL('../../../shared/arms.js', import.meta.url).href;
 const A = await import('data:text/javascript;base64,' + Buffer.from(src.replaceAll("'@shared/arms.js'", JSON.stringify(shared))).toString('base64'));
-const { TOOLS, LOADOUTS, PLAYER, ASSIST, loadoutAt } = await import(shared);
+const { TOOLS, LOADOUTS, PLAYER, ASSIST, loadoutAt, GRIPS, windOf, wristOf } = await import(shared);
 void fileURLToPath;
 const near = (a, b, e, m) => assert.ok(Math.abs(a - b) <= e, `${m || ''} ${a} attendu ${b} ± ${e}`);
 
@@ -92,6 +92,27 @@ test('innocents : cylindre touché, frôlé, dépassé ou trop loin', () => {
   near(A.missDistance(0, 1.5, 0, 0, 0, -1, 30, 2, 0, -10), 2, 1e-9); near(A.missDistance(0, 1.5, 0, 0, 0, -1, 5, 0, 0, -10), 5, 1e-9);
   assert.equal(A.missDistance(0, 6, 0, 0, 0, -1, 30, 0, 0, -10), Infinity);
   assert.equal(A.missDistance(0, 1.5, 0, 0, 0, -1, 30, 0.3, 0, 0.9), Infinity, 'un ami juste derrière le tireur'); near(A.missDistance(0, 1.5, 0, 0, 0, -1, 30, 0.5, 0, -1), 0.5, 1e-9);
+});
+
+test('Sang-froid : seul compte un passant placé avant la cible, ou près du tireur', () => {
+  const g = (len, x, z) => A.grazes(0, 1.5, 0, 0, 0, -1, len, x, 0, z, 2.5);
+  assert.equal(g(10, 1, -6), true, 'entre le tireur et la cible'); assert.equal(g(10, 1, -11), false, 'juste derrière la cible'); assert.equal(g(10, 3, -6), false, 'à l’écart');
+  assert.equal(A.riskLen(20, true), 20); assert.equal(A.riskLen(60, false), A.NEAR_REACH); assert.equal(A.riskLen(5, false), 5);
+  assert.equal(g(A.riskLen(60, false), 0.5, -25), false, 'tir perdu : la rue au loin ne compte pas'); assert.equal(g(A.riskLen(60, false), 0.5, -8), true);
+});
+
+test('précision affichée : jamais le but atteint quand la médaille manque', () => {
+  const r = { foes: 9, shots: 62, hits: 37, weak: 0, nets: 0, blinds: 0, jumps: 0, near: 0, ko: 0, combo: 0 }, eye = A.medalsOf('bbp_la', r).find((m) => m.id === 'eye');
+  assert.equal(A.accPct(r), 59); assert.equal(eye.got, false); assert.ok(!/60/.test(eye.mine)); assert.equal(A.accPct({ shots: 10, hits: 6 }), 60); assert.equal(A.accPct({ shots: 100, hits: 57 }), 57);
+});
+
+test('prises des outils : une par outil, et la clé tourne d’autant de tours que la main, sans jamais reculer', () => {
+  assert.deepEqual(Object.keys(GRIPS).sort(), Object.keys(TOOLS).sort());
+  for (const [id, h] of Object.entries(GRIPS)) {
+    assert.ok(h.size >= 1 && h.main.length === 3 && h.two.length === 3 && (h.wind === null || h.wind.length === 4), id); let p = 0;
+    for (let k = 0; k <= 1.0001; k += 0.01) { const w = windOf(k, h.turns), m = wristOf(k, h.turns); assert.ok(w >= p - 1e-9 && w <= h.turns + 1e-9, `${id} ${k}`); assert.ok(m >= 0 && m <= 1 + 1e-9); p = w; }
+    assert.equal(windOf(0, h.turns), 0); assert.equal(windOf(1, h.turns), h.turns); assert.equal(wristOf(0, h.turns), 0); assert.equal(wristOf(1, h.turns), 0);
+  }
 });
 
 test('aplomb : rien pendant 4 s, puis plein en 4 s ; la clémence vient au 2e et au 4e étourdissement', () => {

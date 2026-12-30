@@ -282,7 +282,7 @@ export function createGameplay(ctx) {
   let emitting = false;
   const nav = {
     // left = ce qu'il reste à parcourir le long du ruban (m), tenu à jour par updateNav ; length = longueur à l'instant du calcul
-    dest: null, path: null, length: 0, left: 0, time: 0, routedAt: 0, lastMs: 0, cut: false, ox: 0, oz: 0,
+    dest: null, path: null, length: 0, left: 0, time: 0, routedAt: 0, lastMs: 0, cut: false, byRoad: false, ox: 0, oz: 0,
     /** ele = élévation relative de la destination si elle est connue (pont, trémie). */
     set(x, z, label = '', source = 'manual', ele) {
       const d = nav.dest;
@@ -335,7 +335,11 @@ export function createGameplay(ctx) {
     const d = nav.dest;
     if (!d) return;
     const p = playerPos();
-    const r = direct(p, d) || route(p.x, p.z, d.x, d.z, { metric: routeMetric(p.x, p.z, d.x, d.z), fromEle: eleOf(p.x, p.z, p.y), toEle: d.ele });
+    const w = direct(p, d);
+    nav.byRoad = !w;
+    follow(d, p, w || route(p.x, p.z, d.x, d.z, { metric: routeMetric(p.x, p.z, d.x, d.z), fromEle: eleOf(p.x, p.z, p.y), toEle: d.ele }));
+  }
+  function follow(d, p, r) {
     nav.path = r.path; nav.length = r.length; nav.left = r.length; nav.time = r.time; nav.routedAt = ctx.time; nav.lastMs = r.ms;
     // départ coupé (aucun accès dégagé jusqu'à la chaussée) : le tracé ne part pas du joueur, on retient d'où il a été calculé
     nav.cut = !!r.cutStart; nav.ox = p.x; nav.oz = p.z;
@@ -379,7 +383,7 @@ export function createGameplay(ctx) {
     return sum;
   }
   // monter ou descendre de voiture change de graphe (sens uniques) : le ruban est recalculé à la prochaine passe
-  let navT = 0, modeDirty = false;
+  let navT = 0, modeDirty = false, footAt = 0;
   const modeChanged = () => { modeDirty = true; };
   bus.on('player:enterVehicle', modeChanged);
   bus.on('player:exitVehicle', modeChanged);
@@ -391,11 +395,12 @@ export function createGameplay(ctx) {
     if (modeDirty) { modeDirty = false; advisor?.poke?.(); if (d) { reroute(); return; } }
     if (!d || !nav.path) return;
     const p = playerPos();
-    const direct = Math.hypot(d.x - p.x, d.z - p.z);
-    if (d.source === 'manual' && direct < 12) { nav.clear('manual'); toast('Vous êtes arrivé à destination.', 'info'); return; }
+    if (d.source === 'manual' && Math.hypot(d.x - p.x, d.z - p.z) < 12) { nav.clear('manual'); toast('Vous êtes arrivé à destination.', 'info'); return; }
     const proj = projectOnPath(nav.path, p.x, p.z);
     nav.left = proj.dist + pathLeft(nav.path, proj.index, proj.t); // l'écart au tracé compte : il reste à le rejoindre
     const since = ctx.time - nav.routedAt;
+    // mission d'agent guidée par la chaussée, faute de passage à pied trouvé tout à l'heure : on réessaie d'où l'on est
+    if (nav.byRoad && d.source === 'mission' && missions?.active?.def.arms && ctx.time - footAt > 2) { footAt = ctx.time; const w = direct(p, d); if (w) { nav.byRoad = false; follow(d, p, w); return; } }
     // hors de l'itinéraire : on recalcule (au plus toutes les 1,5 s ; les longs calculs sont espacés davantage)
     const wait = Math.max(1.5, nav.lastMs / 10);
     // tracé au départ coupé : l'écart se mesure aussi au point d'où il a été calculé (sinon on recalculerait sans fin)

@@ -630,6 +630,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     renameInRoom(room, p.id, name);
     account.session.job = null; // une course de taxi ne survit pas à une coupure (le client l'annonce)
     if (account.session.mission) account.session.mission.moved = null; // mission conservée : le chemin de la coupure n'a pas été mesuré
+    eco.missionCut(account.session, now()); // mission d'agent : une étape de passage franchie pendant la coupure reste admise
     if (!account.fresh) room.keep = true;
     if (inst) p.inst = { ...(isObj(p.inst) ? p.inst : {}), [city]: roomInstance(city, code) }; // dernière instance publique jouée
 

@@ -297,6 +297,11 @@ export function createPedestrians(T) {
     }
   }
   T.alarm = alarm;
+  /** Zone calme (missions d'agent) : ce passant s'en va, droit vers l'extérieur du cercle (x, z, r). */
+  function leave(p, x, z, r) {
+    if (!p.active || p.needSnap || p.mode === 1 || p.mode === 2 || p.mode === 5) return;
+    startFlee(p, x, z, Math.max(1, r - Math.hypot(p.x - x, p.z - z)) / 4.6 + 1, false);
+  }
   /** Conducteur éjecté de sa voiture (vol) : piéton à part entière, qui titube, puis proteste ou s'enfuit. */
   T.spawnEjected = (x, z, yaw, carX, carZ, look, y) => {
     const p = newPed(look);
@@ -438,6 +443,7 @@ export function createPedestrians(T) {
   const spawnOk = (x, z, y, burst) => {
     const d2 = (x - T.fx) * (x - T.fx) + (z - T.fz) * (z - T.fz);
     if (d2 < 100 || d2 > T.PED_RADIUS * T.PED_RADIUS) return false;
+    if (T.calmR > 0 && (x - T.calmX) * (x - T.calmX) + (z - T.calmZ) * (z - T.calmZ) < T.calmR * T.calmR) return false;
     if (!burst && d2 < 75 * 75 && T.inView(x, z, y)) return false;
     return !(ctx.collision && ctx.collision.test(x, z, 0.4, y + 1));
   };
@@ -775,7 +781,7 @@ export function createPedestrians(T) {
   }
 
   return {
-    update, onHorn, hold, list: peds, alarm, probe, promenades: proms.length,
+    update, onHorn, hold, list: peds, alarm, leave, probe, promenades: proms.length,
     setTarget(n) { target = n; },
     get activeCount() { return activeCount; },
     dispose() { for (const p of peds) { p.group.removeFromParent(); p.ch.dispose && p.ch.dispose(); } peds.length = 0; activeCount = 0; },

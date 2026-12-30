@@ -12,7 +12,7 @@
 <div id="info"></div>
 <script type="module">
 // Banc d'essai des adversaires, sans ville : joueur simulé, effets minimaux, `hurt` qui compte.
-//   ?view=line (défaut) : un de chaque, posés ; &rot=degrés &dist=m &pose=idle|aim|cover|down|open|giveup|net|blind &role=nom (gros plan)
+//   ?view=line (défaut) : un de chaque, posés ; &rot=degrés &dist=m &pose=idle|aim|cover|down|open|giveup|net|blind &role=nom (gros plan) &skin=47291b
 //   ?view=fight&mission=bbp_la&step=2 : un vrai combat ; &bot=1 le joueur simulé tire et bouge ; &quality=low|medium|high
 //   window.__stand : { foes, arena, target, hurts, step(dt) }
 import * as THREE from 'three';
@@ -40,7 +40,7 @@ const ctx = { THREE, scene, camera, renderer, collision, bus, player, quality: Q
 const g = { ctx }, hurts = [];
 const fx = {}; try { const m = await import('/src/gameplay/armsfx.js'); Object.assign(fx, m.createArmsFx(g)); } catch { /* effets du lot B absents */ }
 const target = { x: 0, y: 0, z: 0, eyeY: 1.55, vx: 0, vz: 0, safe: false, yawCam: 0 };
-const arena = createArena(g), foes = createFoes(g, { fx, target: () => target, hurt: (h) => { hurts.push({ ...h, from: h.from.role }); return 'hit'; } });
+const arena = createArena(g), foes = createFoes(g, { fx, skin: Q.get('skin') ? '#' + Q.get('skin') : undefined, target: () => target, hurt: (h) => { hurts.push({ ...h, from: h.from.role }); return 'hit'; } });
 window.__stand = { foes, arena, target, hurts, ctx, camera, THREE };
 
 const view = Q.get('view') || 'line';

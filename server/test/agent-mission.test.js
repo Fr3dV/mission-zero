@@ -54,6 +54,42 @@ test('mission d’agent rejouée pendant son délai : un quart du gain, sans pri
   assert.equal(eco.missionStart(p, s, o.id, c.t + 1000, m.city).code, 'cooldown');
 });
 
+test('mission d’agent : une vraie coupure pendant une étape de passage ne fait pas perdre le gain ; un combat reste à tenir', () => {
+  for (const m of AGENTS) {
+    const [a, b, d] = m.steps, run = (cut, waitSec, holdB = d.holdSec + 1, holdA = a.holdSec + 1) => {
+      const p = veteran(), s = session(), c = { t: T0 };
+      eco.missionStart(p, s, m.id, c.t, m.city); c.t += 20_000; stay(s, c, a.x, a.z, holdA);
+      if (cut) eco.missionCut(s);
+      c.t += waitSec * 1000; stay(s, c, d.x, d.z, holdB); c.t += 600_000;
+      return eco.missionComplete(p, s, m.id, c.t, m.city, { pos: d });
+    };
+    assert.equal(b.holdSec || 0, 0, `${m.id} : l’étape 2 est un simple passage`);
+    assert.equal(run(true, 60).ok, true, `${m.id} : coupure de 60 s`);
+    assert.equal(run(false, 60).code, 'not_visited', `${m.id} : sans coupure, l’étape sautée est refusée`);
+    assert.equal(run(true, 0.5, 1).code, 'not_visited', `${m.id} : dernier combat pas tenu`);
+    assert.equal(run(true, 60, d.holdSec + 1, 2).code, 'not_visited', `${m.id} : premier combat pas tenu`);
+  }
+});
+
+test('mission d’agent : après une coupure, un trajet impossible dans le temps écoulé n’est pas admis', () => {
+  const m = AGENTS.find((x) => x.id === 'bbp_tour'), [a, b, d] = m.steps, s = session(), c = { t: T0 };
+  eco.missionStart(veteran(), s, m.id, c.t, m.city); stay(s, c, a.x, a.z, a.holdSec + 1); eco.missionCut(s); assert.equal(s.visit.leg, 1);
+  eco.missionVisit(s, d.x, d.z, c.t + 500); assert.equal(s.visit.leg, 1, 'une demi-seconde ne suffit pas');
+  eco.missionVisit(s, d.x, d.z, c.t + 60_000); assert.equal(s.visit.leg, 2); assert.ok(b);
+});
+
+test('mission d’agent : 20 s de coupure pendant la note ou en plein combat ne coûtent pas le gain au joueur qui continue', () => {
+  for (const m of AGENTS) for (const where of ['note', 'combat']) {
+    const [a, b, d] = m.steps, p = veteran(), s = session(), c = { t: T0 };
+    eco.missionStart(p, s, m.id, c.t, m.city); c.t += 20_000; stay(s, c, a.x, a.z, a.holdSec + 1);
+    let left = d.holdSec + 1;
+    if (where === 'combat') { c.t += 20_000; stay(s, c, b.x, b.z, 1); c.t += 20_000; stay(s, c, d.x, d.z, 1); left -= 21; }
+    else { stay(s, c, b.x + 40, b.z, 0); c.t += Math.hypot(d.x - b.x, d.z - b.z) / 5 * 1000; left -= 10; }
+    c.t += 20_000; eco.missionCut(s, c.t); stay(s, c, d.x, d.z, Math.max(1, left));
+    const r = eco.missionComplete(p, s, m.id, c.t, m.city, { pos: d }); assert.equal(r.ok, true, `${m.id}, ${where} : ${r.code}`);
+  }
+});
+
 test('serveur : un client qui annonce une mission d’agent sans la parcourir n’est pas payé ; celui qui la joue, si', async () => {
   const m = AGENTS.find((x) => x.level === 1 && x.city === 'paris'), store = new MemoryStore(), token = seedPlayer(store, { name: 'Agent', money: 100, done: 1 }).token;
   const app = await boot({ store, at: T0 });

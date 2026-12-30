@@ -460,3 +460,60 @@ Interface inchangée : `createCharacter(ctx, opts)`, `setState`, `knock`, `chara
 - **Passants** (traffic/sidestep.js) : calcul pur, toutes les 0,12 s, du pas de côté et du ralentissement pour se croiser et se doubler sans se traverser.
 - **Joueurs distants** (net/retime.js) : format réseau inchangé. L'instant réel de chaque état est retrouvé à partir de la distance et de la vitesse envoyée ; affichage environ 155 ms en arrière, au rythme des images.
 - **Voir et mesurer** : `/debug/player.html?view=` visages, coiffures, dos, corps, tenues, attitudes, mains, ages, lod, gestes, plan, pas, arret ; `&t=1` fige l'animation (captures reproductibles), `&n=70` affiche une foule. `node tools/planche.mjs <port> <dossier> nom="view=visages&t=1"` capture plusieurs vues dans un seul navigateur. Tests : head, body, clothes, look, gait, pockets, uniform `.test.js`, net/retime.test.js, traffic/sidestep.test.js.
+
+## Missions d'agent — le Bureau des Bruits perdus (client/src/gameplay/arms.js, foes.js, arena.js ; shared/arms.js, foes.js)
+
+Quatre missions `type: 'agent'` à pied, avec des outils pour rire : `bbp_la` et `bbp_tour` à Paris, `tls_bbp_voix` et `tls_bbp_diva` à Toulouse (niveaux 1 et 3). La bande du Maestro et de la Diva a volé les bruits de la ville ; Colette Triolet guide le joueur à la radio. Personne n'est blessé : un voleur battu s'assied, s'endort et rend son bruit. Aucune arme de forme réelle, aucun mot de mort ni de blessure (vérifié par les tests).
+
+### Qui fait quoi
+
+| Fichier | Rôle |
+|---|---|
+| `shared/arms.js` | outils (`TOOLS`), aplomb du joueur (`PLAYER`), aide à la visée (`ASSIST`), outils confiés par mission et par étape (`loadoutAt`) |
+| `shared/foes.js` | rôles (`ROLES`), vagues par étape (`SCENES`), équité (`FAIR`), répliques (`LINES`), appel du chef de la bande (`VILLAIN`) |
+| `gameplay/arms.js` | `ctx.arms` / `g.arms` : outil en main, tir, filet, peinture, aplomb, sonné et retour, conseils, compte rendu, fin de mission |
+| `gameplay/foes.js` | comportement des voleurs et des Métronomes ; `foespure.js` : règles pures (vagues, jetons d'attaque, partition du patron) |
+| `gameplay/arena.js` | caisses, pavillon doré, grille de marche, points d'apparition, passants tenus à l'écart |
+| `gameplay/armsmodels.js`, `foesmodels.js`, `armsfx.js`, `armsnotes.js` | modèles, effets, bulles de musique ; tout est instancié ou réservé d'avance |
+| `gameplay/armspure.js` | chargeur, dispersion, médailles (`medalsOf`, `STUNTS`, `mergeBest`) ; module pur |
+| `ui/armsui.js` | réticule, menaces hors champ (flèche orange : il attaque ; jaune : le plus proche est par là), carte de l'outil et des autres outils confiés, jauge du patron, radio |
+| `ui/banners.js` | carte de fin d'agent (`showAgentCard`) |
+
+### Déroulement
+
+- `missionRunner.js` réserve le matériel AVANT d'annoncer la mission (`g.arms.canBegin`, `begin`). Une étape `kind: 'combat'` est réussie quand tous les bruits sont rendus ET que le temps passé dans la zone, cumulé, atteint `holdSec`.
+- Première mission de chaque ville ouverte au niveau 1 : la Pichenette seule, puis l'Épuisette au second combat. Le premier combat est marqué `ease` (un seul attaquant à la fois) et `tough` (voleurs un peu plus tenaces). `from` donne l'entrée de chaque vague : en vue, d'une caisse (`crate`) ou dans le dos en criant (`back`, événement `arms:behind`). Celui qui surgit dans le dos (`f.sneak`) ne se cache ni ne recule avant d'avoir porté son coup d'oreiller ; l'objectif « Derrière vous ! » s'efface dès qu'il est à l'image.
+- Répliques : `createPicker` épuise la liste avant d'en redire une. Un seul conseil à la fois (`HINTS`), jamais pendant la radio ; celui du bocal n'est donné qu'une fois, et pas quand un voleur tout proche annonce son coup. La consigne du patron (sa touche comprise) est dans sa jauge, pas dans un conseil.
+- Guidage entre deux combats : `footpath.js` cherche un chemin à pied par cases de 1 m (à 2 m, le porche du Capitole était parfois manqué). S'il n'en trouve pas, le guidage suit les rues et réessaie toutes les 2 s. Le porche central du Capitole est ouvert (`monuments/toulouse/capitole.js`) : on le traverse vraiment jusqu'à la cour. Pas de repère blanc d'étape suivante en mission d'agent.
+- Les bulles de musique semées sur le trajet éclatent avec les trois outils ; le tir ne compte pas dans la précision.
+- Patron : quatre temps d'attaque, puis une ouverture. `cast: 'diva'` donne la perruque, le boa, les répliques et la partition de la Diva (`DIVA_SCORE`).
+- Équité : aucune attaque sans annonce, au plus deux tireurs à la fois, jamais un tir venu d'un voleur hors de l'image depuis moins de 1,2 s, premier tir à côté.
+- Sécurité des passants : un passant, un conducteur ou une scène de secours dans l'axe verrouille l'outil. Un joueur ami est traversé sans effet. À moins de 9 m d'une scène, seuls les tirs dirigés vers elle sont retenus.
+
+### Fin de mission et envie de rejouer
+
+- `arms:finale` met les bandeaux en attente. À la réussite, les endormis et le décor restent en place 16 s au plus (ou jusqu'à ce que le joueur s'éloigne) ; le joueur applaudit face à la caméra et rend la main au premier geste. `g.arms.ending` retient aussi la livraison des voitures (`estate.js`).
+- `mission:end` porte `arms` (compte rendu, médailles, meilleur résultat), `encore` et `again` (gain d'une nouvelle partie).
+- Trois médailles : Sang-froid (aucun passant frôlé), Œil vif (6 tirs sur 10), et un tour de force propre à la mission (`STUNTS`). La carte affiche le but et le résultat ; elle reste 22 s, ou se replie au premier déplacement après 11 s ; les bandeaux arrivés entre-temps passent ensuite, quand les endormis ont disparu (`g.arms.lingering`). Les trois médailles d'une même mission donnent les chaussons-lapins, portés pendant les missions d'agent (`save.data.arms.slippers`).
+- E sur la carte rejoue aussitôt (`missions.replay`). La carte repliée (`agent:card`), une invite « E : Rejouer » reste une minute tant que le joueur est à moins de 30 m, après toute autre action à portée de main. L'encart « Prochain objectif », lui aussi sur E, s'efface tant que l'invite est là (`agent:invite`). Pendant le délai de la mission, le gain vaut `ENCORE_PAY` (un quart), sans prime, sans compter pour le niveau ni pour le défi du jour ; le délai continue de courir.
+
+### Règles du serveur (shared/economy.js, communes au mode hors ligne)
+
+- `missionVisit(session, x, z, now)` est appelée à chaque position reçue. Une mission d'agent n'est payée que si chaque étape a été visitée dans l'ordre et tenue 85 % de `holdSec` ; sinon `not_visited`. Le serveur ne vérifie pas les combats eux-mêmes : ils sont locaux. Une coupure de réseau compte, 20 s au plus, dans le temps à tenir (`missionCut`, `CUT_HOLD`).
+- `session.visit` garde la progression, à part de `session.mission`.
+- Les poses `aim` et `aimwalk` ne sont relayées qu'à pied, pendant une mission d'agent.
+
+### Caméra et fluidité
+
+- `camera.shoulder(w, side)` : vue d'épaule. Un tronc ou un poteau ne rapproche plus la caméra ; il s'efface en trame (`core/nearfade.js`). `camera.tight` resserre le champ sur un voleur lointain.
+- Dos au mur : la caméra monte (`SH_LIFT`) au lieu de se coller à la nuque, et regarde par-dessus la tête ; collé au mur, le personnage peut donc sortir du bas de l'image. Les deux épaules bouchées, elle garde son côté. `camera.fade` n'estompe le corps que si la tête couvre le réticule ; sous 0,5 l'outil est masqué avec lui.
+- `markers.hush(true)` ne laisse que l'objectif pendant un combat ; `traffic.calm(x, z, r)` vide la zone de ses passants.
+- Aucune lumière dynamique, rien d'alloué par image dans les boucles, matériaux partagés. `player/body.js` garde 150 apparences au plus.
+
+### Événements du bus
+
+`arms:equip`, `arms:return`, `arms:fire`, `arms:hit`, `arms:foe { kind, role, left }`, `arms:wave`, `arms:boss`, `arms:behind { x, z }`, `arms:jumped { how }`, `arms:hurt`, `arms:ko`, `arms:finale { id, sec, gala }`, `arms:rumble`, `agent:card { on: false }`.
+
+### Mise au point
+
+`window.__mz.mission(id, { step })`, ou `?mission=<id>&step=<n>` en local : démarre à une étape. Le serveur refuse alors le gain, puisque les étapes précédentes n'ont pas été parcourues. `window.__mz.armsStats()` : coût par image. Stands sans la ville : `client/debug/arms-stand.html`, `client/debug/foes-stand.html`.

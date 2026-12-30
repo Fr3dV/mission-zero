@@ -29,3 +29,19 @@ export function loadoutAt(id, step = 0) {
 export const PLAYER = { aplomb: 100, regenDelay: 4, regen: 25, hurtImmune: 0.6, reviveImmune: 2, draw: 15, stow: 30, innocentR: 0.45, nearMiss: 2.5 };
 /** Aide à la visée : cone et corr en degrés, follow en degrés par seconde, slow = facteur de sensibilité sur la cible. */
 export const ASSIST = { touch: { cone: 12, follow: 35, corr: 2.5, slow: 0.45 }, pad: { cone: 8, follow: 22, corr: 1.5, slow: 0.55 }, kbd: { cone: 0, follow: 0, corr: 0, slow: 1 } };
+
+/**
+ * Tenue de chaque outil, dans son repère (avant = −Z, haut = +Y, mètres), lue par les mains (player/character.js) et par les
+ * modèles (gameplay/armsmodels.js) : size = agrandissement, main = milieu de la poignée, two = où se pose la main gauche,
+ * wind = prise de la main gauche pendant la recharge : clé ou manivelle [x, y, z du pivot, rayon du geste].
+ */
+export const GRIPS = {
+  pichenette: { size: 1.18, main: [0, -0.016, 0.008], two: [0, -0.03, -0.012], wind: [-0.082, 0.076, 0.008, 0], turns: 3 },
+  epuisette: { size: 1, main: [0, -0.016, 0.008], two: [0, -0.012, -0.124], wind: [-0.1, 0.082, 0.045, 0.05], turns: 2 },
+  barbouilleur: { size: 1, main: [0, -0.016, 0.008], two: [0, -0.014, -0.096], wind: null, turns: 3 },
+};
+const WIND_ON = 0.7;
+/** Recharge k (0..1) : tours de clé ou de manivelle déjà faits ; chaque tour part franchement, puis la main se replace. */
+export function windOf(k, turns = 3) { const u = Math.max(0, Math.min(turns, ((k - 0.14) / 0.74) * turns)), i = Math.min(turns - 1, Math.floor(u)), f = Math.min(1, (u - i) / WIND_ON); return i + f * f * (3 - 2 * f); }
+/** Même instant, côté main : 0 = elle prend la clé, 1 = fin du quart de tour, puis retour à 0 pendant qu'elle se replace. */
+export function wristOf(k, turns = 3) { const u = ((k - 0.14) / 0.74) * turns, f = u <= 0 || u >= turns ? 0 : u - Math.floor(u), g = f < WIND_ON ? f / WIND_ON : (1 - f) / (1 - WIND_ON); return g * g * (3 - 2 * g); }

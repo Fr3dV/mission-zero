@@ -1,7 +1,7 @@
 // Adversaires des missions armées : vagues, jetons, équité, chemins, abris, tirs, onde, Grand Métronome, données.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rng, unroll, createWaves, createTokens, mayAttack, warnTime, createGrid, behindCover, pickCover, aimAt, skew, missAngle, segToPole, raySphere, rayPole, waveTouch, createBossClock, DIVA_SCORE } from './foespure.js';
+import { rng, unroll, createWaves, createTokens, mayAttack, warnTime, createGrid, behindCover, pickCover, aimAt, skew, missAngle, segToPole, raySphere, rayPole, waveTouch, createBossClock, DIVA_SCORE, createPicker } from './foespure.js';
 import { ROLES, LIVE, FAIR, SCENES, LINES, VILLAIN } from '../../../shared/foes.js';
 import { MISSIONS as PARIS } from '../../../shared/cities/paris/missions.js';
 import { MISSIONS as TOULOUSE } from '../../../shared/cities/toulouse/missions.js';
@@ -211,4 +211,25 @@ test('Grand Métronome de la Diva : sa propre partition, aussi lisible que l’a
   const b = createBossClock(ROLES.grand, DIVA_SCORE); let t = 0, open = 0, was = false;
   for (; t < 30; t += 1 / 60) { b.step(1 / 60); if (b.open && !was) open++; was = !!b.open; }
   assert.ok(open >= 3, `ouvertures en 30 s : ${open}`);
+});
+
+test('répliques : jamais une des deux dernières, listes indépendantes', () => {
+  const pick = createPicker(rng(5)), a = ['a', 'b', 'c', 'd', 'e'], one = ['x'], got = [];
+  for (let i = 0; i < 300; i++) { got.push(pick(a)); assert.equal(pick(one), 'x'); }
+  for (let i = 2; i < got.length; i++) assert.ok(got[i] !== got[i - 1] && got[i] !== got[i - 2], `n° ${i}`);
+  assert.equal(new Set(got).size, 5);
+});
+
+test('premier combat : un voleur après l’autre, une Pantoufle dans le dos pour finir', () => {
+  for (const id of ['bbp_la', 'tls_bbp_voix']) {
+    const { w, from, tough } = SCENES[id][0];
+    assert.deepEqual(w, [{ at: 'start', sourdine: 2 }, { at: 0, sourdine: 1 }, { at: 0, pantoufle: 1 }], id);
+    assert.equal(from[2], 'back', id); assert.equal(tough, 1.5, id);
+  }
+});
+
+test('trajets à pied : jamais plus de 100 m d’affilée', () => {
+  for (const m of [...PARIS, ...TOULOUSE].filter((q) => q.type === 'agent')) {
+    let p = m.start; for (const s of m.steps) { const d = Math.hypot(s.x - p.x, s.z - p.z); assert.ok(d <= 100, `${m.id} : ${d.toFixed(0)} m`); p = s; }
+  }
 });

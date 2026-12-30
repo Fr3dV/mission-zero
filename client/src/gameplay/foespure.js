@@ -4,6 +4,16 @@
 // ------------------------------------------------------------------------------------------------ tirage déterministe
 export function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 export function rng(seed) { let a = seed | 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+/** Tirage de répliques : pick(liste) ne redit jamais une des deux dernières de la même liste. */
+export function createPicker(rnd = Math.random) {
+  const seen = new Map(); // liste -> [dernière, avant-dernière, déjà dites (bits)]
+  return (a) => {
+    let s = seen.get(a); if (!s) seen.set(a, s = [-1, -1, 0, 0]);
+    if (s[2] === (1 << a.length) - 1) s[2] = 0; // toutes dites : on recommence, sauf les deux dernières
+    let i = Math.floor(rnd() * a.length); if (a.length > 2) while (i === s[0] || i === s[1] || s[2] & (1 << i)) { i = (i + 1) % a.length; if (++s[3] > a.length) { s[2] = 0; s[3] = 0; } }
+    s[3] = 0; s[2] |= 1 << i; s[1] = s[0]; s[0] = i; return a[i];
+  };
+}
 export const between = (r, rnd = Math.random) => r[0] + (r[1] - r[0]) * rnd();
 
 // ------------------------------------------------------------------------------------------------ vagues

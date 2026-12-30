@@ -257,9 +257,13 @@ export function createUI(ctx) {
   const heldToasts = [];
   // la file est vidée d'un bloc : un message de nouveau retenu (fiche encore ouverte) attend le prochain passage, sans boucle
   function flushToasts() { for (const t of heldToasts.splice(0)) toast(t[0], t[1]); }
+  let finaleT = 0; // l'outil est rangé, la fiche n'est pas encore là : le bouquet final garde le silence radio
+  bus.on('arms:finale', () => { finaleT = performance.now() + 9000; });
   function toast(text, kind = 'info') {
     if (!text) return;
-    if (ctx.arms?.out && /^Radio\s*:/.test(text)) return; // mission d'agent : la radio de la ville se tait, Colette a l'antenne
+    const fin = !!hud.querySelector('.mz-agent-end'); // fiche de victoire d'une mission d'agent : rien ne passe dessus
+    if ((fin || ctx.arms?.out || performance.now() < finaleT) && /^Radio\s*:/.test(text)) return; // mission d'agent : la radio de la ville se tait, Colette a l'antenne
+    if (fin && kind !== 'error') { setTimeout(() => toast(text, kind), 2500); return; }
     if (kind !== 'error' && (S.panel === 'return' || pendingReturn)) { heldToasts.push([text, kind]); if (heldToasts.length > 4) heldToasts.shift(); return; }
     const t = h('div', { class: `mz-toast is-${kind}` }, h('i'), h('span', { text }));
     toasts.appendChild(t);

@@ -11,8 +11,10 @@ import { BONE } from '../player/body.js';
 
 export const JAR = { x: 0, y: 1.27, z: 0.25, r: 0.2 }; // bocal du dos, repère de repos (centre et rayon du point faible)
 export const ROBOT = { height: 1.86, bodyR: 0.42, core: { y: 0.98, z: -0.36, r: 0.27 }, back: { y: 1.0, z: 0.36, r: 0.2 }, hinge: { y: 0.6, z: -0.33 }, horn: { x: 0.46, y: 1.2, z: -0.34 }, head: { y: 1.7, z: -0.17 } };
+/** Loups de carnaval : une couleur vive et claire, un liseré qui la détache. Jamais de noir : lisible et drôle sur toutes les peaux. */
+export const MASKS = { sourdine: { fill: 0xb98cff, trim: 0xfff2d6 }, pantoufle: { fill: 0xffd23f, trim: 0xe8383d } };
 const PAL = {
-  mask: 0x1c1430, violet: 0xa45cff, violetD: 0x6a35c9, cream: 0xfff2d6, white: 0xffffff, ink: 0x15131c, brass: 0xf2b134, brassD: 0xb9791c, red: 0xe8383d, pink: 0xff7fb4, pinkD: 0xe0559a,
+  violet: 0xa45cff, violetD: 0x6a35c9, cream: 0xfff2d6, white: 0xffffff, ink: 0x15131c, brass: 0xf2b134, brassD: 0xb9791c, red: 0xe8383d, pink: 0xff7fb4, pinkD: 0xe0559a,
   mint: 0x38c9b0, wood: 0xa8512a, woodD: 0x6b2d17, leather: 0x5b3420, steel: 0xc9ced8, sky: 0x9fd4ff, coral: 0xff6b52,
 };
 const _c = new THREE.Color(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _d = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
@@ -40,14 +42,16 @@ function rod(ax, ay, az, bx, by, bz, r, color, n = 8, k = 1) {
 }
 
 // ------------------------------------------------------------------------------------------------ voleurs
-/** Masque de cambrioleur, plaqué sur le visage. */
-function mask() {
-  const g = new THREE.SphereGeometry(1, 18, 5, Math.PI * 1.02, Math.PI * 0.96, Math.PI * 0.41, Math.PI * 0.2);
-  return part(g, PAL.mask, { y: 1.672, z: -0.004, sx: 0.0815, sy: 0.115, sz: 0.112 });
+/** Loup de carnaval, plaqué sur le visage : le liseré dépasse tout autour, deux pointes relevées sur les tempes. */
+function mask({ fill, trim }, lo) {
+  const P = [], n = lo ? 12 : 22, band = (h, k, c) => part(new THREE.SphereGeometry(1, n, 5, Math.PI * 1.02, Math.PI * 0.96, Math.PI * (0.51 - h), Math.PI * 2 * h), c, { y: 1.672, z: -0.004, sx: 0.0815 * k, sy: 0.115, sz: 0.112 * k });
+  P.push(band(0.118, 1, trim), band(0.09, 1.022, fill));
+  for (const s of [-1, 1]) { P.push(ball(1, trim, { x: s * 0.074, y: 1.712, z: -0.052, sx: 0.011, sy: 0.034, sz: 0.026, rz: -s * 0.35, rx: 0.5 }, 8)); P.push(ball(1, fill, { x: s * 0.076, y: 1.709, z: -0.054, sx: 0.012, sy: 0.024, sz: 0.018, rz: -s * 0.35, rx: 0.5 }, 8)); }
+  return merge(P);
 }
 /** Sourdine : cache-oreilles énormes en moumoute, arceau, pompon au sommet. */
 function headSourdine(lo) {
-  const n = lo ? 10 : 18, P = [mask()];
+  const n = lo ? 10 : 18, P = [mask(MASKS.sourdine, lo)];
   for (const s of [-1, 1]) {
     P.push(part(new THREE.TorusGeometry(0.068, 0.043, lo ? 6 : 10, n), PAL.violet, { x: s * 0.118, y: 1.668, z: 0.008, ry: Math.PI / 2 }));
     P.push(ball(0.062, PAL.cream, { x: s * 0.142, y: 1.668, z: 0.008, sx: 0.5 }, n));
@@ -58,27 +62,31 @@ function headSourdine(lo) {
 }
 /** Pantoufle : long bonnet de nuit à rayures qui retombe sur le côté, avec son pompon. */
 function headPantoufle(lo) {
-  const P = [mask()], n = lo ? 8 : 14, rings = lo ? 8 : 16, stripe = (i) => (i % 2 ? PAL.cream : PAL.red);
+  const P = [mask(MASKS.pantoufle, lo)], n = lo ? 10 : 18, rings = lo ? 8 : 24;
   // le bonnet suit une courbe : du crâne vers le haut, puis il bascule à droite et derrière
   const at = (t, o) => { o.x = 0.36 * t * t; o.y = 1.715 + 0.31 * Math.sin(Math.PI * 0.62 * t) - 0.16 * t * t * t; o.z = 0.012 + 0.09 * t * t; return o; };
   const A = {}, B = {};
-  for (let i = 0; i < rings; i++) {
-    const t0 = i / rings, t1 = (i + 1) / rings; at(t0, A); at(t1, B);
-    _d.set(B.x - A.x, B.y - A.y, B.z - A.z); const l = _d.length(), r = (t) => 0.108 * Math.pow(1 - t, 0.75) + 0.014;
-    const g = new THREE.CylinderGeometry(r(t1), r(t0), l * 1.12, n, 1, true);
-    g.applyMatrix4(_m.compose(_p.set((A.x + B.x) / 2, (A.y + B.y) / 2, (A.z + B.z) / 2), _q.setFromUnitVectors(UP, _d.normalize()), _s.set(1, 1, 1)));
-    P.push(part(g, stripe(Math.floor(i / (rings / 8)))));
+  // un seul tube : deux rayures voisines partagent leur bord, rien ne s'ouvre dans la courbe
+  const pos = new Float32Array(rings * n * 18), nor = new Float32Array(pos.length), col = new Float32Array(pos.length), R = [];
+  for (let i = 0; i <= rings; i++) {
+    const t = i / rings, r = 0.108 * Math.pow(1 - t, 0.75) + 0.014; at(Math.max(0, t - 0.02), A); at(Math.min(1, t + 0.02), B); _q.setFromUnitVectors(UP, _d.set(B.x - A.x, B.y - A.y, B.z - A.z).normalize()); at(t, A);
+    for (let j = 0; j <= n; j++) { const a = (j / n) * Math.PI * 2; _p.set(Math.sin(a), 0, Math.cos(a)).applyQuaternion(_q); R.push([A.x + _p.x * r, A.y + _p.y * r, A.z + _p.z * r, _p.x, _p.y, _p.z]); }
   }
-  P.push(part(new THREE.TorusGeometry(0.098, 0.03, 6, n), PAL.cream, { y: 1.722, z: 0.012, rx: Math.PI / 2 }));
+  let k = 0; const w = n + 1;
+  for (let i = 0; i < rings; i++) { _c.set(Math.floor(i / (rings / 8)) % 2 ? PAL.cream : PAL.red);
+    for (let j = 0; j < n; j++) for (const v of [i * w + j, i * w + j + 1, (i + 1) * w + j, i * w + j + 1, (i + 1) * w + j + 1, (i + 1) * w + j]) { const q = R[v]; for (let c = 0; c < 3; c++) { pos[k + c] = q[c]; nor[k + c] = q[c + 3]; } col[k] = _c.r; col[k + 1] = _c.g; col[k + 2] = _c.b; k += 3; } }
+  const cap = new THREE.BufferGeometry(); cap.setAttribute('position', new THREE.BufferAttribute(pos, 3)); cap.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); cap.setAttribute('color', new THREE.BufferAttribute(col, 3)); P.push(cap);
+  P.push(part(new THREE.TorusGeometry(0.099, 0.037, lo ? 6 : 10, lo ? 12 : 26), PAL.cream, { y: 1.732, z: 0.012, rx: Math.PI / 2 })); // gros bourrelet de fourrure
   at(1, A); P.push(ball(0.058, PAL.cream, { x: A.x, y: A.y - 0.03, z: A.z }, n));
   return merge(P);
 }
 /** Deux grands yeux de dessin animé, centrés sur l'origine, regard vers −Z : l'échelle en Y les ouvre ou les ferme. */
 function eyes(lo) {
   const P = [], n = lo ? 8 : 14;
-  for (const s of [-1, 1]) { P.push(ball(1, PAL.white, { x: s * 0.036, sx: 0.03, sy: 0.031, sz: 0.013 }, n)); P.push(ball(1, PAL.ink, { x: s * 0.031, y: 0, z: -0.0085, sx: 0.0125, sy: 0.015, sz: 0.007 }, n)); }
+  for (const s of [-1, 1]) { P.push(ball(1, PAL.white, { x: s * 0.036, sx: 0.027, sy: 0.027, sz: 0.013 }, n)); P.push(ball(1, PAL.ink, { x: s * 0.0325, y: 0, z: -0.0082, sx: 0.0148, sy: 0.0172, sz: 0.0075 }, n)); }
   return merge(P);
 }
+const STRAP = [[0.085, 1.4, 0.15], [0.096, 1.478, 0.085], [0.1, 1.496, 0.015], [0.104, 1.462, -0.058], [0.11, 1.4, -0.099], [0.116, 1.3, -0.107], [0.13, 1.2, -0.098], [0.158, 1.14, -0.055], [0.166, 1.125, 0.02], [0.135, 1.125, 0.09], [0.09, 1.13, 0.14]]; // relevé sur le corps du personnage (hoodie et pull)
 /** Bocal à bruits porté sur le dos : socle, couvercle, arceaux, bretelles (la partie lumineuse est à part). */
 function pack(lo) {
   const { y, z } = JAR, P = [], n = lo ? 10 : 20;
@@ -86,7 +94,8 @@ function pack(lo) {
   P.push(turnY([[0, -0.018], [0.122, -0.016], [0.126, 0.012], [0.112, 0.032], [0.05, 0.04], [0.04, 0.065], [0, 0.07]], PAL.brass, { y: y + 0.15, z }, n));
   for (let i = 0; i < 4; i++) { const a = Math.PI / 4 + (i * Math.PI) / 2; P.push(rod(Math.cos(a) * 0.114, y - 0.14, z + Math.sin(a) * 0.114, Math.cos(a) * 0.114, y + 0.14, z + Math.sin(a) * 0.114, 0.0085, PAL.brassD, 5)); }
   P.push(box(0.2, 0.27, 0.05, PAL.leather, { y, z: z - 0.115 }));
-  for (const s of [-1, 1]) P.push(part(new THREE.TorusGeometry(0.155, 0.016, 5, lo ? 10 : 18), PAL.leather, { x: s * 0.1, y: 1.31, z: 0.012, ry: Math.PI / 2, sy: 1.12 }));
+  // bretelles posées sur le buste : par-dessus l'épaule, le long de la poitrine, sous le bras, jusqu'au socle
+  for (const s of [-1, 1]) P.push(part(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(STRAP.map(([x, h, d]) => new THREE.Vector3(x * s, h, d))), lo ? 12 : 28, 0.0145, lo ? 4 : 7), PAL.leather));
   return merge(P);
 }
 /** Klaxon à poire qui tire des bouchons d'oreille : pavillon devant (−Z), poire rouge derrière, prise à l'origine. */
@@ -369,7 +378,15 @@ function crateTexture() {
   return crateTex;
 }
 let crateMat = null;
-const crateMaterial = () => (crateMat ||= new THREE.MeshStandardMaterial({ vertexColors: true, map: crateTexture(), roughness: 0.5, metalness: 0.08 }));
+/** Distance (m) sous laquelle une caisse s'efface devant la caméra : courte en jeu, plus longue à la victoire (arena.js). */
+export const crateFade = { value: 1.9 };
+function crateMaterial() {
+  if (crateMat) return crateMat;
+  crateMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: crateTexture(), roughness: 0.5, metalness: 0.08 });
+  crateMat.customProgramCacheKey = () => 'mz-caisse';
+  crateMat.onBeforeCompile = (s) => { s.uniforms.uCrate = crateFade; s.fragmentShader = s.fragmentShader.replace('void main() {', 'uniform float uCrate;\nvoid main() {\n  if (fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) > smoothstep(uCrate * 0.55, uCrate, length(vViewPosition)) + 0.02) discard;'); };
+  return crateMat;
+}
 /** Une caisse de tournée (hw × hd, de y0 à y1), dans son repère ; pièces poussées dans P. */
 function caseParts(P, hw, hd, y0, y1, pal, tag, rnd, lo, ox = 0, oz = 0, ry = 0) {
   const start = P.length, H = y1 - y0, ym = (y0 + y1) / 2, a = 0.026, alu = 0xc3c8d2;

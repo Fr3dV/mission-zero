@@ -119,6 +119,7 @@ export function createVoices(T) {
   function refreshFeat(e) { const f = (e && e.feat) || store.feat; featOn = Array.isArray(f) && f.includes('voices'); }
   function canSpeak() {
     if (!featOn || photo) return false;
+    const a = ctx.arms; if (a && (a.radio || (a.hud && a.hud.visible))) return false; // mission d'agent : la rue se tait pendant la radio et les combats
     const ui = ctx.ui, p = ui && ui.prefs;
     if (p && (p.voices === false || p.quiet)) return false;
     if (ui && ((ui.isOpen && ui.isOpen()) || (ui.photo && ui.photo.on))) return false;

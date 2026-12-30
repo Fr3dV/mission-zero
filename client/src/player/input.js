@@ -146,7 +146,7 @@ export function createInput(ctx) {
   function onMouseUp(e) {
     if (!e || e.button === 0) { mFire = false; dragging = false; }
     if (e && e.button === 2 && ctx.ui?.prefs?.aimToggle !== true) mAim = false;
-    if (e && e.button !== 0 && !armed) dragging = false;
+    if (e && e.button !== 0 && !mFire && !mAim) dragging = false; // capture refusée : relâcher le clic droit arrête aussi la vue
   }
   function onLockChange() { if (locked()) lockFails = 0; else { mFire = false; mAim = false; dragging = false; } }
   document.addEventListener('pointerlockerror', lockFailed);
@@ -188,7 +188,7 @@ export function createInput(ctx) {
         if (pinchD > 0 && enabled()) pinch += pinchD - d; // doigts qui se rapprochent : la caméra recule
         pinchD = d;
       } else pinchD = 0;
-      e.preventDefault();
+      if (e.cancelable) e.preventDefault();
     }, { passive: false });
     const end = (e) => { lastTouchAt = performance.now(); for (const t of e.changedTouches) lookTouches.delete(t.identifier); pinchD = 0; };
     canvas.addEventListener('touchend', end); canvas.addEventListener('touchcancel', end);

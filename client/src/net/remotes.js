@@ -11,7 +11,7 @@
 import * as playerModule from '../player/index.js';
 import { sirenKind } from '../traffic/fleet.js';
 import { createBubble } from '../player/bubbles.js';
-import { BONE, PALM } from '../player/character.js';
+import { BONE } from '../player/character.js';
 import { INTERP_DELAY_MS, decodeState } from '@shared/protocol.js';
 import { stateTime, isRepeat, EXTRA_DELAY_MS } from './retime.js';
 
@@ -114,7 +114,7 @@ export function createRemotes(ctx, players) {
     if (!armsModels) return;
     try { e.tool = armsModels.createTool('pichenette', { lod: 1 }) || null; } catch { armsModels = false; e.tool = null; }
     if (!e.tool?.group) { e.tool = null; return; }
-    e.tool.group.position.set(0, -PALM, 0);
+    e.tool.group.scale.setScalar(1.18 / (e.char.scale || 1));
     e.char.bones[BONE.HR].add(e.tool.group);
   }
   function dropTool(e) {
@@ -129,9 +129,9 @@ export function createRemotes(ctx, players) {
     const hand = e.char.bones[BONE.HR];
     hand.updateWorldMatrix(true, false);
     hand.getWorldQuaternion(qHand);
-    e.tool.group.quaternion.copy(qHand.invert()).multiply(qAim.setFromAxisAngle(YUP, yaw));
+    e.tool.group.quaternion.copy(qHand.invert()).multiply(qAim.setFromAxisAngle(YUP, yaw)); armsModels.seat(e.tool);
   }
-  const mvArg = { fwd: 1, side: 0 }, aimArg = { w: 1, pitch: 0, two: true, move: null };
+  const mvArg = { fwd: 1, side: 0 }, aimArg = { w: 1, pitch: 0, two: true, tool: 'pichenette', move: null };
   /** Déplacement réel (deux derniers échantillons) dans le repère du corps : pas de côté et marche arrière visibles chez l'ami. */
   function moveOf(e, s) {
     const n = e.buf.length, b = n > 1 ? e.buf[n - 1] : null, a = b ? e.buf[n - 2] : null;

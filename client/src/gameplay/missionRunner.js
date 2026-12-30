@@ -25,7 +25,7 @@ const { ENCORE_PAY } = ECO;
 
 const TYPE_ICON = { delivery: ICON.parcel, taxi: ICON.person, race: ICON.clock, tour: ICON.pin, courier: ICON.parcel, convoy: ICON.car, photo: ICON.camera, agent: ICON.target ?? ICON.star };
 const STEP_ICON = { goto: ICON.flag, checkpoint: ICON.flag, pickup: ICON.person, dropoff: ICON.flag, stop: ICON.wait, photo: ICON.camera, combat: ICON.target ?? ICON.star };
-const FIGHT_PREPARE = 150, FIGHT_MARGIN = 10, FAR_LEG = 200; // m : terrain préparé, marge de la zone, étape « loin » (voiture proposée)
+const FIGHT_PREPARE = 150, FIGHT_MARGIN = 10; // m : terrain préparé, marge de la zone
 const START_RADIUS = 6;
 /** Rayon de l'anneau de départ où la touche E propose de démarrer la mission (lu aussi par le conseiller). */
 export const START_RING = START_RADIUS + 1.5;
@@ -225,7 +225,6 @@ export function createMissionRunner(g) {
       let ok = false;
       try { ok = g.arms.begin(m, active) !== false; } catch (e) { console.error('[gameplay] matériel d\'agent', e); }
       if (!ok) { active = null; g.toast('Matériel d\'agent indisponible : réessayez plus tard.', 'error'); refreshStartMarkers(); return false; }
-      if (Math.hypot(r.steps[0].x - r.start.x, r.steps[0].z - r.start.z) > FAR_LEG) g.carNear?.();
     }
     // véhicule fourni (convoyage, voiturier)
     if (m.vehicle?.provided && ctx.vehicles?.spawn) {
@@ -251,7 +250,7 @@ export function createMissionRunner(g) {
     }
     store.set({ mission: publicState() });
     bus.emit('intent:missionStart', { id });
-    bus.emit('mission:start', { id, mission: m });
+    bus.emit('mission:start', { id, mission: m, pay: active.pay }); // pay : gain réel (réduit quand une mission d'agent est rejouée)
     ctx.audio?.play?.('missionStart');
     if (!m.arms) g.toast(`${m.giver?.name ? m.giver.name + ' : ' : ''}${m.description}`, 'info'); // (mission d'agent : Colette parle à la radio, une phrase à la fois)
     refreshStartMarkers();
@@ -436,20 +435,23 @@ export function createMissionRunner(g) {
     // un abandon est un choix du joueur : pas de jingle d'échec (la carte « Mission abandonnée » suffit)
     if (ok) ctx.audio?.play?.('missionSuccess'); else if (outcome !== 'aborted') ctx.audio?.play?.('missionFail');
     if (!ok) return;
-    if (def.arms) again = { id, from: performance.now() + 700, until: performance.now() + AGAIN_MS };
+    if (def.arms) again = { id, from: performance.now() + 700, until: performance.now() + AGAIN_MS, stay: 0, x: p.x, z: p.z };
     const lv = levelForMissionsDone(done);
     if (fin(r.done)) { if (lv > before) announceLevel(lv); else refreshStartMarkers(); }
     // repli (serveur sans `done`) : le compteur arrive avec le profil, on re-vérifie le niveau un peu plus tard
     else setTimeout(() => { const after = Math.max(lv, level()); if (after > before) announceLevel(after); else refreshStartMarkers(); }, 300);
   }
   // « E : Rejouer » de la carte de fin d'une mission d'agent : retour au départ derrière un voile, et c'est reparti
-  const AGAIN_MS = 25000; // garde-fou : l'offre suit en fait la carte (agent:card)
+  const AGAIN_MS = 25000, STAY_MS = 60000; // garde-fou : l'offre suit en fait la carte (agent:card)
   let again = null;
-  bus.on('agent:card', (e) => { if (again && e?.on === false) again.until = Math.min(again.until, performance.now() + 250); }); // carte repliée : E redevient l'action ordinaire
+  bus.on('agent:card', (e) => { if (again && e?.on === false && !again.stay) { again.until = Math.min(again.until, performance.now() + 250); again.stay = performance.now() + STAY_MS; } }); // carte repliée : E redevient l'action ordinaire
+  // … et tant que le joueur reste sur place, une simple invite « E : Rejouer », après tout ce qui est à portée de main
+  let invite = false; const setInvite = (on) => { if (on !== invite) { invite = on; bus.emit('agent:invite', { on }); } }; // (l'encart « Prochain objectif », lui aussi sur E, s'efface pendant ce temps)
+  g.interact?.push((px, pz, out) => { const k = again; if (!k?.stay || active) { setInvite(false); return; } if (performance.now() > k.stay || Math.hypot(px - k.x, pz - k.z) > 30) { again = null; setInvite(false); return; } const ok = ctx.player?.mode !== 'vehicle' && performance.now() > k.until; setInvite(ok); if (ok) out.push({ d: 90, key: true, text: 'Rejouer', sub: MISSION_BY_ID[k.id]?.title || '', action: () => { k.until = Infinity; replay(); } }); });
   function replay() {
     const k = again, player = ctx.player;
     if (!k || active || performance.now() > k.until || performance.now() < k.from || !player || player.mode === 'vehicle') return false;
-    again = null;
+    again = null; setInvite(false);
     const st = resolved[k.id].start, to = resolved[k.id].steps[0];
     g.veil?.('On recommence !');
     setTimeout(() => {
@@ -529,8 +531,6 @@ export function createMissionRunner(g) {
     if (remaining <= 0) { complete(); return; }
     if (m.legTimeSec) a.timeLeft = currentTargets()[0].legTimeSec;
     if (m.anyOrder) g.toast(`${s.label} : livré ! Encore ${remaining}.`, 'success');
-    // mission d'agent : la suite est loin ? la voiture du joueur attend au bord de la chaussée la plus proche
-    if (m.arms) { const nx = currentTargets()[0], q = g.playerPos(); if (nx && Math.hypot(nx.x - q.x, nx.z - q.z) > FAR_LEG) { g.carNear?.(); g.toast('Votre voiture vous attend au bord de la rue.', 'info'); } }
     lastObjectiveSig = '';
     store.set({ mission: publicState() });
   }
@@ -573,7 +573,7 @@ export function createMissionRunner(g) {
     const list = targets.map((s) => ({ x: s.x, z: s.z, y: s.y, color: OBJECTIVE_COLOR, icon: STEP_ICON[s.kind] ?? ICON.flag, radius: s.kind === 'combat' ? 5 : s.radius, beamH: 120, beamR: 1.4, range: 1e5, iconSize: 2.6, iconY: 5.5 }));
     if (!a.def.anyOrder) {
       const next = a.steps[a.stepIndex + 1];
-      if (next) list.push({ x: next.x, z: next.z, y: next.y, color: '#ffffff', icon: null, radius: next.kind === 'combat' ? 4 : next.radius * 0.8, beamH: 35, beamR: 0.5, range: 900 });
+      if (next && !a.def.arms) list.push({ x: next.x, z: next.z, y: next.y, color: '#ffffff', icon: null, radius: next.kind === 'combat' ? 4 : next.radius * 0.8, beamH: 35, beamR: 0.5, range: 900 });
     }
     if (vehicleHint) list.push({ x: vehicleHint.x, z: vehicleHint.z, y: vehicleHint.y, color: '#c77dff', icon: ICON.car, radius: 0, beamH: 45, beamR: 0.6, range: 1e5, iconSize: 2, iconY: 4.2 });
     markers.set('objective', list);

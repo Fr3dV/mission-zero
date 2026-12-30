@@ -9,7 +9,8 @@
 //    `cap` = aplomb qu'il peut perdre par ouverture ; au-delà, il claque son volet et l'attaque suivante commence plus tôt.
 //  - Métronome : `vent` = durée pendant laquelle son volet de façade s'ouvre après chaque tir (point faible visible de face).
 //  - scene.ease : premier combat du jeu. Un seul attaquant à la fois, annonces plus longues, tirs plus espacés.
-//  - scene.tough : aplomb des voleurs multiplié ; peu nombreux et peu agressifs, ils tiennent le temps d'apprendre à viser.
+//  - scene.tough : aplomb des voleurs multiplié ; peu nombreux, ils tiennent le temps d'apprendre à viser. Touché, chacun
+//    disparaît dans un nuage et ressort d'une caisse en criant : deux fois une Sourdine, une fois une Pantoufle (foes.js, vanish) : le premier combat dure 25 à 30 s.
 //  - scene.from[i] : entrée de la vague i. 'crate' : il jaillit d'une caisse ; 'back' : il surgit en criant dans le dos du joueur.
 //  - scene.cast 'diva' : le patron porte la perruque, le boa et le rouge à lèvres de la Diva, dit ses répliques et suit SA partition.
 //  - `at` compte les adversaires debout ET ceux qui attendent leur tour, pas les vagues suivantes.
@@ -27,19 +28,19 @@ export const FAIR = { shooters: 2, offscreenGrace: 1.2, firstMiss: true, lastSta
 // w = vagues ; at : 'start' ou nombre d'adversaires restants qui déclenche la vague ; cp = point de passage [x, z]
 export const SCENES = {
   bbp_la: {
-    0: { cp: [197, 22], covers: 6, ease: true, from: ['', 'crate', 'back'], tough: 1.34, w: [{ at: 'start', sourdine: 2 }, { at: 0, sourdine: 1 }, { at: 0, pantoufle: 1 }] },
-    2: { cp: [260, 112], covers: 8, from: ['', 'crate'], w: [{ at: 'start', sourdine: 2, pantoufle: 1 }, { at: 1, sourdine: 2, pantoufle: 1, cornet: 2 }] },
+    0: { cp: [197, 22], covers: 6, ease: true, from: ['', 'crate', 'back'], tough: 1.5, w: [{ at: 'start', sourdine: 2 }, { at: 0, sourdine: 1 }, { at: 0, pantoufle: 1 }] },
+    2: { cp: [260, 112], covers: 8, from: ['', 'crate'], w: [{ at: 'start', sourdine: 2, pantoufle: 1 }, { at: 1, sourdine: 2, pantoufle: 1, cornet: 2 }, { at: 1, metronome: 1 }] },
   },
   bbp_tour: {
-    0: { cp: [-1913, 503], covers: 7, w: [{ at: 'start', sourdine: 3, pantoufle: 2 }, { at: 1, sourdine: 2, cornet: 3 }] },
+    0: { cp: [-1902, 706], covers: 7, w: [{ at: 'start', sourdine: 3, pantoufle: 2 }, { at: 1, sourdine: 2, cornet: 3 }] },
     2: { cp: [-1948, 766], covers: 10, w: [{ at: 'start', sourdine: 3, pantoufle: 2 }, { at: 0, grand: 1 }], help: { pantoufle: 2, cornet: 2 } },
   },
   tls_bbp_voix: {
-    0: { cp: [-58, -17], covers: 6, ease: true, from: ['', 'crate', 'back'], tough: 1.34, w: [{ at: 'start', sourdine: 2 }, { at: 0, sourdine: 1 }, { at: 0, pantoufle: 1 }] },
-    2: { cp: [84, -24], covers: 6, w: [{ at: 'start', sourdine: 2, pantoufle: 2 }, { at: 1, metronome: 1, cornet: 2 }] },
+    0: { cp: [-58, -17], covers: 6, ease: true, from: ['', 'crate', 'back'], tough: 1.5, w: [{ at: 'start', sourdine: 2 }, { at: 0, sourdine: 1 }, { at: 0, pantoufle: 1 }] },
+    2: { cp: [84, -24], covers: 6, from: ['', 'crate'], w: [{ at: 'start', sourdine: 2, pantoufle: 1 }, { at: 1, sourdine: 1, pantoufle: 2 }, { at: 1, metronome: 1, cornet: 2 }] },
   },
   tls_bbp_diva: {
-    0: { cp: [-382, 326], covers: 4, w: [{ at: 'start', sourdine: 3, pantoufle: 2, cornet: 1 }, { at: 1, metronome: 1, sourdine: 2 }] },
+    0: { cp: [-528, 138], covers: 7, w: [{ at: 'start', sourdine: 3, pantoufle: 2, cornet: 1 }, { at: 1, metronome: 1, sourdine: 2 }] },
     2: { cp: [-670, 155], covers: 9, cast: 'diva', w: [{ at: 'start', sourdine: 3, cornet: 2 }, { at: 0, grand: 1 }], help: { pantoufle: 2, cornet: 2 } },
   },
 };

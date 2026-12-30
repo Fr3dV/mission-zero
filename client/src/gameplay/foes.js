@@ -18,12 +18,12 @@
 //  - Un adversaire battu ne passe jamais par la chute molle (critique A4, option a) : il titube, s'assied et s'endort.
 //  - Aucun chemin ni tir ne traverse un véhicule (collision.rayVehicles, lot B).
 import * as THREE from 'three';
-import { createCharacter, CHARACTER_ANIMS } from '../player/character.js';
+import { createCharacter, CHARACTER_ANIMS, HOLD as PALM } from '../player/character.js';
 import { BONE } from '../player/body.js';
 import { createSpeech } from '../traffic/speech.js';
 import { ROLES, LIVE, FAIR, LINES } from '@shared/foes.js';
 import { TOOLS } from '@shared/arms.js';
-import { createWaves, createTokens, mayAttack, DIVA_SCORE, warnTime, behindCover, pickCover, aimAt, skew, missAngle, segToPole, raySphere, rayPole, waveTouch, createBossClock, between } from './foespure.js';
+import { createWaves, createTokens, mayAttack, DIVA_SCORE, warnTime, behindCover, pickCover, aimAt, skew, missAngle, segToPole, raySphere, rayPole, waveTouch, createBossClock, between, createPicker } from './foespure.js';
 import { createFoeVisuals, createRing, JAR, ROBOT } from './foesmodels.js';
 
 const HAS = new Set(CHARACTER_ANIMS);
@@ -35,12 +35,13 @@ const wrap = (a) => { a = (a + Math.PI) % TAU; return a < 0 ? a + Math.PI : a - 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 const rnd = Math.random;
-const pick = (a) => a[Math.floor(rnd() * a.length)];
+const pick = createPicker(() => rnd());
 const PILLOW = LINES.warn.filter((l) => !/bouchon|oreille/i.test(l)); // celui qui charge avec un oreiller n'annonce pas un bouchon
 const HUMAN = { sourdine: true, pantoufle: true };
 const INTRO_BEAT = 0.72, INTRO = INTRO_BEAT * 3.6; // entrée du patron : trois « tic », puis la chute
 const SLEEP_SEC = 20; // un endormi reste là, puis disparaît dans un « pop »
 const STAIN = new THREE.Matrix4().makeScale(1.7, 1.6, 1.7).setPosition(0.03, -1.4, 0.02); // la tache du masque, en grand, sur la poitrine
+const BRAVE = { sourdine: [0.74, 0.4, -1], pantoufle: [0.6, -1] }; // premier combat : parts d'aplomb où un voleur file se cacher dans une caisse
 const POP_CRATE = 0.95, HOP = 0.5; // la caisse tremble, puis il en jaillit ; durée d'un bond d'entrée
 
 const LOOKS = {
@@ -66,7 +67,7 @@ export function createFoes(g, opts = {}) {
   const pools = { sourdine: [], pantoufle: [], cornet: [], metronome: [], grand: [] };
   const waiting = []; // rôles à créer d'avance
   let vis = null, speech = null, bubbles = null, bubblesRoot = null, arena = null, scene = null, waves = null, on = false;
-  let now = 0, spawnT = 0, hushT = 0, sayT = 0, pathBudget = 0, seq = 0, beaten = 0, upCount = 0, total = 0, lastSaid = false, visAttackers = 0, waveNo = 0, bow = 0;
+  let now = 0, spawnT = 0, hushT = 0, sayT = 0, pathBudget = 0, seq = 0, beaten = 0, upCount = 0, total = 0, lastSaid = false, backT = -9, visAttackers = 0, waveNo = 0, bow = 0, show = false;
   const tokens = createTokens(FAIR.shooters);
   const T = { x: 0, y: 0, z: 0, eyeY: 1.55, vx: 0, vz: 0, safe: false, hy: 0 }; // joueur, recopié à chaque image
   const hitOut = { t: 0, shape: null, tag: '', ax: 0 }, vehOut = { t: 0, vehicle: null, nx: 0, ny: 0, nz: 0 };
@@ -77,21 +78,25 @@ export function createFoes(g, opts = {}) {
   const play = (name, f, o) => { try { ctx.audio?.play?.(name, { x: f.pos ? f.pos.x : f.x, z: f.pos ? f.pos.z : f.z, ...o }); } catch { /* son absent */ } };
   const emit = (name, data) => ctx.bus?.emit?.(name, data);
   const left = () => (waves ? waves.remaining(upCount) : 0);
+  /** Point d'où parle un robot : toujours le même objet, sa nouvelle réplique remplace donc la précédente. */
+  const at = (f, x, y, z) => { const v = (f.voice ||= { x: 0, y: 0, z: 0 }); v.x = x; v.y = y; v.z = z; return v; };
   function say(f, key, mood = 'happy', force = false) {
     if (!speech || (!force && (sayT > 0 || rnd() < 0.45))) return;
     sayT = 2.4;
     if (HUMAN[f.role]) { speech.say(f.ch.group, pick(key === 'warn' && f.role === 'pantoufle' ? PILLOW : LINES[key]), mood); return; }
-    if (f.role !== 'grand') { speech.say({ x: f.pos.x, y: f.pos.y + 0.2, z: f.pos.z }, pick(LINES[key]), mood); return; }
+    if (f.role !== 'grand') { speech.say(at(f, f.pos.x, f.pos.y + 0.2, f.pos.z), pick(LINES[key]), mood); return; }
     // le patron parle à côté de sa moustache : jamais sur son nom, sa jauge ni la consigne du moment
-    const e = ctx.camera.matrixWorld.elements, r = Math.hypot(e[0], e[2]) || 1, d = 3.1 + dist(f) * 0.05;
-    speech.say({ x: f.pos.x + (e[0] / r) * d, y: f.pos.y + 1.1, z: f.pos.z + (e[2] / r) * d }, pick(LINES[(f.diva ? 'diva' : 'boss') + key]), mood);
+    const e = ctx.camera.matrixWorld.elements, r = Math.hypot(e[0], e[2]) || 1;
+    // … et du côté du centre de l'image : à droite, les pastilles cacheraient sa bulle
+    const off = ((f.pos.x - e[12]) * e[0] + (f.pos.z - e[14]) * e[2]) / r, d = (3.1 + dist(f) * 0.05) * (off > dist(f) * 0.3 ? -1 : 1);
+    speech.say(at(f, f.pos.x + (e[0] / r) * d, f.pos.y + 1.1, f.pos.z + (e[2] / r) * d), pick(LINES[(f.diva ? 'diva' : 'boss') + key]), mood);
   }
 
   // ---------------------------------------------------------------------------------------------- création
   function human(role) {
     const L = LOOKS[role], n = seq++;
     const ch = createCharacter(ctx, {
-      name: role + n, color: L.color, gender: n % 3 === 1 ? 'f' : 'm', age: 28, build: L.build, height: L.height[0] + rnd() * (L.height[1] - L.height[0]), attitude: 'relax', weather: '',
+      name: role + n, color: L.color, gender: n % 3 === 1 ? 'f' : 'm', age: 28, build: L.build, height: L.height[0] + rnd() * (L.height[1] - L.height[0]), attitude: 'relax', weather: '', ...(opts.skin ? { skin: opts.skin } : {}), // (skin : banc d'essai)
       shadow: ctx.quality === 'high', outfit: { ...L.outfit, glasses: 0, scarf: false, headphones: false, bag: 'none', beard: 0 },
     });
     ch.group.visible = false; ctx.scene.add(ch.group);
@@ -123,21 +128,42 @@ export function createFoes(g, opts = {}) {
   function spawn(role) {
     const f = pools[role].pop() || fresh(role), def = f.def;
     f.state = 'enter'; f.t = 0; f.up = true; f.aplomb = f.max = def.aplomb * (scene?.tough || 1); f.warn = 0; f.off = 9; f.seen = false; f.pathN = 0; f.goT = 0; f.sp = 0; f.stuck = 0; f.chkT = 0; f.cover = -1; f.pops = 0; f.maxPops = scene.ease ? 1 : 1 + Math.floor(rnd() * 2.4);
-    f.hide = 0; f.cool = 0.6 + rnd() * 1.6; f.shots = 0; f.side = rnd() < 0.5 ? -1 : 1; f.ang = rnd() * TAU; f.vx = f.vz = f.vy = f.hy = 0; f.netT = f.blindT = 0; f.paintN = 0; f.stain = 0; f.hitT = 9; f.pop = 0; f.gone = 0; f.noteT = -1; f.los = false; f.losT = rnd() * 0.2; f.aimW = 0; f.tilt = f.hatch = 0; f.anim = ''; f.eye = 1; f.shut = 0; f.pitch = 0; f.clear = 1; f.scare = 0; f.last = -1; f.flee = false; f.sit = 0; f.roll = 0; f.ox = f.oz = 0;
+    f.hide = 0; f.cool = 0.6 + rnd() * 1.6; f.shots = 0; f.side = rnd() < 0.5 ? -1 : 1; f.ang = rnd() * TAU; f.vx = f.vz = f.vy = f.hy = 0; f.netT = f.blindT = 0; f.paintN = 0; f.stain = 0; f.hitT = 9; f.pop = 0; f.gone = 0; f.noteT = -1; f.los = false; f.losT = rnd() * 0.2; f.aimW = 0; f.tilt = f.hatch = 0; f.anim = ''; f.eye = 1; f.shut = 0; f.pitch = 0; f.clear = 1; f.scare = 0; f.last = -1; f.flee = false; f.sit = 0; f.roll = 0; f.ox = f.oz = 0; f.brave = 0;
     const how = scene.from?.[waves.started - 1] || '';
-    f.wait = 0; f.hop = 0; f.how = how;
+    f.wait = 0; f.hop = 0; f.how = how; f.sneak = how === 'back'; if (f.sneak) backT = now;
     const s = entrance(f, role, how);
     f.pos.x = s.x; f.pos.y = s.y; f.pos.z = s.z;
     if (role === 'grand') landingSpot(f);
     if (role === 'cornet') { f.pos.y += 13; f.vy = -4; }
     if (role === 'metronome' || role === 'grand') { f.hy = role === 'grand' ? 24 : 11; f.vy = 0; if (role === 'grand') { f.clock = createBossClock(def, f.diva ? DIVA_SCORE : null); f.intro = INTRO; f.hat = 0; f.hatV = 0; f.hatR = 0; f.party = 0; f.steam = 0; } }
     f.yaw = Math.atan2(-(T.x - f.pos.x), -(T.z - f.pos.z)); f.chkX = f.pos.x; f.chkZ = f.pos.z;
-    if (f.ch) { f.ch.stand?.(); f.ch.setAim?.(null); f.ch.group.visible = true; }
+    // posé dès maintenant là où il apparaît : sa bulle et sa voix partent d'ici, pas de l'endroit de sa vie précédente
+    if (f.ch) { f.ch.stand?.(); f.ch.setAim?.(null); f.ch.group.visible = true; if (f.hop > 0) f.ch.group.position.set(f.x0, f.y0, f.z0); else f.ch.group.position.set(f.pos.x, f.pos.y, f.pos.z); }
     if (f.robot) f.robot.group.visible = true;
     list.push(f); upCount++;
     if (how === 'back') emit('arms:behind', { x: f.pos.x, z: f.pos.z });
     if (role === 'grand') { boss.on = true; boss.name = f.diva ? 'Le Métronome de la Diva' : def.name; boss.k = 1; boss.open = false; boss.phase = 'coming'; boss.beat = -1; boss.rings = 0; boss.left = 0; emit('arms:boss', { phase: 'coming', x: f.pos.x, y: f.pos.y, z: f.pos.z }); }
     return f;
+  }
+  /** Le cache dans une caisse à l'image, ni collée au joueur ni au bout de l'arène : elle tremble `wait` s, il en jaillit. Rend sa place, ou null. */
+  function intoCrate(f, wait) {
+    let b = null, bs = -1e9;
+    for (const c of arena.covers) {
+      const d = Math.hypot(c.x - T.x, c.z - T.z); if (d < 4.5 || d > 18) continue;
+      let v = 10 - Math.abs(d - 9) + (inView(c.x, c.y + 0.9, c.z) ? 14 : 0) + rnd() * 5; for (const o of list) if (o !== f && o.wait > 0 && o.x0 === c.x) v -= 30;
+      if (v > bs) { bs = v; b = c; }
+    }
+    if (!b || bs <= 0) return null;
+    const l = Math.hypot(T.x - b.x, T.z - b.z) || 1, s = land0(b.x + ((T.x - b.x) / l) * 1.75, b.z + ((T.z - b.z) / l) * 1.75);
+    if (s) { f.wait = wait; f.x0 = b.x; f.z0 = b.z; f.y0 = b.y + 0.35; f.hop = HOP; }
+    return s;
+  }
+  /** Premier combat : touché plusieurs fois, un voleur disparaît dans un nuage et ressort d'une caisse en criant « Coucou ! ». */
+  function vanish(f) {
+    const s = intoCrate(f, 1.7); if (!s) return;
+    f.brave++; endAttack(f); f.cool = 0.9;
+    fx.stars?.(f.pos.x, f.pos.y + 1, f.pos.z); fx.puff?.(f.pos.x, f.pos.y + 0.5, f.pos.z, 9); play('foe_bump', f, { pitch: 1.5 });
+    f.pos.x = s.x; f.pos.y = s.y; f.pos.z = s.z; f.pathN = 0; f.cover = -1; f.pop = 0; f.sp = 0; f.how = 'crate'; f.ch.group.position.set(f.x0, f.y0, f.z0); setState(f, 'enter');
   }
   /**
    * D'où il arrive : bien en vue et assez près pour être reconnu (9 à 12 m au premier combat, 11 à 15 ensuite), d'une caisse,
@@ -146,16 +172,8 @@ export function createFoes(g, opts = {}) {
   function entrance(f, role, how) {
     const yaw = ctx.player?.camera?.yaw ?? 0, first = waves.started <= 1, H = HUMAN[role];
     let s = null;
-    if (how === 'crate' && H) { // une caisse à l'image, ni collée au joueur ni au bout de l'arène
-      let b = null, bs = -1e9;
-      for (const c of arena.covers) {
-        const d = Math.hypot(c.x - T.x, c.z - T.z); if (d < 4.5 || d > 18) continue;
-        let v = 10 - Math.abs(d - 9) + (inView(c.x, c.y + 0.9, c.z) ? 14 : 0) + rnd() * 2; for (const o of list) if (o.wait > 0 && o.x0 === c.x) v -= 30;
-        if (v > bs) { bs = v; b = c; }
-      }
-      if (b && bs > 0) { const l = Math.hypot(T.x - b.x, T.z - b.z) || 1; s = land0(b.x + ((T.x - b.x) / l) * 1.75, b.z + ((T.z - b.z) / l) * 1.75); if (s) { f.wait = POP_CRATE; f.x0 = b.x; f.z0 = b.z; f.y0 = b.y + 0.35; f.hop = HOP; } }
-    }
-    if (!s && how === 'back') s = around(6.5, 9, yaw + Math.PI, 0.8, false);
+    if (how === 'crate' && H) s = intoCrate(f, scene.ease ? 1.5 : POP_CRATE);
+    if (!s && how === 'back') s = around(6.5, 9, yaw + Math.PI, 1.1, false, 7);
     if (!s && H) s = first ? (scene.ease ? around(9, 12, yaw, 0.5, true) : around(10.5, 14.5, yaw, 0.85, true)) : around(11, 15, yaw, Math.PI, false);
     if (!s && role === 'metronome') s = around(13, 17, yaw, 0.7, true);
     if (!s) { let bs = -1e9; for (const q of arena.spots) { const v = -Math.abs(Math.hypot(q.x - T.x, q.z - T.z) - 14) * 1.3 + rnd() * 5; if (v > bs) { bs = v; s = q; } } }
@@ -165,15 +183,16 @@ export function createFoes(g, opts = {}) {
   }
   const land0 = (x, z) => { const i = arena.grid.free(x, z) ? -2 : arena.grid.near(x, z, 3); if (i === -1) return null; if (i >= 0) { x = arena.grid.wx(i); z = arena.grid.wz(i); } return { x, z, y: heightAt(x, z, T.y + 0.6) }; };
   /** Place libre entre a et b mètres du joueur, à moins de `cone` radians de l'axe yaw ; clear : rien ne doit la cacher. */
-  function around(a, b, yaw, cone, clear) {
+  function around(a, b, yaw, cone, clear, over = 4) {
     let s = null, bs = 0;
     for (let i = 0; i < 36; i++) {
       const q = yaw + (rnd() * 2 - 1) * cone, r = a + rnd() * (b - a), x = T.x - Math.sin(q) * r, z = T.z - Math.cos(q) * r;
-      if (!arena.grid.free(x, z) || Math.hypot(x - arena.x, z - arena.z) > arena.radius + 4) continue;
+      if (!arena.grid.free(x, z) || Math.hypot(x - arena.x, z - arena.z) > arena.radius + over) continue;
       const y = heightAt(x, z, T.y + 0.6); if (Math.abs(y - T.y) > 2.2) continue;
       let v = 20 + rnd() * 4;
       for (const o of list) { const e = Math.hypot(o.pos.x - x, o.pos.z - z); if (e < 5) v -= (5 - e) * (o.up ? 3 : 1); }
       if (ctx.collision.ray?.(T.x, T.y + 1.5, T.z, (x - T.x) / r, 0, (z - T.z) / r, r, hitOut)) v -= clear ? 12 : 3;
+      v -= Math.max(0, Math.hypot(x - arena.x, z - arena.z) - arena.radius * 0.6) * 0.6; // plutôt côté jardin que devant la rue
       if (v > bs) { bs = v; s = { x, z, y }; }
     }
     return s;
@@ -183,7 +202,7 @@ export function createFoes(g, opts = {}) {
     if (f.wait > 0) { // la caisse tremble : trois coups sourds, puis…
       const n = Math.ceil(f.wait / 0.3); f.wait -= dt; f.pop = 0; f.t = 0;
       if (Math.ceil(f.wait / 0.3) !== n && f.wait > 0) { fx.puff?.(f.x0, f.y0 + 0.75, f.z0, 3); play('foe_bump', f, { volume: 0.45, pitch: 0.7 + 0.1 * (3 - n) }); }
-      if (f.wait <= 0) { f.wait = 0; fx.stars?.(f.x0, f.y0 + 1, f.z0); fx.puff?.(f.x0, f.y0 + 0.8, f.z0, 6); play('boss_fall', f, { pitch: 1.6, volume: 0.35 }); say(f, 'crate', 'happy', true); }
+      if (f.wait <= 0) { f.wait = 0; fx.stars?.(f.x0, f.y0 + 1, f.z0); fx.puff?.(f.x0, f.y0 + 0.8, f.z0, 6); play('boss_fall', f, { pitch: 1.6, volume: 0.35 }); if (sayT <= 1) say(f, 'crate', 'happy', true); }
       return true;
     }
     if (f.hop <= 0) return false;
@@ -371,7 +390,7 @@ export function createFoes(g, opts = {}) {
   function missFor(f) {
     if (f.blindT > 0) return (rnd() < 0.5 ? -1 : 1) * (2.4 + rnd() * 2);
     if (FAIR.firstMiss && f.shots === 0) return f.side * 1.5;
-    return (rnd() - 0.5) * (scene.ease ? 1.5 : 0.7);
+    return (rnd() - 0.5) * (scene.ease ? 1.15 : 0.7);
   }
 
   // ---------------------------------------------------------------------------------------------- Sourdine
@@ -428,7 +447,7 @@ export function createFoes(g, opts = {}) {
   function pantoufle(f, dt) {
     const d = dist(f), B = f.def.bump, dx = (T.x - f.pos.x) / (d || 1), dz = (T.z - f.pos.z) / (d || 1);
     if (f.cool > 0) f.cool -= dt;
-    if (f.state === 'enter') { if (hopIn(f, dt)) { f.t = 0; return; } face(f, dt); if (f.t > (f.how === 'back' ? 1.1 : 0.35)) setState(f, 'move'); return; }
+    if (f.state === 'enter') { if (hopIn(f, dt)) { f.t = 0; return; } face(f, dt); if (f.t > 0.35) { setState(f, 'move'); if (f.how === 'back') { f.cool = 0; f.how = ''; } } return; } // (dans le dos : il charge aussitôt)
     if (f.state === 'move') { // il arrive par le côté, puis tourne autour en attendant son tour
       const rush = f.cool <= 0 && hushT <= 0 && !T.safe && tokens.take(f.id, now, 4.5);
       if (rush) { setState(f, 'rush'); return; }
@@ -458,7 +477,7 @@ export function createFoes(g, opts = {}) {
         _hurt.dmg = B.dmg; _hurt.dirX = f.dx; _hurt.dirZ = f.dz; _hurt.from = f; const r = hurt(_hurt);
         if (r === 'hit') f.got = true; else if (r === 'dodge') f.dodged = true;
       }
-      if (f.t > 0.4) { endAttack(f); f.cool = B.cool * (0.8 + rnd() * 0.6); setState(f, f.got ? 'back' : 'dizzy'); if (!f.got) f.ch.knock({ dirX: f.dx, dirZ: f.dz, speed: 1.2 }); else say(f, 'taunt'); }
+      if (f.t > 0.4) { endAttack(f); f.sneak = false; f.cool = B.cool * (0.8 + rnd() * 0.6); setState(f, f.got ? 'back' : 'dizzy'); if (!f.got) f.ch.knock({ dirX: f.dx, dirZ: f.dz, speed: 1.2 }); else say(f, 'taunt'); }
       return;
     }
     if (f.state === 'dizzy') { f.moved = false; f.wantSp = 0; if (f.t > 1.15) setState(f, 'back'); return; } // raté : il perd l'équilibre
@@ -641,9 +660,10 @@ export function createFoes(g, opts = {}) {
         else if (f.state === 'aim' && f.warn < 0.75) { endAttack(f); f.cool = Math.min(f.cool, 1.2); if (f.cover >= 0) { setState(f, 'cover'); f.hide = 0.5; f.pops = 9; } else chooseCover(f); } // interrompu : la contre-attaque paie
         else if (f.state === 'enter') chooseCover(f);
       }
-      if (f.role === 'pantoufle' && f.state === 'rush' && rnd() < 0.35) { tokens.free(f.id); f.cool = 0.8; setState(f, 'back'); }
+      if (f.role === 'pantoufle' && f.state === 'rush' && !f.sneak && rnd() < 0.35) { tokens.free(f.id); f.cool = 0.8; setState(f, 'back'); }
     }
-    if (HUMAN[f.role] && left() === 1 && f.aplomb <= f.max * FAIR.lastStand) { down(f, o.dirX, o.dirZ, true); return 'down'; }
+    if (scene.ease && f.ch && !f.sneak && f.aplomb <= f.max * BRAVE[f.role][f.brave] && f.netT <= 0 && f.blindT <= 0) vanish(f);
+    if (HUMAN[f.role] && left() === 1 && f.aplomb <= f.max * (scene.ease ? 0.2 : FAIR.lastStand)) { down(f, o.dirX, o.dirZ, true); return 'down'; }
     return shield ? 'blocked' : weak ? 'weak' : 'hit';
   }
   function net(f) {
@@ -653,7 +673,7 @@ export function createFoes(g, opts = {}) {
     if (f.role === 'cornet') { f.netAt ||= { matrixWorld: new THREE.Matrix4() }; f.netAt.matrixWorld.setPosition(f.pos.x, f.pos.y - 0.4, f.pos.z); fx.net?.(f.netAt, f.pos.x, f.pos.y - 0.4, f.pos.z, 0.6, 6); down(f, 0, 0); return 0; }
     if (f.role === 'grand') { if (!f.clock.force(ROLES.grand.open + sec * 0.5)) return 0; fx.net?.(null, f.pos.x, f.pos.y, f.pos.z, 3.1, sec + 1); play('metro_open', f); emit('arms:foe', { kind: 'net', role: f.role, left: left() }); return sec; }
     tokens.free(f.id); f.warn = 0; f.netT = sec; f.cover = -1;
-    fx.net?.(f.ch ? f.ch.group : null, f.pos.x, f.pos.y, f.pos.z, f.kind === 'robot' ? 1.15 : 0.6, sec, f.kind === 'robot' ? 0 : 1.6 * f.ch.scale); // (à sa taille : il enveloppe le bonnet et tombe jusqu'aux chaussons)
+    fx.net?.(f.ch ? f.ch.group : null, f.pos.x, f.pos.y, f.pos.z, f.kind === 'robot' ? 1.15 : 0.66, sec, f.kind === 'robot' ? 0 : 2.2 * f.ch.scale); // (à sa taille : il enveloppe le bonnet et tombe jusqu'aux chaussons)
     if (f.role === 'metronome') { f.shut = sec; setState(f, 'vent'); } else setState(f, 'net');
     say(f, 'net', 'surprised', rnd() < 0.6); emit('arms:foe', { kind: 'net', role: f.role, left: left() });
     return sec;
@@ -687,7 +707,7 @@ export function createFoes(g, opts = {}) {
   /** Pose du personnage selon l'état. */
   function animate(f, dt) {
     const ch = f.ch, st = f.state; let a = 'idle', aim = 0, pitch = 0, hold = 0, sp = f.sp;
-    if (f.up && f.netT > 0) { a = 'cower'; sp = 0; } else if (st === 'blind') { a = 'wipe'; sp = 0; } else if (st === 'giveup') { a = 'surrender'; sp = 0; } else if (st === 'down') { a = f.t < 0.6 ? 'stumble' : 'snore'; sp = 0; } else if (st === 'dizzy') { a = 'stumble'; sp = 0; } else {
+    if (f.up && f.netT > 0) sp = 0; /* droit, bras le long du corps : tout tient dans le filet */ else if (st === 'blind') { a = 'wipe'; sp = 0; } else if (st === 'giveup') { a = 'surrender'; sp = 0; } else if (st === 'down') { a = f.t < 0.6 ? 'stumble' : 'snore'; sp = 0; } else if (st === 'dizzy') { a = 'stumble'; sp = 0; } else {
       const still = sp < 0.35;
       if (st === 'aim' || st === 'shoot' || st === 'bump') {
         a = 'aim'; aim = 1; sp = 0;
@@ -711,13 +731,18 @@ export function createFoes(g, opts = {}) {
     f.eye += (w - f.eye) * Math.min(1, dt * 26);
     return f.eye;
   }
+  /** Scène de victoire : ce voleur est-il entre la caméra et le joueur, ou collé à l'un des deux ? */
+  function inShot(f, cp) {
+    const dx = T.x - cp.x, dz = T.z - cp.z, L = dx * dx + dz * dz || 1, u = clamp(((f.pos.x - cp.x) * dx + (f.pos.z - cp.z) * dz) / L, 0, 1), ex = f.pos.x - cp.x - dx * u, ez = f.pos.z - cp.z - dz * u;
+    return ex * ex + ez * ez < 1.3 * 1.3 * f.scale * f.scale;
+  }
   const JAR_ON = [0.62, 1.45, 0.02], ORANGE = [1.7, 0.36, 0.02];
   function draw(f, dt) {
     const V = vis; f.squash = Math.max(0, (f.squash || 0) - dt);
     f.pop = Math.min(1, f.pop + dt * 4.5);
     // entre la caméra et le joueur : il s'efface au lieu de remplir l'image
     const cp = ctx.camera.position, cdx = cp.x - f.pos.x, cdy = cp.y - f.pos.y - f.hy - (f.kind === 'fly' ? 0 : 1.2 * f.scale), cdz = cp.z - f.pos.z, lim = f.kind === 'human' ? 1.35 : 0.9 * f.scale;
-    f.clear += ((cdx * cdx + cdz * cdz < lim * lim && Math.abs(cdy) < 1.3 * f.scale ? 0.001 : 1) - f.clear) * Math.min(1, dt * 14);
+    f.clear += (((cdx * cdx + cdz * cdz < lim * lim && Math.abs(cdy) < 1.3 * f.scale) || (show && inShot(f, cp)) ? 0.001 : 1) - f.clear) * Math.min(1, dt * 14);
     const inS = f.pop < 1 ? sm(f.pop) * (1 + 0.25 * Math.sin(f.pop * Math.PI)) : 1, k = f.gone ? Math.max(0, 1 - f.gone) * (1 + 0.4 * Math.sin(Math.min(1, f.gone) * Math.PI)) : inS * f.clear;
     const sq = f.squash > 0 ? Math.sin((f.squash / 0.4) * Math.PI) * 0.16 : 0;
     if (f.turn && Number.isFinite(f.yawTo)) f.yaw += wrap(f.yawTo - f.yaw) * Math.min(1, dt * f.turn);
@@ -744,10 +769,12 @@ export function createFoes(g, opts = {}) {
       const lv = f.noteT > 0 || f.up ? 1 : 0.1; _m2.makeTranslation(JAR.x, JAR.y, JAR.z).premultiply(_m); V.put('jar', _m2, lv < 1 ? 0.16 : jr, lv < 1 ? 0.2 : jg, lv < 1 ? 0.24 : jb);
       if (!S) for (let i = 0; i < 2; i++) { boneMat(f, i ? BONE.FTR : BONE.FTL, i ? f.body.kFTR : f.body.kFTL); _m2.makeTranslation(i ? 0.09 : -0.09, 0, 0).premultiply(_m); V.put('slipper', _m2); }
       // outil en main : dirigé par la visée, sinon pendu au bras
-      const H = B[BONE.HR].matrixWorld; _p.set(0, -0.075, 0).applyMatrix4(H); H.decompose(_v, _q, _s);
-      _e.set(-Math.PI / 2, 0, 0); _q.multiply(_q2.setFromEuler(_e));
+      const H = B[BONE.HR].matrixWorld; _p.set(PALM[0], PALM[1], PALM[2]).applyMatrix4(H); H.decompose(_v, _q, _s);
+      // au repos il pend à côté de la jambe, jamais au travers : écarté, incliné vers l'extérieur, l'oreiller sur sa tranche
+      const lax = 1 - f.aimW, cy = Math.cos(f.yaw), sy = Math.sin(f.yaw), away = f.state === 'giveup' ? 0 : 0.03 * k * lax; _p.x += cy * away; _p.z -= sy * away;
+      _e.set(-Math.PI / 2, 0, S ? 0 : Math.PI / 2, 'XYZ'); _q.multiply(_q2.setFromEuler(_e)); _e.order = 'YXZ'; _q.premultiply(_q2.setFromAxisAngle(_v.set(sy, 0, cy), S ? 0.3 : 0.24));
       if (f.aimW > 0.01) { _e.set(f.pitch, f.yaw, 0); _q.slerp(_q2.setFromEuler(_e), f.aimW); }
-      if (f.state === 'giveup') { _q.set(0, 0, 0, 1); _s.setScalar(k); _m.compose(_p, _q, _s); V.put('flag', _m); } else if (f.state === 'down' && S) { /* il a lâché son klaxon */ } else {
+      if (f.state === 'giveup') { _q.set(0, 0, 0, 1); _s.setScalar(k); _m.compose(_p, _q, _s); V.put('flag', _m); } else if ((f.state === 'down' && S) || f.netT > 0 || f.blindT > 0) { /* endormi, pris au filet ou aveuglé : il a lâché son accessoire */ } else {
         _s.setScalar(k * (S ? 1 + 0.25 * f.warn * Math.abs(Math.sin(f.t * 30)) * 0.3 : 1)); _m.compose(_p, _q, _s); V.put(S ? 'horn' : 'pillow', _m);
         if (S && f.warn > 0) { _v.set(0, 0, -0.45).applyMatrix4(_m); const r = 0.03 + 0.12 * f.warn; _m2.makeScale(r, r, r).setPosition(_v); V.put('charge', _m2, ORANGE[0] * (0.6 + f.warn), ORANGE[1] * (0.6 + f.warn), ORANGE[2]); }
       }
@@ -798,6 +825,8 @@ export function createFoes(g, opts = {}) {
     }
   }
 
+  ctx.bus?.on?.('arms:finale', () => { show = on; });
+
   // ---------------------------------------------------------------------------------------------- façade
   const api = {
     list, boss,
@@ -805,7 +834,7 @@ export function createFoes(g, opts = {}) {
     prepare(sc) { ensure(); waiting.length = 0; const need = {}; for (const w of sc.w) for (const r in w) if (r !== 'at') need[r] = Math.min(live, Math.max(need[r] || 0, w[r])); for (const r in need) for (let i = pools[r].length; i < need[r]; i++) waiting.push(r); },
     begin(sc, ar) {
       api.clear(); ensure();
-      scene = sc; arena = ar; waves = createWaves(sc.w, live); total = waves.total; beaten = 0; upCount = 0; on = true; spawnT = 0.15; hushT = 0; sayT = 1; waveNo = 0; lastSaid = false; bow = 0;
+      scene = sc; arena = ar; waves = createWaves(sc.w, live); total = waves.total; beaten = 0; upCount = 0; on = true; spawnT = 0.15; hushT = 0; sayT = 1; waveNo = 0; lastSaid = false; backT = -9; bow = 0; show = false;
       tokens.max = sc.ease ? 1 : FAIR.shooters; arena.setK?.(0);
       api.prepare(sc);
     },
@@ -822,7 +851,7 @@ export function createFoes(g, opts = {}) {
       if (waves.advance(upCount) >= 0) { const w = waveInfo(); emit('arms:wave', { i: waveNo++, n: w.n, boss: w.boss }); spawnT = Math.max(spawnT, waveNo > 1 ? 0.9 : 0.15); }
       if (spawnT <= 0) { const r = waves.pull(upCount); if (r) { spawn(r); spawnT = 0.33; } }
       visAttackers = 0; for (const f of list) if (f.up && f.warn > 0 && f.seen) visAttackers++;
-      if (!lastSaid && left() === 1 && total > 2) for (const f of list) if (f.up && HUMAN[f.role] && f.state !== 'enter') { lastSaid = true; if (f.how !== 'back') say(f, 'last', 'worried', true); }
+      if (!lastSaid && left() === 1 && total > 2 && now - backT > 4) for (const f of list) if (f.up && HUMAN[f.role] && f.state !== 'enter') { lastSaid = true; say(f, 'last', 'worried', true); }
       for (let i = list.length - 1; i >= 0; i--) {
         const f = list[i]; f.t += dt; f.turn = 0; f.moved = false; f.yawTo = NaN;
         f.seen = inView(f.chest.x, f.chest.y, f.chest.z); f.off = f.seen ? 0 : f.off + dt;

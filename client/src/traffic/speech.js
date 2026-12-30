@@ -75,7 +75,7 @@ export function createSpeech(ctx, n = 6) {
     sprite.name = 'bulle:passant'; sprite.renderOrder = 26; sprite.center.set(0.5, 0); sprite.visible = false; sprite.frustumCulled = false;
     sprite.castShadow = false; sprite.receiveShadow = false;
     root.add(sprite);
-    slots.push({ sprite, mat, tex, g: canvas.getContext('2d'), t: -1, obj: null, x: 0, y: 0, z: 0, text: '', mood: '', life: LIFE, k: 1, alpha: 1 });
+    slots.push({ sprite, mat, tex, g: canvas.getContext('2d'), t: -1, obj: null, key: null, x: 0, y: 0, z: 0, text: '', mood: '', life: LIFE, k: 1, alpha: 1 });
   }
   let count = 0;
   const _w = new THREE.Vector3();
@@ -89,7 +89,7 @@ export function createSpeech(ctx, n = 6) {
     sprite.scale.set(h * (W / H), h, 1); sprite.updateMatrix(); sprite.matrixWorld.copy(sprite.matrix);
   }
   for (const s of slots) s.sprite.onBeforeRender = (r, sc, cam) => { if (cam?.isPerspectiveCamera) size(s, cam); };
-  const free = (s) => { if (s.t >= 0) count--; s.t = -1; s.obj = null; s.sprite.visible = false; };
+  const free = (s) => { if (s.t >= 0) count--; s.t = -1; s.obj = s.key = null; s.sprite.visible = false; };
 
   return {
     /** Affiche `text` au-dessus de la cible (groupe d'un piéton, ou point {x, y, z} au sol) pendant 2,2 s. */
@@ -97,12 +97,12 @@ export function createSpeech(ctx, n = 6) {
       if (!target || !text) return false;
       const isObj = !!target.isObject3D;
       let s = null;
-      if (isObj) for (const q of slots) if (q.t >= 0 && q.obj === target) { s = q; break; } // même piéton : sa bulle est remplacée
+      for (const q of slots) if (q.t >= 0 && (isObj ? q.obj : q.key) === target) { s = q; break; } // même piéton, ou même point gardé par l'appelant : sa bulle est remplacée
       if (!s) for (const q of slots) if (q.t < 0) { s = q; break; }
       if (!s) { s = slots[0]; for (const q of slots) if (q.t > s.t) s = q; }                  // toutes prises : la plus ancienne
       if (!s) return false;
       if (s.t < 0) count++;
-      s.t = 0; s.obj = isObj ? target : null;
+      s.t = 0; s.obj = isObj ? target : null; s.key = isObj ? null : target;
       const p = isObj ? target.position : target;
       s.x = +p.x || 0; s.y = +p.y || 0; s.z = +p.z || 0;
       if (s.text !== text || s.mood !== mood) { draw(s.g, String(text), mood); s.tex.needsUpdate = true; s.text = text; s.mood = mood; }

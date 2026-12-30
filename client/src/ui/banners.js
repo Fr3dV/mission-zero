@@ -46,7 +46,9 @@ export function createBanners(ctx, env) {
   }
   function hold(ms) {
     clearTimeout(holdT);
-    holdT = setTimeout(() => { holdT = 0; for (const b of held.splice(0)) { b.tq = now(); if (!cur) show(b); else { waiting.push(b); plan(); } } }, ms);
+    holdT = setTimeout(() => { holdT = 0; if (ctx.arms?.lingering && !C.on) { hold(1000); return; } // (endormis encore là : on les regarde d'abord)
+      const L0 = held.findIndex((w) => /^start:/.test(w.tag || '')); if (L0 > 0) held.unshift(held.splice(L0, 1)[0]);
+      for (const b of held.splice(0)) { b.tq = now(); if (!cur) show(b); else { waiting.push(b); plan(); } } }, ms);
   }
   bus.on('arms:finale', (e) => hold((Number(e?.sec) || 4) * 1000 + 10000)); // (mission:end le raccourcit ou le prolonge : voir showAgentCard)
   function drop(i) { waiting.splice(i, 1); stats.dropped++; }
@@ -112,7 +114,8 @@ export function createBanners(ctx, env) {
     const m = p?.mission || MIS.MISSION_BY_ID?.[p?.id];
     if (!m?.title) return;
     // mission vedette encore à faire : gain affiché doublé, comme dans l'encart objectif, le Carnet et le téléphone
-    push({ kind: 'info', eyebrow: 'C’est parti', title: m.title, sub: m.reward > 0 ? `+${zc(starReward(store.journal, m.id ?? p?.id, m.reward))}` : '', ms: 2200, tag: `start:${m.id ?? p?.id}` });
+    const pay = Number.isFinite(p?.pay) ? p.pay : m.reward, encore = pay < m.reward; // (rejouée : le gain réduit, tel qu'il sera versé)
+    push({ kind: 'info', eyebrow: encore ? 'On rejoue !' : 'C’est parti', title: m.title, sub: pay > 0 ? `+${zc(encore ? pay : starReward(store.journal, m.id ?? p?.id, pay))}` : '', ms: 2200, tag: `start:${m.id ?? p?.id}` });
   });
   // Refus du serveur (délai, niveau) : la carte « Mission refusée » ne cohabite pas avec le « C'est parti » de la même mission.
   bus.on('mission:end', (e) => { if (e?.outcome === 'refused' && e.id != null) cancel(`start:${e.id}`); });
@@ -252,7 +255,7 @@ export function createBanners(ctx, env) {
     if (e.level) env.setLevel?.(e.level);
     L.forEach((m, i) => { if (m.got) medalT.push(setTimeout(() => { try { ctx.audio?.play?.('sound_back', { pitch: 0.95 + i * 0.2, volume: 0.8 }); } catch { /* sans son */ } }, 520 + i * 420)); });
     card.replaceChildren(); card.className = 'mz-endcard is-away';
-    C.on = true; C.left = 11; C.t0 = now(); C.slim = false; C.id = e.id ?? null;
+    C.on = true; C.left = 22; C.t0 = now(); C.slim = false; C.id = e.id ?? null;
     hold(30000); // (levé dès que la carte se replie : dropBig)
     env.onCard?.(true);
   }
@@ -351,7 +354,7 @@ export function createBanners(ctx, env) {
       tick(dt, speed) {
         if (!C.on) return;
         C.left -= dt;
-        if (C.left <= 0) { closeCard(); return; }
+        if (C.left <= 0 || (big && speed > 2 && C.left < 11)) { closeCard(); return; } // (carte d'agent : 11 s au moins, puis jusqu'au premier pas)
         if (!C.slim && !big && speed > 5 && now() - C.t0 > FOLD_MS) { C.slim = true; card.classList.add('is-slim'); }
       },
     },

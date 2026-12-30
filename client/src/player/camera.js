@@ -40,6 +40,7 @@ const ORBIT_MIN = 3.4;                     // m : distance minimale de la camér
 
 // visée d'épaule : distance, côté, hauteur, champ — en paysage puis en portrait
 const SH_WIDE = [1.9, 0.55, 0.15, 48], SH_TALL = [2.6, 0.35, 0.2, 62], SH_TALL_ASPECT = 0.8;
+const SH_LIFT = 0.42; // m : hauteur gagnée dos au mur
 const SH_SENS = 0.6, SH_MIN_SIDE = 0.18, EYE_STAND = 1.55, DEG = Math.PI / 180;
 
 export function createCameraRig(ctx, player, input) {
@@ -119,7 +120,7 @@ export function createCameraRig(ctx, player, input) {
     assist: { yaw: 0, pitch: 0, slow: 1 },
     fade: 1,
     /** Replace instantanément la caméra derrière le joueur. */
-    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; aimS = 0; A.t = 0; A.set = false; rcP = rcY = 0; eyeS = 0; shLim = 1; },
+    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; aimS = 0; A.t = 0; A.set = false; rcP = rcY = 0; eyeS = 0; shLim = 1; shUp = 0; },
     /** Démarre un fondu depuis la position actuelle (changement de mode). */
     transition() { blend = 0; fromPos.copy(camera.position); fromLook.copy(look); },
     update,
@@ -135,7 +136,7 @@ export function createCameraRig(ctx, player, input) {
   let aimS = 0;
   const UP = new V3(0, 1, 0);
   let thinOk = false; // les obstacles minces ne comptent pas (arme sortie, à pied)
-  let shT = 0, shS = 0, shSeen = 0, shAuto = 0, shAutoT = 0, sideS = 1, rcP = 0, rcY = 0, eyeS = 0, shLim = 1, latS = 0.55, shFov = 48, shRel = 0;
+  let shT = 0, shS = 0, shSeen = 0, shAuto = 0, shAutoT = 0, sideS = 1, rcP = 0, rcY = 0, eyeS = 0, shLim = 1, latS = 0.55, shFov = 48, shRel = 0, shUp = 0;
   const shWant = new V3();
   const A = { x: 0, y: 0, z: 0, t: 0, yaw: 0, pitch: AIM_PITCH, set: false, vx: 0, vz: 0, hides: null };
 
@@ -299,7 +300,9 @@ export function createCameraRig(ctx, player, input) {
         if (shAutoT <= 0) {
           shAutoT = 0.15;
           const mine = roomAt(rig.side, S, rx, rz, py, dx, dy, dz);
-          if (shAuto === 0) { if (mine < 0.9 && roomAt(-rig.side, S, rx, rz, py, dx, dy, dz) > 1.4) { shAuto = 1; shAutoT = 0.9; } } else if (mine > 1.6 || roomAt(-rig.side, S, rx, rz, py, dx, dy, dz) < 0.9) { shAuto = 0; shAutoT = 0.9; } // (une fois passée d'un côté, elle y reste un moment)
+          const other = roomAt(-rig.side, S, rx, rz, py, dx, dy, dz);
+          if (shAuto === 0) { if (mine < 0.9 && other > 1.4) { shAuto = 1; shAutoT = 0.9; } }
+          else if (mine > 1.6 || (other < 0.9 && mine > other + 0.5)) { shAuto = 0; shAutoT = 0.9; } // dos au mur, les deux côtés bouchés : on reste où l'on est
         }
         sideS = damp(sideS, shAuto ? -rig.side : rig.side, 9, dt);
         // d'abord de côté, puis en arrière : quand un mur raccourcit le recul, la caméra garde son décalage d'épaule et la tête
@@ -311,15 +314,22 @@ export function createCameraRig(ctx, player, input) {
         const f = freeAlong(ox, py, oz, dx, dy, dz, S[0], 0.12) / S[0];
         shLim = f < shLim ? Math.min(f + 0.25, shLim + (f - shLim) * soft) : Math.min(f, shLim + 2.2 * dt);
         const e = shS * shS * (3 - 2 * shS);
-        shWant.set(ox + dx * S[0] * shLim, py + dy * S[0] * shLim, oz + dz * S[0] * shLim);
+        // dos au mur (ou coincée dans un angle), la caméra monte : elle regarde par-dessus la tête au lieu de se coller à la nuque
+        const kb = clamp((1.3 - S[0] * shLim) / 0.8, 0, 1), ks = clamp(1 - latS / S[1], 0, 1) * 0.6, k = Math.max(kb, ks);
+        const up = k > 0 ? Math.min(SH_LIFT * k * (2 - k), freeAlong(ox, py, oz, 0, 1, 0, SH_LIFT + 0.3, 0) - 0.25) : 0;
+        shUp = up < shUp ? Math.max(0, shUp + (up - shUp) * soft) : shUp + (up - shUp) * (1 - Math.exp(-26 * dt));
+        shWant.set(ox + dx * S[0] * shLim, py + dy * S[0] * shLim + shUp, oz + dz * S[0] * shLim);
         want.lerp(shWant, e);
         shWant.set(want.x - dx * 10, want.y - dy * 10, want.z - dz * 10);
         look.lerp(shWant, e);
-        // personnage estompé seulement s'il gêne vraiment : caméra très proche ET presque dans son axe
-        const bx = want.x - target.x, bz = want.z - target.z, back = bx * Math.sin(rig.yaw) + bz * Math.cos(rig.yaw), off = Math.abs(bx * rx + bz * rz);
-        rig.fade = 1 - e * (1 - clamp(Math.max((back - 0.35) / 0.6, (off - 0.3) / 0.15 - 0.4), 0.14, 1));
+        // personnage estompé seulement s'il couvre le réticule : tête à moins de 0,3 m de l'axe, devant la caméra
+        const hx = target.x - want.x, hy = target.y + 0.12 - want.y, hz = target.z - want.z, b = -(hx * dx + hy * dy + hz * dz);
+        const perp = Math.sqrt(Math.max(0, hx * hx + hy * hy + hz * hz - b * b));
+        // (sans viser, seulement si la caméra le touche presque : à 3 m, il reste entier)
+        const veil = Math.max(clamp((shS - 0.7) / 0.25, 0, 1), clamp((2 - Math.sqrt(hx * hx + hy * hy + hz * hz)) / 0.5, 0, 1));
+        rig.fade = b < -0.15 ? 1 : 1 - e * veil * (1 - clamp((perp - 0.17) / 0.14, 0.14, 1));
         shFov = S[3];
-      } else { shLim = 1; latS = 0.55; sideS = rig.side; shAuto = 0; thinOk = false; }
+      } else { shLim = 1; shUp = 0; latS = 0.55; sideS = rig.side; shAuto = 0; thinOk = false; }
       fovTarget = BASE_FOV + (gl ? 8 * fxScale() : player.speed > 4.5 ? 4 : 0); // effets coupés : aucun changement de champ en vol
       if (shS > 0) fovTarget += (shFov - (shT > 0.9 ? 8 * clamp(rig.tight || 0, 0, 1) : 0) - fovTarget) * (shT > 0 ? 1 : shS); // (cible lointaine sous le réticule : l'image se resserre encore)
       aimS = 0; A.t = 0; A.set = false;

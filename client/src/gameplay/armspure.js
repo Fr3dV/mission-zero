@@ -124,6 +124,14 @@ export function missDistance(ox, oy, oz, dx, dy, dz, len, x, y, z) {
   if (h > 3 || h < -1.5) return Infinity;
   return Math.hypot(ox + dx * t - x, oz + dz * t - z);
 }
+/** Portée du risque pour un passant : jusqu'à la cible touchée ; sans cible, seulement près du tireur (jamais l'arrière-plan). */
+export const NEAR_REACH = 12;
+export const riskLen = (len, hit) => (hit ? len : Math.min(len, NEAR_REACH));
+/** Le tir passe-t-il à moins de r d'un passant placé AVANT l'arrivée (len) ? Derrière la cible, il ne risque rien. */
+export function grazes(ox, oy, oz, dx, dy, dz, len, x, y, z, r) {
+  const A = dx * dx + dz * dz; if (A > 1e-9 && ((x - ox) * dx + (z - oz) * dz) / A > len) return false;
+  return missDistance(ox, oy, oz, dx, dy, dz, len, x, y, z) < r;
+}
 
 // ------------------------------------------------------------------------------------------------ aplomb
 /** Dégâts reçus selon le nombre de fois où le joueur a été sonné dans l'étape : on l'aide, sans le dire. */
@@ -137,6 +145,8 @@ export function regenStep(aplomb, sinceHurt, dt, P = PLAYER) {
 // ------------------------------------------------------------------------------------------------ médailles
 /** Précision (0..1) à la Pichenette ; sans aucun tir, elle vaut 1 (tout au filet et au pinceau : bien joué aussi). */
 export const accuracy = (r) => (r.shots > 0 ? Math.min(1, r.hits / r.shots) : 1);
+/** Précision affichée, en % arrondi par défaut : jamais « 60 % » sous une médaille à 6 sur 10 manquée de peu. */
+export const accPct = (r) => Math.floor(accuracy(r) * 100 + 1e-6);
 export const EYE_GOAL = 0.6;
 /** La troisième médaille est un tour de force, propre à chaque mission : `stat` = compteur du compte rendu, `goal` = à atteindre. */
 export const STUNTS = {
@@ -147,7 +157,7 @@ export const STUNTS = {
 };
 /** Les trois médailles d'un compte rendu { near, shots, hits, foes, nets, combo, jumps, blinds } de la mission `id` : { id, label, ask (à faire), mine (fait), got }. */
 export function medalsOf(r, id = 'bbp_la') {
-  const S = STUNTS[id] || STUNTS.bbp_la, n = +r[S.stat] || 0, acc = Math.round(accuracy(r) * 100);
+  const S = STUNTS[id] || STUNTS.bbp_la, n = +r[S.stat] || 0, acc = accPct(r);
   return [
     { id: 'calm', label: 'Sang-froid', ask: 'Aucun passant frôlé', mine: r.near ? `${r.near} frôlé${r.near > 1 ? 's' : ''}` : 'aucun', got: !r.near },
     { id: 'eye', label: 'Œil vif', ask: `${EYE_GOAL * 10} tirs sur 10 au but`, mine: `vous : ${acc} %`, got: r.foes > 0 && accuracy(r) >= EYE_GOAL },
@@ -158,7 +168,7 @@ export function medalsOf(r, id = 'bbp_la') {
 export function mergeBest(old, medals, run = null) {
   const o = old && typeof old === 'object' ? old : {}, r = { calm: +!!o.calm, eye: +!!o.eye, stunt: +!!o.stunt, n: (+o.n || 0) + 1 };
   for (const m of medals) if (m.got) r[m.id] = 1;
-  if (run) { r.acc = Math.max(+o.acc || 0, Math.round(accuracy(run) * 100)); r.sec = Math.min(+o.sec || Infinity, +run.sec || Infinity); }
+  if (run) { r.acc = Math.max(+o.acc || 0, accPct(run)); r.sec = Math.min(+o.sec || Infinity, +run.sec || Infinity); }
   return r;
 }
 /** Les trois médailles d'une même mission sont-elles gagnées ? */

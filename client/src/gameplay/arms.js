@@ -15,18 +15,20 @@
 //    ou une scène de secours, si : outil verrouillé, chargeur intact.
 //  - p.armed (créé par le lot A) reçoit aussi reload (0..1, −1 aucun) et long (0..1) pour la pose des bras.
 //  - tip() rend le conseil du moment { text, sub, chip } pour l'invite à l'écran (gameplay/index.js), ou null.
-import { TOOLS, PLAYER, ASSIST, loadoutAt } from '@shared/arms.js';
+import { TOOLS, PLAYER, ASSIST, GRIPS, loadoutAt } from '@shared/arms.js';
 import * as FOES from '@shared/foes.js';
 import { rayVehicles } from '../core/collision.js';
-import { createTool } from './armsmodels.js';
+import { nearFade, isThin } from '../core/nearfade.js';
+import { createTool, seat } from './armsmodels.js';
 import { createArmsFx } from './armsfx.js';
 import { createNotes } from './armsnotes.js';
 import { wearSlippers } from './foesmodels.js';
-import { wrap, clamp, damp, createMag, tryFire, startReload, stepMag, spreadOf, deviate, damageAt, recoilOf, flyStep, lobPitch, rayCylinder, missDistance, mercy, regenStep, medalsOf, mergeBest, complete, accuracy, aimError, magnet, remainingText } from './armspure.js';
+import { wrap, clamp, damp, createMag, tryFire, startReload, stepMag, spreadOf, deviate, damageAt, recoilOf, flyStep, lobPitch, rayCylinder, missDistance, grazes, riskLen, mercy, regenStep, medalsOf, mergeBest, complete, accPct, aimError, magnet, remainingText } from './armspure.js';
 
-const DEG = Math.PI / 180, FIRE_MEMO = 0.12, RETICLE_DT = 1 / 15, BONE_HR = 10, PALM = 0.075;
+const DEG = Math.PI / 180, FIRE_MEMO = 0.12, RETICLE_DT = 1 / 15, BONE_HR = 10;
 const REACH = 230, BREATH = 1.7, FINALE = 3.6, GALA = 6.6, SLOW_SEC = 0.5, LINGER = 16, CHEER = 10, SLOW_K = 0.28;
 const KO_VEIL = 1.3, KO_BACK = 1.65, EVENT_SAFE = 9, EVENT_CORE = 4, BEACON_SAFE = 4.5, NET_MAX = 4, NET_WIDE = 1.9, BALL_MAX = 40;
+const FADED_M = 2.7; // un tronc plus près de la caméra est estompé (world/vegetation.js : de 2,3 à 3,1 m)
 const WOODY = { tree: 1, banc: 1, kiosque: 1, cover: 1, terrasse: 1 }, METAL = { lamp: 1, feu: 1, metro: 1, morris: 1, vehicle: 1, tram: 1 };
 
 export function createArms(g, { createFoes, createArena } = {}) {
@@ -83,10 +85,21 @@ export function createArms(g, { createFoes, createArena } = {}) {
       prev = t;
     }
   }
+  /** Décor touché (cOut), sans les troncs estompés devant la caméra d'épaule : ce qui se voit au travers se touche au travers. */
+  function solidRay(ox, oy, oz, dx, dy, dz, max) {
+    let from = 0;
+    for (let i = 0; i < 4; i++) {
+      if (!collision.ray(ox + dx * from, oy + dy * from, oz + dz * from, dx, dy, dz, max - from, cOut)) return false;
+      const s = cOut.shape, c = ctx.camera.position; cOut.t += from;
+      if (nearFade.value < 0.5 || cOut.tag !== 'tree' || !isThin(s) || Math.hypot(s.x - c.x, s.z - c.z) > FADED_M) return true;
+      from = cOut.t + 0.02; if (from >= max) return false; // (un départ à l'intérieur d'une forme l'ignore)
+    }
+    return false;
+  }
   /** Premier obstacle (décor, sol, véhicule, adversaire) ; écrit r. */
   function cast(ox, oy, oz, dx, dy, dz, max, r, noFoe) {
     r.t = max; r.kind = 'none'; r.foe = null; r.part = 'body'; r.nx = -dx; r.ny = -dy; r.nz = -dz; r.tag = '';
-    if (collision.ray(ox, oy, oz, dx, dy, dz, r.t, cOut)) {
+    if (solidRay(ox, oy, oz, dx, dy, dz, r.t)) {
       const s = cOut.shape; r.t = cOut.t; r.kind = 'wall'; r.tag = cOut.tag;
       if (cOut.ax === 2) { r.nx = r.nz = 0; r.ny = dy > 0 ? -1 : 1; } else if (s.kind === 'circle') { const x = ox + dx * r.t - s.x, z = oz + dz * r.t - s.z, l = Math.hypot(x, z) || 1; r.nx = x / l; r.nz = z / l; r.ny = 0; } else {
         let x = cOut.ax ? s.sin : s.cos, z = cOut.ax ? s.cos : -s.sin; if (x * dx + z * dz > 0) { x = -x; z = -z; } r.nx = x; r.nz = z; r.ny = 0;
@@ -119,10 +132,10 @@ export function createArms(g, { createFoes, createArena } = {}) {
     return false;
   }
   /** Un tir qui frôle un passant : un avertissement, puis la médaille Sang-froid s'en va. Un autre joueur : seulement à moins de 1 m, une fois. */
-  function checkNear(ox, oy, oz, dx, dy, dz, len) {
+  function checkNear(ox, oy, oz, dx, dy, dz, len, onFoe) {
     if (!M || M.rep.near) return;
-    const L = ctx.traffic?.pedestrians; let hit = false;
-    if (L) for (let i = 0; i < L.length && !hit; i++) { const q = L[i]; if (q.active !== false && missDistance(ox, oy, oz, dx, dy, dz, len, q.x, q.y, q.z) < PLAYER.nearMiss) hit = true; }
+    const L = ctx.traffic?.pedestrians, risk = riskLen(len, onFoe); let hit = false;
+    if (L) for (let i = 0; i < L.length && !hit; i++) { const q = L[i]; if (q.active !== false && grazes(ox, oy, oz, dx, dy, dz, risk, q.x, q.y, q.z, PLAYER.nearMiss)) hit = true; }
     let friend = false;
     const N = ctx.net?.players;
     if (N && !hit && !M.friend) for (const q of N.values()) { if (q.seen === false || q.shown === false || !Number.isFinite(q.x) || (!q.x && !q.z)) continue; if (missDistance(ox, oy, oz, dx, dy, dz, len, q.x, q.y || 0, q.z) < 1) { friend = true; break; } }
@@ -171,9 +184,9 @@ export function createArms(g, { createFoes, createArena } = {}) {
     const p = player(), ch = p?.character;
     if (!model || !ch?.bones) return;
     const hand = ch.bones[BONE_HR];
-    if (heldBy !== ch || model.group.parent !== hand) { hand.add(model.group); heldBy = ch; model.group.position.set(0, -PALM, 0); }
-    popT = Math.min(1, popT + dt / 0.2);
-    const s = (tool.id === 'pichenette' ? 1.18 : 1) / (ch.scale || 1) * (popT < 1 ? 0.35 + 0.65 * popT + 0.35 * Math.sin(popT * Math.PI) * popT : 1); model.group.scale.setScalar(s);
+    if (heldBy !== ch || model.group.parent !== hand) { hand.add(model.group); heldBy = ch; }
+    popT = Math.min(1, popT + dt / 0.2); model.group.visible = !(p.camera?.fade < 0.6); // corps estompé : l'outil ne flotte pas seul devant la caméra
+    const s = GRIPS[tool.id].size / (ch.scale || 1) * (popT < 1 ? 0.35 + 0.65 * popT + 0.35 * Math.sin(popT * Math.PI) * popT : 1); model.group.scale.setScalar(s);
     hand.updateWorldMatrix(true, false);
     hand.getWorldQuaternion(qHand); _v.setFromMatrixPosition(hand.matrixWorld);
     // direction de l'outil : vers le point sous le réticule (à 6 m au moins, pour ne pas loucher)
@@ -182,7 +195,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
     _w.normalize(); mL.lookAt(ZERO, _w, YA); qAim.setFromRotationMatrix(mL);
     qRest.setFromAxisAngle(YA, p.yaw + 0.12).multiply(qx.setFromAxisAngle(XA, tool.id === 'pichenette' ? -0.28 : -0.14));
     const k = Number.isFinite(ch.aimWeight) ? ch.aimWeight : aimK;
-    qRest.slerp(qAim, k * k * (3 - 2 * k)); model.group.quaternion.copy(qHand.invert().multiply(qRest));
+    qRest.slerp(qAim, k * k * (3 - 2 * k)); if (ch.toolTurn) qRest.multiply(ch.toolTurn); model.group.quaternion.copy(qHand.invert().multiply(qRest)); seat(model);
     const m = mags[tool.id]; model.setReload(m.reloadK); if (m.reloadK < 0) model.setCharge(m.ammo / tool.mag);
     model.update(dt);
   }
@@ -261,7 +274,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
     bus.emit('arms:fire', { tool: tool.id, x: _mz.x, y: _mz.y, z: _mz.z });
     if (T - lastAlarm > 2) { lastAlarm = T; try { ctx.traffic?.alarm?.(p.pos.x, p.pos.z, 1, true, p.pos.y); } catch { /* sans piétons */ } }
     if (aimK > 0.5) did('aim');
-    if (tool.id !== 'pichenette') did(tool.id);
+    if (tool.id === 'epuisette') did('epuisette'); // (le Barbouilleur est appris quand un voleur est aveuglé, pas au premier tir)
     if (m.ammo <= 0) reload(true);
   }
   function fireRay() {
@@ -276,7 +289,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
       const l = Math.hypot(x - _sh.x, y - _sh.y, z - _sh.z), k = R2.t / l; x = _sh.x + (x - _sh.x) * k; y = _sh.y + (y - _sh.y) * k; z = _sh.z + (z - _sh.z) * k; r = R2;
     }
     fx.tracer(_mz.x, _mz.y, _mz.z, x, y, z, tool.color);
-    checkNear(_sh.x, _sh.y, _sh.z, D.x, D.y, D.z, R.t);
+    checkNear(_sh.x, _sh.y, _sh.z, D.x, D.y, D.z, R.t, R.kind === 'foe');
     if (r.kind === 'foe') { if (rep) rep.hits++; strike(r.foe, r.part, damageAt(tool, R.t, r.part === 'weak'), x, y, z, D.x, D.z); } else if (r.kind !== 'none') { fx.impact(x, y, z, r.nx, r.ny, r.nz, matOf(r)); snd('arms_wall', { x, z, volume: 0.5, kind: matOf(r) }); }
   }
   /** Un adversaire est touché : dégâts, marque, son, compte rendu. */
@@ -318,7 +331,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
       let dx = s.x - s.px, dy = s.y - s.py, dz = s.z - s.pz; const l = Math.hypot(dx, dy, dz) || 1e-6; dx /= l; dy /= l; dz /= l; s.d += l;
       const net = s.kind === 'net', r = net ? T.r0 + (T.r1 - T.r0) * clamp(s.d / 12, 0, 1) : 0.09;
       if (net) { // le filet ouvert attrape large : l'adversaire le plus proche de sa toile
-        const f = foeWithin(s, r); if (f) { catchFoe(f); s.on = false; continue; }
+        const f = foeWithin(s, r); if (f) { catchFoe(f, s); s.on = false; continue; }
       }
       cast(s.px, s.py, s.pz, dx, dy, dz, l, R);
       if (notes.left > 0 && notes.raycast(s.px, s.py, s.pz, dx, dy, dz, R.kind === 'none' ? l : R.t) >= 0) { notes.pop(); hud.hitAt = now(); hud.hitKind = 'body'; if (!net) { s.on = false; continue; } } // les bulles éclatent avec tous les outils
@@ -328,7 +341,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
         continue;
       }
       s.on = false; const x = s.px + dx * R.t, y = s.py + dy * R.t, z = s.pz + dz * R.t;
-      if (R.kind === 'foe') { if (net) catchFoe(R.foe); else splash(R.foe, R.part, T, x, y, z, dx, dz); continue; }
+      if (R.kind === 'foe') { if (net) catchFoe(R.foe, s); else splash(R.foe, R.part, T, x, y, z, dx, dz); continue; }
       if (net) { if (R.kind !== 'water') { const c = ctx.camera.position, near = Math.hypot(c.x - x, c.z - z) < 4.5; fx.net(null, x, R.kind === 'ground' ? y : ctx.heightAt(x, z, y), z, near ? 0.4 : 0.75, near ? 0.3 : 1.6); } // (tombé aux pieds du joueur : il se replie aussitôt, sans boucher la vue)
         else fx.impact(x, y, z, 0, 1, 0, 'eau'); snd('arms_wall', { x, z, volume: 0.6, kind: 'bois' }); } else if (R.kind === 'water') fx.impact(x, y, z, 0, 1, 0, 'eau'); else { if (R.kind !== 'vehicle') fx.splat(x, y, z, R.nx, R.ny, R.nz, T.color); snd('splat', { x, z, volume: 0.7 }); }
     }
@@ -341,9 +354,10 @@ export function createArms(g, { createFoes, createArena } = {}) {
   /** Point à viser d'un adversaire : sa poitrine, telle qu'il se tient en ce moment (assis derrière sa caisse, en vol…). */
   const _ch = { x: 0, y: 0, z: 0 };
   const chest = (f) => { if (f.chest && Number.isFinite(f.chest.y)) return f.chest; _ch.x = f.pos.x; _ch.y = f.pos.y + 1.05; _ch.z = f.pos.z; return _ch; };
-  function catchFoe(f) {
+  function catchFoe(f, from) {
     if (f.up === false) return;
-    const sec = foes.net(f); let caught = 1; if (M) M.rep.nets++;
+    fx.netFrom(from.x, from.y, from.z); // la toile en vol se referme sur lui
+    const sec = foes.net(f); fx.netFrom(); let caught = 1; if (M) M.rep.nets++;
     if (f.role !== 'grand') { // la toile est large : tous les voleurs serrés contre lui sont pris avec
       const L = foes.list; for (let i = 0; i < L.length; i++) { const o = L[i]; if (o === f || o.up === false || !o.pos || o.wait > 0 || o.netT > 0 || o.role === 'grand' || Math.hypot(o.pos.x - f.pos.x, o.pos.z - f.pos.z) > NET_WIDE || Math.abs(o.pos.y - f.pos.y) > 1.8) continue; foes.net(o); caught++; if (M) M.rep.nets++; }
       if (M) M.rep.combo = Math.max(M.rep.combo, caught);
@@ -357,7 +371,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
     fx.smear(x, y, z, -dx, 0, -dz, T.color, gx, ctx.heightAt(gx, gz, f.pos.y + 0.5), gz); snd('splat', { x, z, volume: 0.7 });
     if (f.up === false) return;
     const keep = tool; tool = T; strike(f, part, T.dmg * (part === 'weak' ? T.weak : 1), x, y, z, dx, dz); tool = keep;
-    if (f.up !== false && foes.paint?.(f, T.color) && M) M.rep.blinds++;
+    if (f.up !== false && foes.paint?.(f, T.color) && M) { M.rep.blinds++; did('barbouilleur'); }
   }
 
   // ------------------------------------------------------------------------------------------------ aide à la visée
@@ -456,14 +470,13 @@ export function createArms(g, { createFoes, createArena } = {}) {
     ['fire', () => !S?.begun && notes.left > 0, () => say(T_('Clic gauche', 'Éclatez les bulles de musique !', 'Clic droit pour mieux viser'), T_('RT', 'Éclatez les bulles de musique !', 'LT pour mieux viser'), T_(null, 'TIRER : éclatez les bulles !', ''))],
     ['aim', () => fighting(), () => say(T_('Clic droit', 'Visez un voleur', 'puis clic gauche : chut, il dort !'), T_('LT', 'Visez un voleur', 'puis RT : chut, il dort !'), T_(null, 'VISER, puis TIRER', 'Glissez le doigt sur TIRER pour suivre la cible'))],
     ['blocked', () => fighting() && now() - refusedAt < 0.6, () => T_(null, 'Un passant est dans l\'axe', 'L\'outil attend : décalez-vous d\'un pas')],
-    ['wave', () => !!foes?.boss?.on && foes.boss.phase === 'attack' && foes.boss.beat >= 0, () => say(T_('Espace', 'Sautez quand l\'onde arrive'), T_('A', 'Sautez quand l\'onde arrive'), T_(null, 'SAUTER quand l\'onde arrive'))],
     ['epuisette', () => fighting() && hud.tools.includes('epuisette') && tool.id !== 'epuisette' && foesUp() > 1, () => say(T_('Molette', 'Prenez l\'Épuisette', 'Son filet immobilise un voleur, même malin'), T_('Croix ◄ ►', 'Prenez l\'Épuisette', 'Son filet immobilise un voleur, même malin'), T_(null, 'Bouton OUTIL : l\'Épuisette', 'Son filet immobilise un voleur'))],
+    ['barbouilleur', () => fighting() && !foes?.boss?.on && hud.tools.includes('barbouilleur') && tool.id !== 'barbouilleur' && closeFoe(20), () => say(T_('Molette', 'Essayez le Barbouilleur, de près', 'Trois touches de peinture et il ne voit plus rien'), T_('Croix ◄ ►', 'Essayez le Barbouilleur, de près', 'Trois touches de peinture et il ne voit plus rien'), T_(null, 'Bouton OUTIL : le Barbouilleur', 'De près, il ne voit plus rien'))],
     ['netted', () => tool.id === 'epuisette' && netted(), () => say(T_('Molette', 'Pris ! Endormez-le à la Pichenette', 'Il va se libérer : ne traînez pas'), T_('Croix ◄ ►', 'Pris ! Endormez-le à la Pichenette', 'Il va se libérer : ne traînez pas'), T_(null, 'Pris ! OUTIL, puis endormez-le', ''))],
     ['cover', () => fighting() && hurts >= 2 && aplomb < 75 && !foes.boss?.on, () => say(T_('X', 'Baissez-vous derrière une caisse', 'À l\'abri, votre aplomb revient'), T_('Manche droit', 'Baissez-vous derrière une caisse', 'À l\'abri, votre aplomb revient'), T_(null, 'ABRI, derrière une caisse', 'À couvert, votre aplomb revient'))],
     ['reload', () => fighting() && now() - S.begunAt > 12 && mags[tool.id].ammo <= 3 && mags[tool.id].ammo > 0 && mags[tool.id].reloadT < 0 && player().input?.device !== 'touch', () => say(T_('R', 'Rechargez à l\'abri'), T_('Croix ▼', 'Rechargez à l\'abri'), T_(null, ''))],
-    ['weak', () => fighting() && bodyHits >= 6 && tool.id === 'pichenette' && backSeen(), () => T_(null, 'Il vous tourne le dos : visez son bocal !', 'Deux fois plus efficace')],
-    ['shield', () => now() - shieldAt < 1.5 && shieldSeen() && !(foes.boss?.on && !shownAt.wave && !learned().wave), () => (foes.boss?.on ? T_(null, 'Devant, il est blindé', 'Attendez qu\'il s\'incline, essoufflé : sa batterie s\'ouvre') : T_(null, 'Devant, il est blindé', 'Attendez que son volet s\'ouvre, ou passez derrière'))],
-    ['barbouilleur', () => !foes?.boss?.on && hud.tools.includes('barbouilleur') && tool.id !== 'barbouilleur' && closeFoe(9), () => T_(null, 'De près, essayez le Barbouilleur', 'Trois touches de peinture et il ne voit plus rien')],
+    ['weak', () => fighting() && bodyHits >= 6 && tool.id === 'pichenette' && backSeen() && !menaced(), () => T_(null, 'Il vous tourne le dos : visez son bocal !', 'Deux fois plus efficace')],
+    ['shield', () => now() - shieldAt < 1.5 && shieldSeen() && !(foes.boss?.on && !learned().wave), () => (foes.boss?.on ? T_(null, 'Devant, il est blindé', 'Attendez qu\'il s\'incline, essoufflé : sa batterie s\'ouvre') : T_(null, 'Devant, il est blindé', 'Attendez que son volet s\'ouvre, ou passez derrière'))],
     ['roll', () => fighting() && hurts >= 3 && !foes.boss?.on, () => say(T_('Espace', 'en visant : roulade', 'Rien ne vous touche pendant qu\'elle dure'), T_('A', 'en visant : roulade', 'Rien ne vous touche pendant qu\'elle dure'), T_(null, 'ROULER : rien ne vous touche', ''))],
   ];
   const fighting = () => !!S?.begun && !S.cleared && !ko;
@@ -472,6 +485,10 @@ export function createArms(g, { createFoes, createArena } = {}) {
   const closeFoe = (d) => { const L = foes?.list, p = player().pos; if (L) for (let i = 0; i < L.length; i++) if (L[i].up !== false && L[i].pos && Math.hypot(L[i].pos.x - p.x, L[i].pos.z - p.z) < d) return true; return false; };
   /** Un voleur visible, assez près, qui montre son dos ? (le conseil du bocal n'a de sens qu'à ce moment-là) */
   const backSeen = () => { const L = foes?.list, p = player().pos; if (L) for (let i = 0; i < L.length; i++) { const f = L[i]; if (f.up === false || f.kind !== 'human' || !f.seen) continue; const dx = f.pos.x - p.x, dz = f.pos.z - p.z, d = Math.hypot(dx, dz) || 1; if (d < 20 && (-Math.sin(f.yaw) * dx - Math.cos(f.yaw) * dz) / d > 0.6) return true; } return false; };
+  /** Un voleur tout proche annonce son coup : ce n'est pas le moment d'un conseil. */
+  const menaced = () => { const L = foes?.list, p = player().pos; if (L) for (let i = 0; i < L.length; i++) if (L[i].up !== false && L[i].warn > 0 && L[i].pos && Math.hypot(L[i].pos.x - p.x, L[i].pos.z - p.z) < 5) return true; return false; };
+  /** Celui qui a surgi dans le dos, tant qu'on ne l'a pas vu. */
+  const lurking = () => { const L = foes?.list; if (L) for (let i = 0; i < L.length; i++) if (L[i].up !== false && L[i].sneak && !L[i].seen) return true; return false; };
   const shieldSeen = () => { const L = foes?.list; if (L) for (let i = 0; i < L.length; i++) if (L[i].up !== false && (L[i].role === 'metronome' || L[i].role === 'grand') && !L[i].open) return true; return false; };
   let hint = null, hintEnd = 0, hintNext = 0, hintT = 0, crouchT = 0, out_locked = false; const shownAt = {};
   function stepHints(dt) {
@@ -480,11 +497,11 @@ export function createArms(g, { createFoes, createArena } = {}) {
     if (p.crouch) { crouchT += dt; if (crouchT > 0.8) did('cover'); } else crouchT = 0;
     if (p.rolling) did('roll');
     if ((hintT -= dt) > 0) return; hintT = 0.15;
-    if (hint && (T > hintEnd || !out || (hint.fight && !fighting()) || api.radio || (hint.id === 'epuisette' && tool?.id === 'epuisette' && T - hintEnd > -4) || (hint.id === 'fire' && (S?.begun || !notes.left)))) { hint = null; hintNext = T + 2; }
+    if (hint && (T > hintEnd || !out || (hint.fight && !fighting()) || api.radio || (hint.id === 'epuisette' && tool?.id === 'epuisette' && T - hintEnd > -4) || (hint.id === 'fire' && (S?.begun || !notes.left)) || (hint.id === 'weak' && T > hintEnd - 4.3 && !backSeen()))) { hint = null; hintNext = T + 2; }
     if (hint || !out || T < hintNext || outT < 0.9 || api.radio || S?.cleared) return; // (jamais en même temps que la voix de Colette)
     const L = learned();
     for (const [id, when, make] of HINTS) {
-      if (L[id] || (shownAt[id] || 0) >= 2 || !when()) continue;
+      if (L[id] || (shownAt[id] || 0) >= (id === 'weak' ? 1 : 2) || !when()) continue;
       const t = make(); if (!t.text) continue;
       shownAt[id] = (shownAt[id] || 0) + 1; hint = { id, fight: fighting(), ...t }; hintEnd = T + (id === 'fire' ? 14 : id === 'aim' || id === 'lock' ? 10 : 5.5);
       return;
@@ -542,13 +559,13 @@ export function createArms(g, { createFoes, createArena } = {}) {
   function stepState(i) {
     if (!M || !S || S.i !== i) return { done: false, text: '', tip: 0 };
     const left = S.begun ? S.left : S.total, tip = S.cleared ? 1 : S.total ? clamp(1 - left / S.total, 0, 1) : 0;
-    return { done: S.cleared && now() - S.clearedAt > (S.last ? (S.gala ? GALA : FINALE) : BREATH), begun: S.begun, text: !S.begun ? '' : ko ? 'Vous voilà sonné…' : foes.boss?.on && !S.cleared ? (foes.boss.phase === 'down' ? 'Bonne nuit, patron !' : foes.boss.phase === 'coming' ? 'Quelque chose approche…' : 'Endormez le grand robot') : S.cleared ? (S.last ? S.step.won || remainingText(0) : remainingText(0)) : now() - (S.behind ?? -9) < 3 ? 'Derrière vous !' : remainingText(Math.max(1, left)), tip };
+    return { done: S.cleared && now() - S.clearedAt > (S.last ? (S.gala ? GALA : FINALE) : BREATH), begun: S.begun, text: !S.begun ? '' : ko ? 'Vous voilà sonné…' : foes.boss?.on && !S.cleared ? (foes.boss.phase === 'down' ? 'Bonne nuit, patron !' : foes.boss.phase === 'coming' ? 'Quelque chose approche…' : 'Endormez le grand robot') : S.cleared ? (S.last ? S.step.won || remainingText(0) : remainingText(0)) : now() - (S.behind ?? -9) < 3 && lurking() ? 'Derrière vous !' : remainingText(Math.max(1, left)), tip };
   }
   const stow = () => setOut(false);
   function report() {
     if (!M) return null;
     const r = M.rep, medals = medalsOf(r, M.key);
-    return { foes: r.foes, ko: r.ko, acc: Math.round(accuracy(r) * 100), shots: r.shots, hits: r.hits, weak: r.weak, nets: r.nets, blinds: r.blinds, calm: !r.near, sec: Math.round((now() - M.t0) * 10) / 10, medals };
+    return { foes: r.foes, ko: r.ko, acc: accPct(r), shots: r.shots, hits: r.hits, weak: r.weak, nets: r.nets, blinds: r.blinds, calm: !r.near, sec: Math.round((now() - M.t0) * 10) / 10, medals };
   }
   function end(reason = 'aborted') {
     if (!M) return;
@@ -562,7 +579,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
     if (ko) { const p = player(); wake(p.pos.x, p.pos.z, p.yaw, p.pos.y); }
     cue.on = false; player()?.input?.setLeap?.(false); notes.clear(); M = null; tool = null; hint = null; hud.visible = false; hud.tool = null; hud.tools = []; hud.boss.on = false;
     // réussite : les endormis et le décor restent là, à regarder, jusqu'à ce que le joueur s'éloigne ou que LINGER s'écoule
-    if (won && S && foes?.list) { wonAt = now(); linger = { t: LINGER, x: arena.x, z: arena.z }; startCheer(); for (const s of shots) s.on = false; } else { clearStep(); slippers(false); }
+    if (won && S && foes?.list) { wonAt = now(); linger = { t: LINGER, x: arena.x, z: arena.z }; startCheer(); for (const s of shots) s.on = false; } else { clearStep(); slippers(false); fx?.clear?.(); }
     g.markers?.hush?.(false);
     const p = player(); if (p) { p.input?.setArmed?.(false); if (!cheer) p.camera?.shoulder?.(0); if (p.camera) p.camera.tight = 0; if (p.armed) { p.armed.on = p.armed.aim = p.armed.fight = false; p.armed.tool = null; p.armed.reload = -1; } }
     ambience(0, 0);
@@ -612,7 +629,7 @@ export function createArms(g, { createFoes, createArena } = {}) {
     const c = e.phase === 'coming'; if (S) S.gala = true; cue.on = true; cue.t = c ? 3.4 : 3; cue.x = e.x; cue.y = e.y + (c ? 3.4 : 5); cue.z = e.z; hint = null; hintNext = now() + (c ? 4.5 : 9);
   });
   bus.on('arms:jumped', (e) => { if (M) { did('wave'); if (e?.how === 'jump') M.rep.jumps++; } });
-  bus.on('arms:behind', () => { if (S) S.behind = now(); });
+  bus.on('arms:behind', () => { if (S) S.behind = now(); if (hint?.id === 'weak') { hint = null; hintNext = now() + 2; } });
   bus.on('net:lost', () => { /* la mission se clôt par mission:result ('lost') : missionRunner → cleanup → end() */ });
 
   /** Ville étouffée (0..1) et couches de musique (0..3) : envoyées seulement quand elles changent. */
@@ -756,6 +773,8 @@ export function createArms(g, { createFoes, createArena } = {}) {
     tip: () => (hint && out ? hint : null),
     get ko() { return !!ko; },
     /** Fin de mission en cours (note finale, puis endormis encore en place) : les autres bandeaux attendent. */
+    /** Mission réussie, endormis encore en place autour du joueur. */
+    get lingering() { return !!linger; },
     get ending() { return !!(M && S?.cleared && S.last) || now() - wonAt < 9; },
     get _debug() { return { notes, M, S, foes, arena, fx, mags, stats, shots, model, nav: g.nav }; },
   };

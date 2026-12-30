@@ -22,10 +22,10 @@
 //                        clic : viser et tirer ; R, molette ; window.__stand = sondes
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { createTool, TOOL_LENGTH } from '/src/gameplay/armsmodels.js';
+import { createTool, seat, TOOL_LENGTH } from '/src/gameplay/armsmodels.js';
 import { createArmsFx } from '/src/gameplay/armsfx.js';
-import { createCharacter, BONE, PALM } from '/src/player/character.js';
-import { TOOLS } from '@shared/arms.js';
+import { createCharacter, BONE } from '/src/player/character.js';
+import { TOOLS, GRIPS } from '@shared/arms.js';
 
 const q = new URLSearchParams(location.search), view = q.get('view') || 'tools', num = (k, d) => (q.has(k) ? +q.get(k) : d), info = document.getElementById('info');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -51,11 +51,11 @@ if (view === 'tools') {
   info.textContent = ids.map((id) => `${TOOLS[id].name} : ${Math.round(TOOL_LENGTH[id] * 100)} cm`).join('   ');
 } else if (view === 'hold') {
   const men = [], rot = num('rot', 90) * Math.PI / 180, pitch = num('pitch', 0) * Math.PI / 180, qh = new THREE.Quaternion(), qa = new THREE.Quaternion(), eu = new THREE.Euler();
-  ids.forEach((id, i) => { for (let r = 0; r < 2; r++) { const c = createCharacter(ctx, { name: ['Zoé', 'Karim', 'Léa', 'Hugo', 'Inès', 'Paul'][i * 2 + r], lod: false }); c.group.position.set((i - 1) * 1.25 + (r ? 0.62 : 0), 0, r ? -1.6 : 0); c.group.rotation.y = rot; scene.add(c.group); const t = createTool(id, { lod: 0 }); t.setCharge(0.8); c.bones[BONE.HR].add(t.group); t.group.position.set(0, -PALM, 0); men.push({ c, t, aim: !r, id }); } });
+  ids.forEach((id, i) => { for (let r = 0; r < 2; r++) { const c = createCharacter(ctx, { name: ['Zoé', 'Karim', 'Léa', 'Hugo', 'Inès', 'Paul'][i * 2 + r], lod: false }); c.group.position.set((i - 1) * 1.25 + (r ? 0.62 : 0), 0, r ? -1.6 : 0); c.group.rotation.y = rot; scene.add(c.group); const t = createTool(id, { lod: 0 }); t.setCharge(0.8); c.bones[BONE.HR].add(t.group); men.push({ c, t, aim: !r, id }); } });
   camera.fov = 24; camera.position.set(0.2, 1.5, 6.6); camera.lookAt(0.2, 1.0, 0); if (q.has('i')) { const x = (num('i', 0) - 1) * 1.25; camera.position.set(x, 1.45, 2.9); camera.lookAt(x, 1.28, 0); }
   tick = (dt) => { for (const m of men) {
-    m.c.setState({ anim: q.has('crouch') ? 'crouch' : m.aim ? 'aim' : 'idle', speed: 0, rise: m.aim ? 1 : 0 }); m.c.setAim({ w: m.aim ? 1 : 0, hold: 1, pitch, two: true, long: m.id === 'pichenette' ? 0 : 1, reload: num('reload', -1), move: null }); m.c.update(dt);
-    const h = m.c.bones[BONE.HR]; h.updateWorldMatrix(true, false); h.getWorldQuaternion(qh); qa.setFromEuler(eu.set(m.aim ? pitch : m.id === 'pichenette' ? -0.28 : -0.14, rot + (m.aim ? 0 : 0.12), 0, 'YXZ')); m.t.group.quaternion.copy(qh.invert().multiply(qa)); m.t.group.scale.setScalar(1 / m.c.scale); m.t.update(dt);
+    m.c.setState({ anim: q.has('crouch') ? 'crouch' : m.aim ? 'aim' : 'idle', speed: 0, rise: m.aim ? 1 : 0 }); m.c.setAim({ tool: m.id, w: m.aim ? 1 : 0, hold: 1, pitch, two: true, long: m.id === 'pichenette' ? 0 : 1, reload: num('reload', -1), move: null }); m.c.update(dt);
+    const h = m.c.bones[BONE.HR]; h.updateWorldMatrix(true, false); h.getWorldQuaternion(qh); qa.setFromEuler(eu.set(m.aim ? pitch : m.id === 'pichenette' ? -0.28 : -0.14, rot + (m.aim ? 0 : 0.12), 0, 'YXZ')).multiply(m.c.toolTurn); m.t.group.quaternion.copy(qh.invert().multiply(qa)); m.t.group.scale.setScalar(GRIPS[m.id].size / m.c.scale); seat(m.t); m.t.setReload(num('reload', -1)); m.t.update(dt);
   } };
 } else if (view === 'fx') {
   const fx = createArmsFx({ ctx, bus, store: {} }), P = [];
@@ -95,7 +95,7 @@ if (view === 'tools') {
   addEventListener('mousedown', () => { if (!document.pointerLockElement) renderer.domElement.requestPointerLock?.(); input.state.fire = input.state.aim = true; }); addEventListener('mouseup', () => { input.state.fire = false; });
   addEventListener('keydown', (e) => { if (e.code === 'KeyR') input.h.reload?.(); }); addEventListener('wheel', () => input.h.toolNext?.());
   const look = (x, y, z) => { for (let k = 0; k < 12; k++) { cam(); const dx = x - camera.position.x, dy = y - camera.position.y, dz = z - camera.position.z; rig.yaw = Math.atan2(-dx, -dz); rig.pitch = -Math.atan2(dy, Math.hypot(dx, dz)); } cam(); };
-  tick = (dt) => { p.yaw = rig.yaw; man.group.rotation.y = p.yaw; man.setState({ anim: 'aim', speed: 0 }); man.setAim({ w: p.armed.aim ? 1 : 0, hold: 1, pitch: -rig.pitch, two: true, long: p.armed.tool === 'pichenette' ? 0 : 1, reload: p.armed.reload ?? -1, move: null }); man.update(dt); cam(); arms.update(dt); const h = arms.hud; cross.style.setProperty('--s', `${4 + h.spread}px`); cross.style.color = ''; for (const i of cross.children) i.style.background = { foe: '#ff5a5a', weak: '#b6ff3c', blocked: '#888' }[h.cross] || '#fff';
+  tick = (dt) => { p.yaw = rig.yaw; man.group.rotation.y = p.yaw; man.setState({ anim: 'aim', speed: 0 }); man.setAim({ tool: p.armed.tool, w: p.armed.aim ? 1 : 0, hold: 1, pitch: -rig.pitch, two: true, long: p.armed.tool === 'pichenette' ? 0 : 1, reload: p.armed.reload ?? -1, move: null }); man.update(dt); cam(); arms.update(dt); const h = arms.hud; cross.style.setProperty('--s', `${4 + h.spread}px`); cross.style.color = ''; for (const i of cross.children) i.style.background = { foe: '#ff5a5a', weak: '#b6ff3c', blocked: '#888' }[h.cross] || '#fff';
     info.textContent = `${h.tool} ${h.ammo}/${h.mag} recharge ${h.reload.toFixed(2)} dispersion ${h.spread.toFixed(1)} px réticule ${h.cross} endormis ${6 - foes.remaining}\n${logs.join('\n')}`; };
   window.__stand = { arms, foes, look, rig, input, ctx, collision, step(sec, dt = 1 / 60) { for (let t = 0; t < sec - 1e-9; t += dt) { ctx.time += dt; tick(dt); } }, manual: false };
 }

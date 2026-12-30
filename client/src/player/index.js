@@ -134,7 +134,7 @@ export function createPlayer(ctx) {
   // roulade : R.t < 0 = aucune ; facing = le corps suit la caméra ; aimArg : consigne réutilisée (aucune allocation par image)
   const R = { t: -1, x: 0, z: 0, back: false, stop: false, step: 0, px: 0, pz: 0, at: -9, want: -9 };
   let facing = false, shooting = false, lastFireAt = -9;
-  const moveArg = { fwd: 0, side: 0 }, aimArg = { w: 0, hold: 0, pitch: 0, two: true, long: 0, reload: -1, move: null };
+  const moveArg = { fwd: 0, side: 0 }, aimArg = { w: 0, hold: 0, pitch: 0, two: true, long: 0, reload: -1, tool: null, move: null };
   const footArg = { anim: 'idle', speed: 0, rise: 0 };
   let promptText = null, promptTimer = 0, lastExitToast = -10;
   let stopT = 0, promptV = null, promptSteal = false, promptStr = null;
@@ -408,9 +408,11 @@ export function createPlayer(ctx) {
     // anim limitée aux valeurs du contrat (les sauts sont transmis comme « run »/« idle »)
     // anim : valeurs du contrat + 'lying' / 'getup' quand le joueur est renversé (les sauts sont transmis comme « run »/« idle »)
     // contrat v7 : 'glide' tant que le joueur plane (p.speed = vitesse horizontale)
-    // missions d'agent : 'aim' / 'aimwalk' tant que le corps suit le réticule ; accroupi et roulade transmis comme 'idle' / 'walk'
+    // missions d'agent : 'aim' / 'aimwalk' tant que l'outil est sorti (sauf en courant) ; roulade transmise comme 'walk'
     const anim = v ? 'sit' : p.gliding ? 'glide' : p.anim === 'jump' || p.anim === 'fall' ? (p.speed > 3.6 ? 'run' : 'idle')
       : shooting && p.armed.on && !p.knocked && !p.rolling ? (p.speed < 0.3 ? 'aim' : 'aimwalk')
+      // outil sorti sans viser : les amis le voient quand même en main (jamais bras croisés)
+      : p.armed.on && (p.anim === 'idle' || p.anim === 'aim' || p.anim === 'crouch') ? 'aim' : p.armed.on && (p.anim === 'aimwalk' || p.anim === 'crouchwalk') ? 'aimwalk'
       : p.anim === 'crouch' || p.anim === 'aim' ? 'idle' : p.anim === 'crouchwalk' || p.anim === 'aimwalk' || p.anim === 'roll' ? 'walk' : p.anim;
     return {
       x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, mode: p.mode, anim,
@@ -537,7 +539,7 @@ export function createPlayer(ctx) {
     if (!on) return character.setAim(null);
     const id = typeof a.tool === 'string' ? a.tool : a.tool?.id;
     aimArg.w = shooting && !p.rolling ? 1 : 0; aimArg.hold = p.rolling || a.tool == null && !facing ? 0 : 1;
-    aimArg.pitch = -cam.pitch; aimArg.two = a.two !== false; aimArg.long = LONG_TOOLS[id] || 0;
+    aimArg.pitch = -cam.pitch; aimArg.two = a.two !== false; aimArg.long = LONG_TOOLS[id] || 0; aimArg.tool = id;
     const rl = Number.isFinite(a.reload) && a.reload >= 0 ? a.reload : ctx.arms?.hud?.reload;
     aimArg.reload = Number.isFinite(rl) ? rl : -1;
     if (facing && !p.rolling && p.speed > 0.2) {

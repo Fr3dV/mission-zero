@@ -89,10 +89,10 @@ export function createHudFun(ctx, env) {
   const oDist = h('b'), oRew = h('span'), oHintT = h('span');
   const oKey = keyChip('E', env.touch), oRoute = icon('route', 14);
   const obj = h('div', { class: 'mz-obj', hidden: true }, oEye, oTitle, h('div', { class: 'mz-obj-meta' }, oDist, oRew), h('div', { class: 'mz-obj-hint' }, oKey, oRoute, oHintT));
-  const O = { allowed: true, data: store.objective || null, key: '' };
+  const O = { allowed: true, again: false, data: store.objective || null, key: '' };
   function paintObjective() {
     const o = O.data;
-    const show = O.allowed && !!o && !!o.kind && o.kind !== 'none' && !!o.title && !P.hideObjective && !(o.kind === 'dare' && P.quiet);
+    const show = O.allowed && !O.again && !!o && !!o.kind && o.kind !== 'none' && !!o.title && !P.hideObjective && !(o.kind === 'dare' && P.quiet);
     if (obj.hidden === show) obj.hidden = !show;
     if (!show) return;
     const dare = o.kind === 'dare';
@@ -121,6 +121,7 @@ export function createHudFun(ctx, env) {
     if (k === LV.objKey) return;
     LV.objKey = k; setLevel(l);
   }
+  bus.on('agent:invite', (e) => { O.again = !!e?.on; paintObjective(); }); // « E : Rejouer » est proposé : une seule action sur E à l'écran
   bus.on('gameplay:objective', (o) => {
     O.data = o || null;
     levelFromObjective(o);

@@ -73,7 +73,9 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
     h('span', { class: 'mz-arms-boss-cue' }, h('span', { class: 'mz-arms-beats' }, ...bBeats), h('span', { class: 'mz-arms-left' }, bLeft), bCue));
   const CUE = { attack: 'Sautez ses ondes !', open: 'Visez la batterie !', call: 'Il appelle ses chaussons !', shut: 'Il se redresse…', coming: 'Tic… tac…', salute: '', down: 'Bonne nuit, patron !' };
 
-  const root = h('div', { class: 'mz-arms', hidden: true, 'aria-hidden': 'true' }, edge, from, cross, ...threats.map((t) => t.el), tool, boss);
+  const cueOf = (p) => { const d = ctx.player?.input?.device; return p !== 'attack' ? CUE[p] || '' : d === 'touch' ? 'SAUTER : ses ondes !' : d === 'pad' ? 'A : sautez ses ondes !' : 'Espace : sautez ses ondes !'; };
+  const cry = h('div', { class: 'mz-arms-cry' }); // « Derrière vous ! » : une seconde, en grand, sous le réticule
+  const root = h('div', { class: 'mz-arms', hidden: true, 'aria-hidden': 'true' }, edge, from, cross, cry, ...threats.map((t) => t.el), tool, boss);
 
   // ------------------------------------------------------------------ radio de Colette
   const rWho = h('span', { class: 'mz-arms-radio-who' }), rTxt = h('span', { class: 'mz-arms-radio-t' });
@@ -104,6 +106,8 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
   // fin : le chef de la bande appelle, vexé comme un pou
   on('mission:end', (e) => { hush(); const v = e?.outcome === 'success' ? VILLAIN[e.id] : null; if (v) { Q.lines = v.lines; Q.i = 0; Q.t = 2.2; Q.who = v.who; Q.angry = true; } });
   on('mission:start', () => { Q.angry = false; });
+  // téléphone debout : le bandeau du nouvel outil et la radio se partagent la même place, la radio attend
+  on('ui:banner', (e) => { if (e?.tag !== 'arms:tool' || W > H || !Q.lines.length) return; if (Q.on) { Q.on = false; talk(false); radio.hidden = true; } Q.t = Math.max(Q.t, (Number(e.ms) || 3200) / 1000 + 0.5); });
 
   // ------------------------------------------------------------------ coup reçu : liseré et direction
   const restart = (el, cls) => { el.classList.remove(cls); void el.getBoundingClientRect(); el.classList.add(cls); };
@@ -114,13 +118,16 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
     if (prefs?.fx !== 'off') { edge.style.setProperty('--k', prefs?.fx === 'soft' ? '.5' : '1'); restart(edge, 'is-on'); }
   });
 
+  // un voleur surgit dans le dos : le cri vient du côté où il est
+  on('arms:behind', () => { if (!last.vis) return; cry.textContent = typo('Derrière vous !'); restart(cry, 'is-on'); });
+
   // ------------------------------------------------------------------ mise à jour
   const last = { vis: false, cross: '', gap: -1, hit: '', ap: -1, tool: null, mag: -1, ammo: -1, rel: -2, relTxt: '', nxt: '', key: '', bossOn: false, bossName: '', bossK: -1, bossP: '', bossB: -2, bossR: -1, bossL: -1 };
   const set = (el, cls, v) => el.classList.toggle(cls, v);
   let W = innerWidth, H = innerHeight, half = 0.8, sizeT = 0;
 
   function hide() {
-    last.vis = false; root.hidden = true; host.classList.remove('has-arms', 'has-boss');
+    last.vis = false; root.hidden = true; cry.classList.remove('is-on'); host.classList.remove('has-arms', 'has-boss');
     from.classList.remove('is-on'); edge.classList.remove('is-on');
     last.bossOn = false; boss.hidden = true;
   }
@@ -150,8 +157,8 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
     const dev = ctx.player?.input?.device || (touch ? 'touch' : 'kbd');
     const txt = rel >= 0 ? 'Recharge' : H_.ammo <= 0 ? (dev === 'touch' ? 'À vide' : dev === 'pad' ? 'À vide · croix ▼' : 'À vide · R') : '';
     if (txt !== last.relTxt) { last.relTxt = txt; tState.textContent = txt; }
-    const L = H_.tools, i = L.indexOf(H_.tool), nx = L.length > 1 ? L[(i + 1) % L.length] : '';
-    if (nx !== last.nxt) { last.nxt = nx; next.hidden = !nx; if (nx) nIco.replaceChildren(toolIcon(nx)); }
+    const L = H_.tools, i = L.indexOf(H_.tool), nx = L.length > 1 ? H_.tool + L.length : ''; // les autres outils, dans l'ordre où la touche les donne
+    if (nx !== last.nxt) { last.nxt = nx; next.hidden = !nx; if (nx) { nIco.replaceChildren(); for (let j = 1; j < L.length; j++) nIco.append(toolIcon(L[(i + j) % L.length])); } }
     const key = dev === 'touch' ? '' : dev === 'pad' ? '◄ ►' : 'Molette';
     if (key !== last.key) { last.key = key; nKey.textContent = key; nKey.hidden = !key; }
   }
@@ -179,7 +186,7 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
       const x = Math.round(Math.sin(s.ang) * rx), y = Math.round(-Math.cos(s.ang) * ry), a = Math.round(s.ang * 180 / Math.PI);
       if (x !== u.x || y !== u.y || a !== u.a) { u.x = x; u.y = y; u.a = a; u.el.style.transform = `translate(${x}px, ${y}px) rotate(${a}deg)`; }
       const k = Math.round(clamp(s.k, 0, 1) * 20) / 20;
-      if (k !== u.k) { u.k = k; u.f.style.opacity = String(k); set(u.el, 'is-hot', k >= 0.85); }
+      if (k !== u.k) { u.k = k; u.f.style.opacity = k ? String(k) : '1'; set(u.el, 'is-hot', k >= 0.85); set(u.el, 'is-who', !k); } // (0 : personne n'attaque, « le plus proche est par là »)
     }
   }
   function update(dt) {
@@ -197,7 +204,7 @@ export function createArmsUI(ctx, { prefs, hud: host, touch } = {}) {
       if (B.name !== last.bossName) { last.bossName = B.name; bName.textContent = typo(B.name || ''); }
       const k = Math.round(clamp(B.k, 0, 1) * 200) / 200;
       if (k !== last.bossK) { last.bossK = k; bFill.style.setProperty('--f', String(k)); }
-      if (B.phase !== last.bossP) { last.bossP = B.phase; boss.dataset.p = B.phase || ''; bCue.textContent = typo(CUE[B.phase] || ''); if (B.phase === 'salute') restart(boss, 'is-big'); else if (B.phase === 'open') boss.classList.remove('is-big'); }
+      if (B.phase !== last.bossP) { last.bossP = B.phase; boss.dataset.p = B.phase || ''; bCue.textContent = typo(cueOf(B.phase)); if (B.phase === 'salute') restart(boss, 'is-big'); else if (B.phase === 'open') boss.classList.remove('is-big'); }
       if (B.rings !== last.bossR) { last.bossR = B.rings; for (let i = 0; i < 4; i++) set(bBeats[i], 'is-ring', !!(B.rings & (1 << i))); }
       if (B.beat !== last.bossB) { last.bossB = B.beat; for (let i = 0; i < 4; i++) set(bBeats[i], 'is-on', i <= B.beat); }
       const l = Math.round(clamp(B.left || 0, 0, 1) * 40) / 40; if (l !== last.bossL) { last.bossL = l; bLeft.style.setProperty('--f', String(l)); }

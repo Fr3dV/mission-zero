@@ -16,3 +16,9 @@ test('chemin à pied : sans passage ou devant un mur de quai, null ; départ con
   assert.equal(footpath(-40, 0, 40, 0, (x) => (x > 0 ? 3 : 0)), null);
   const p = footpath(-40, 0, 40, 0, (x, z) => (Math.hypot(x + 40, z) < 1.5 ? NaN : 0)); assert.ok(p && len(p) < 90);
 });
+
+test('chemin à pied : un porche étroit et de biais (1,6 m) est trouvé d’où que l’on parte', () => {
+  const porch = (x, z) => (Math.abs(x) < 8 && Math.abs(z - 0.12 * x) > 0.8 ? NaN : 0);
+  const miss = (o) => { let n = 0; for (let i = 0; i < 60; i++) if (!footpath(-30 + i * 0.13, -9 + i * 0.31, 24, 7, porch, o)) n++; return n; };
+  assert.equal(miss(), 0); assert.ok(miss({ cell: 2 }) > 0, 'à 2 m, il était parfois manqué');
+});

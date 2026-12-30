@@ -11,7 +11,8 @@
 // Un maillage fusionné à couleurs de sommets (matière partagée) + une partie lumineuse + une partie mobile.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { TOOLS } from '@shared/arms.js';
+import { TOOLS, GRIPS, windOf } from '@shared/arms.js';
+import { HOLD } from '../player/character.js';
 
 const PAL = { cream: 0xfff1d0, coral: 0xff5f45, navy: 0x1f2c4d, brass: 0xf3b22b, wood: 0xd98a3d, teal: 0x12a99b, tealD: 0x0b7a74, white: 0xfbfaf4, pink: 0xff4f9a, bristle: 0xf0d9a8, rubber: 0x2b2f3a };
 const _c = new THREE.Color(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), _d = new THREE.Vector3();
@@ -50,9 +51,9 @@ const ball = (r, color, o, seg = 14) => paint(new THREE.SphereGeometry(r, seg, M
 const ringZ = (R, r, color, o, seg = 28) => paint(new THREE.TorusGeometry(R, r, seg > 16 ? 8 : 5, seg), color, o);
 /** Poignée ronde à quatre bosses, légèrement penchée, dont le milieu est au creux de la main. */
 function handle(parts, color, seg, tilt = 0.24) {
-  const y0 = 0.045, y1 = -0.062, zAt = (y) => 0.004 - y * tilt;
+  const y0 = 0.062, y1 = -0.066, zAt = (y) => 0.004 - y * tilt;
   parts.push(rod(0, y0, zAt(y0), 0, y1, zAt(y1), 0.0185, color, seg));
-  if (seg > 7) for (let i = 0; i < 4; i++) { const y = 0.026 - i * 0.023; parts.push(ball(0.0215, color, { y, z: zAt(y) - 0.004, sy: 0.52, sz: 0.92 }, 10)); }
+  if (seg > 7) for (let i = 0; i < 4; i++) { const y = 0.02 - i * 0.022; parts.push(ball(0.0215, color, { y, z: zAt(y) - 0.004, sy: 0.52, sz: 0.92 }, 10)); }
   parts.push(ball(0.0225, PAL.brass, { y: y1 - 0.008, z: zAt(y1 - 0.008), sy: 0.6 }, 10));
 }
 
@@ -66,7 +67,7 @@ function parts(id, lod) {
 const merge = (list) => { const g = mergeGeometries(list.map((x) => (x.index ? x.toNonIndexed() : x))); for (const x of list) x.dispose(); g.computeBoundingSphere(); return g; };
 
 function pichenette(lod) {
-  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.062, P = [];
+  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.076, P = [];
   handle(P, PAL.coral, s);
   // corps en œuf, bagues, pavillon évasé
   P.push(turn([[0, 0.078], [0.017, 0.076], [0.03, 0.067], [0.0385, 0.048], [0.041, 0.022], [0.0395, -0.012], [0.034, -0.044], [0.026, -0.068], [0.0215, -0.078]], S, PAL.cream, { y: Y }));
@@ -77,8 +78,8 @@ function pichenette(lod) {
   P.push(turn([[0.0555, -0.199], [0.041, -0.183], [0.026, -0.158], [0.016, -0.13], [0, -0.126]], S, PAL.navy, { y: Y }));
   P.push(ringZ(0.0575, 0.0048, PAL.brass, { y: Y, z: -0.2 }, S));
   // liaison poignée-corps, bouton rond sous l'index
-  P.push(ball(0.024, PAL.navy, { y: 0.036, z: -0.006, sy: 0.7, sz: 1.35 }, s));
-  P.push(ball(0.0105, PAL.brass, { y: 0.023, z: -0.032 }, 8));
+  P.push(ball(0.024, PAL.navy, { y: 0.05, z: -0.006, sy: 0.7, sz: 1.35 }, s));
+  P.push(ball(0.0105, PAL.brass, { y: 0.036, z: -0.034 }, 8));
   // coupelle de l'ampoule
   P.push(turn([[0.013, 0], [0.021, 0.004], [0.023, 0.011]].map(([r, z]) => [r, z]), S, PAL.brass, { y: Y + 0.036, z: 0.006, rx: Math.PI / 2 }));
   // partie lumineuse : jauge en arc à l'arrière (longueur = charge), ampoule, cœur du pavillon
@@ -90,12 +91,12 @@ function pichenette(lod) {
   // à gauche, sous la main libre ; grande : on doit la voir tourner
   const K = [rod(0, 0, 0, -0.036, 0, 0, 0.0062, PAL.brass, 8)];
   for (const sg of [-1, 1]) K.push(paint(new THREE.TorusGeometry(0.0195, 0.0062, 6, lod ? 10 : 18), PAL.brass, { x: -0.045, y: sg * 0.0195 }));
-  return { body: merge(P), arc, glow: merge([strip(bulb), strip(core)]), moving: merge(K), pivot: [-0.037, Y, 0.008], muzzle: [0, Y, -0.206], grip2: [-0.012, -0.03, -0.012] };
+  return { body: merge(P), arc, glow: merge([strip(bulb), strip(core)]), moving: merge(K), pivot: [-0.037, Y, 0.008], muzzle: [0, Y, -0.206], grip2: GRIPS.pichenette.two };
 }
 const strip = (g) => { g.deleteAttribute('uv'); return g; };
 
 function epuisette(lod) {
-  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.068, P = [];
+  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.082, P = [];
   handle(P, PAL.navy, s);
   // fût bagué, culot rond, entonnoir
   P.push(turn([[0, 0.168], [0.02, 0.165], [0.034, 0.152], [0.038, 0.13], [0.035, 0.12]], S, PAL.navy, { y: Y }));
@@ -104,11 +105,11 @@ function epuisette(lod) {
   P.push(turn([[0.034, -0.158], [0.036, -0.172], [0.046, -0.19], [0.05, -0.197]], S, PAL.navy, { y: Y }));
   P.push(turn([[0.047, -0.196], [0.03, -0.172], [0, -0.166]], S, PAL.rubber, { y: Y }));
   // seconde prise, à boule
-  P.push(rod(0, Y - 0.03, -0.12, 0, Y - 0.078, -0.126, 0.015, PAL.navy, s));
-  P.push(ball(0.021, PAL.coral, { y: Y - 0.088, z: -0.127 }, s + 2));
-  P.push(ball(0.026, PAL.coral, { y: 0.038, z: -0.004, sy: 0.6, sz: 1.5 }, s));
+  P.push(rod(0, Y - 0.03, -0.12, 0, Y - 0.136, -0.127, 0.0165, PAL.navy, s));
+  P.push(ball(0.022, PAL.coral, { y: Y - 0.146, z: -0.127 }, s + 2));
+  P.push(ball(0.026, PAL.coral, { y: 0.052, z: -0.004, sy: 0.6, sz: 1.5 }, s));
   // support du moulinet, coupelle des témoins
-  P.push(rod(0.03, Y, 0.045, 0.052, Y, 0.045, 0.012, PAL.navy, s));
+  P.push(rod(-0.03, Y, 0.045, -0.05, Y, 0.045, 0.012, PAL.navy, s)); // à gauche, du côté de la main qui mouline
   P.push(paint(new THREE.CapsuleGeometry(0.011, 0.05, 3, 8), PAL.navy, { y: Y + 0.034, z: 0.066, rx: Math.PI / 2 }));
   // cerceau et poche du filet (mobiles : ils poussent pendant la recharge)
   const H = [ringZ(0.096, 0.0062, PAL.cream, { z: -0.13 }, lod ? 16 : 34), ringZ(0.0962, 0.0068, PAL.coral, { z: -0.13 }, 6)];
@@ -121,12 +122,12 @@ function epuisette(lod) {
   // témoins : trois perles ambrées sur le dessus, à l'arrière (une par filet)
   const L = []; for (let i = 0; i < 3; i++) { const g = new THREE.SphereGeometry(0.0085, 10, 8); g.translate(0, Y + 0.045, 0.086 - i * 0.021); L.push(strip(g.toNonIndexed())); }
   // moulinet
-  const M = [paint(new THREE.CylinderGeometry(0.034, 0.034, 0.018, S), PAL.coral, { rz: Math.PI / 2 }), paint(new THREE.CylinderGeometry(0.02, 0.02, 0.024, S), PAL.cream, { rz: Math.PI / 2 }), rod(0.012, 0, 0, 0.014, 0.036, 0, 0.0045, PAL.brass, 8), ball(0.0095, PAL.navy, { x: 0.024, y: 0.036 }, 8)];
-  return { body: merge(P), dots: merge(L), moving: merge(H), hoopAt: [0, Y, -0.182], reel: merge(M), pivot: [0.062, Y, 0.045], muzzle: [0, Y, -0.33], grip2: [0, Y - 0.06, -0.123] };
+  const M = [paint(new THREE.CylinderGeometry(0.034, 0.034, 0.018, S), PAL.coral, { rz: Math.PI / 2 }), paint(new THREE.CylinderGeometry(0.02, 0.02, 0.024, S), PAL.cream, { rz: Math.PI / 2 }), rod(-0.013, -0.012, 0, -0.016, 0.05, 0, 0.0055, PAL.brass, 8), rod(-0.016, 0.05, 0, -0.034, 0.05, 0, 0.0045, PAL.brass, 6), ball(0.017, PAL.coral, { x: -0.04, y: 0.05 }, 12)];
+  return { body: merge(P), dots: merge(L), moving: merge(H), hoopAt: [0, Y, -0.182], reel: merge(M), pivot: [-0.06, Y, 0.045], muzzle: [0, Y, -0.33], grip2: GRIPS.epuisette.two };
 }
 
 function barbouilleur(lod) {
-  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.07, P = [];
+  const S = lod ? 12 : 26, s = lod ? 7 : 12, Y = 0.086, P = [];
   handle(P, PAL.navy, s);
   // manche dodu, virole de laiton, touffe de poils trempée de rose
   P.push(turn([[0, 0.15], [0.024, 0.147], [0.042, 0.132], [0.05, 0.1], [0.05, 0.02], [0.046, -0.06], [0.038, -0.13], [0.035, -0.15]], S, (x, y, z) => (z > 0.1 ? PAL.tealD : PAL.teal), { y: Y }));
@@ -146,17 +147,17 @@ function barbouilleur(lod) {
   // coulures sur le manche
   if (!lod) for (const [a, z, l] of [[1.1, -0.115, 0.05], [2.2, -0.12, 0.036], [0.3, -0.118, 0.03]]) P.push(rod(Math.cos(a) * 0.039, Y + Math.sin(a) * 0.039, z - 0.02, Math.cos(a) * 0.0445, Y + Math.sin(a) * 0.0445, z + l, 0.0062, PAL.pink, 8));
   // seconde prise ; collier et couvercle du bocal
-  P.push(rod(0, Y - 0.04, -0.09, 0, Y - 0.085, -0.096, 0.016, PAL.navy, s)); P.push(ball(0.021, PAL.coral, { y: Y - 0.094, z: -0.097 }, s));
-  P.push(ball(0.027, PAL.coral, { y: 0.038, z: -0.004, sy: 0.6, sz: 1.5 }, s));
+  P.push(rod(0, Y - 0.04, -0.09, 0, Y - 0.142, -0.099, 0.0165, PAL.navy, s)); P.push(ball(0.022, PAL.coral, { y: Y - 0.152, z: -0.1 }, s));
+  P.push(ball(0.027, PAL.coral, { y: 0.052, z: -0.004, sy: 0.6, sz: 1.5 }, s));
   P.push(paint(new THREE.CylinderGeometry(0.034, 0.04, 0.02, S), PAL.brass, { y: Y + 0.055, z: 0.03 }));
   P.push(paint(new THREE.CylinderGeometry(0.05, 0.052, 0.018, S), PAL.navy, { y: Y + 0.168, z: 0.03 })); P.push(ball(0.013, PAL.brass, { y: Y + 0.181, z: 0.03 }, 8));
   const jar = new THREE.CylinderGeometry(0.053, 0.045, 0.1, S, 1, true); jar.translate(0, Y + 0.112, 0.03);
   const fill = new THREE.CylinderGeometry(0.049, 0.0415, 0.092, S); fill.translate(0, 0.046, 0); strip(fill);
-  return { body: merge(P), jar, fill, fillAt: [0, Y + 0.0655, 0.03], muzzle: [0, Y, -0.345], grip2: [0, Y - 0.066, -0.093] };
+  return { body: merge(P), jar, fill, fillAt: [0, Y + 0.0655, 0.03], muzzle: [0, Y, -0.345], grip2: GRIPS.barbouilleur.two };
 }
 
-/** Avance de la clé pendant la recharge (0..1) : trois tours francs, avec un temps d'arrêt entre deux. */
-export const windOf = (k) => { const u = Math.max(0, Math.min(2.9999, (k - 0.16) / 0.72 * 3)), i = Math.floor(u), f = u - i; return (i + f * f * (3 - 2 * f)) / 3; };
+/** Pose l'outil au creux du poing droit (bones[HR]), après avoir réglé son orientation et son échelle : la poignée reste dans la main. */
+export function seat(tool) { const g = tool.group; g.position.fromArray(HOLD).sub(_p.fromArray(GRIPS[tool.id].main).multiplyScalar(g.scale.x).applyQuaternion(g.quaternion)); }
 
 export function createTool(id, { lod = 0 } = {}) {
   const T = TOOLS[id] || TOOLS.pichenette; id = T.id;
@@ -198,8 +199,8 @@ export function createTool(id, { lod = 0 } = {}) {
     setReload(k) {
       rel = k;
       if (k < 0) { if (hoop) hoopK = charge > 0 ? 1 : 0; return; }
-      if (key) key.rotation.x = -windOf(k) * Math.PI * 6; // trois tours, un par cliquet (même calcul que la main gauche, player/character.js)
-      if (hoop) { hoopK = Math.max(charge > 0 ? 1 : 0, k < 0.35 ? 0 : (k - 0.35) / 0.65); reel.rotation.x = k * Math.PI * 4; }
+      if (key) key.rotation.x = -windOf(k) * Math.PI * 2; // trois tours, un par cliquet (même calcul que la main gauche, player/character.js)
+      if (hoop) { hoopK = Math.max(charge > 0 ? 1 : 0, k < 0.35 ? 0 : (k - 0.35) / 0.65); reel.rotation.x = -windOf(k, GRIPS.epuisette.turns) * Math.PI * 2; }
       if (fill) { slosh = Math.sin(k * Math.PI * 6) * (1 - k); fill.scale.y = Math.max(0.02, k); fill.visible = true; }
     },
     pulse(k = 1) { flash = Math.max(flash, k); if (hoop) hoopK = charge > 0 ? 0.25 : 0; },
@@ -209,7 +210,7 @@ export function createTool(id, { lod = 0 } = {}) {
       glow.color.copy(base).multiplyScalar(1.15 + 0.15 * Math.sin(t * 3.1) + 3.2 * flash);
       kick.position.z = flash * (hoop ? 0.05 : fill ? 0.012 : 0.03); kick.rotation.x = flash * (hoop ? 0.16 : fill ? 0.02 : 0.12);
       if (fill) kick.rotation.z = slosh * 0.12;
-      if (hoop) { const s = hoop.scale.x + (Math.max(0.001, hoopK) - hoop.scale.x) * (1 - Math.exp(-13 * dt)); hoop.scale.setScalar(s); hoop.visible = s > 0.03; if (rel < 0 && reel.rotation.x) reel.rotation.x *= Math.exp(-8 * dt); }
+      if (hoop) { const s = hoop.scale.x + (Math.max(0.001, hoopK) - hoop.scale.x) * (1 - Math.exp(-13 * dt)); hoop.scale.setScalar(s); hoop.visible = s > 0.03; if (rel < 0) reel.rotation.x = 0; }
     },
     dispose() { group.removeFromParent(); for (const o of own) o.dispose(); },
   };

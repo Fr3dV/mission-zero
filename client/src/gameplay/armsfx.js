@@ -230,8 +230,8 @@ export function createArmsFx(g) {
   }
   const nMat = new THREE.MeshStandardMaterial({ map: netTex, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.6, emissive: 0xffc861, emissiveMap: netTex, emissiveIntensity: 0.22 });
   const nMesh = new THREE.InstancedMesh(nGeo, nMat, NMAX); nMesh.name = 'armes:filets'; nMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); nMesh.frustumCulled = false; nMesh.castShadow = !low; nMesh.count = 0; nMesh.visible = false; root.add(nMesh);
-  const nets = Array.from({ length: 8 }, () => ({ on: false, obj: null, x: 0, y: 0, z: 0, r: 1, age: 0, life: 1, yaw: 0, h: 1 }));
-  const flyM = F(6 * 16); let flyN = 0;
+  const nets = Array.from({ length: 8 }, () => ({ on: false, obj: null, x: 0, y: 0, z: 0, r: 1, age: 0, life: 1, yaw: 0, h: 1, from: false, fx: 0, fy: 0, fz: 0, fr: 0, fq: new THREE.Quaternion() }));
+  const flyM = F(6 * 16); let flyN = 0; const nf = { on: false, x: 0, y: 0, z: 0, r: 0, q: new THREE.Quaternion() }; // toile en vol qui vient de toucher
   // ---- bruits rendus
   const notes = Array.from({ length: NOTES }, () => ({ on: false, x: 0, y: 0, z: 0, x0: 0, y0: 0, z0: 0, tx: 0, ty: 0, tz: 0, t: 0, dur: 1, seed: 0, tail: 0, col: null }));
   const NOTE_COL = ['#7df9ff', '#ffd166', '#ff8fc7', '#9dff9d'];
@@ -309,11 +309,14 @@ export function createArmsFx(g) {
       b.dur = Math.min(3.2, 1.4 + Math.hypot(b.tx - x, b.ty - y, b.tz - z) / 30); b.col = lin(NOTE_COL[Math.floor(rnd() * NOTE_COL.length)]);
       wave(x, y, z, 0, 1, 0, 0.6, 0.2, 2.2, 0.8, b.col, 1.6, T.wave, 0.1, 0); emit(x, y, z, 0, 0, 0, 0.35, 0.4, 1.1, 0.6 * (fxScale() || 0.3), b.col, 1.5, T.dot, 0, 0, 1, 0, 0);
     },
-    net(obj, x, y, z, r = 1, life = 6, tall = 0) { let b = nets[0]; for (const o of nets) { if (!o.on) { b = o; break; } if (o.life - o.age < b.life - b.age) b = o; } b.on = true; b.obj = obj || null; b.x = x; b.y = y; b.z = z; b.r = r; b.life = life; b.h = tall > 0 ? tall : r * 1.35; b.age = 0; b.yaw = rnd() * 6.28; fx.puff(x, y + 0.1, z, 5); return b; },
+    net(obj, x, y, z, r = 1, life = 6, tall = 0) { let b = nets[0]; for (const o of nets) { if (!o.on) { b = o; break; } if (o.life - o.age < b.life - b.age) b = o; } b.on = true; b.obj = obj || null; b.x = x; b.y = y; b.z = z; b.r = r; b.life = life; b.h = tall > 0 ? tall : r * 1.35; b.age = 0; b.yaw = rnd() * 6.28; b.from = nf.on; if (nf.on) { b.fx = nf.x; b.fy = nf.y; b.fz = nf.z; b.fr = nf.r; b.fq.copy(nf.q); nf.on = false; } fx.puff(x, y + 0.1, z, 5); return b; },
+    /** Le prochain filet posé part de la toile en vol (sa dernière pose dessinée) et se referme sur sa prise. */
+    netFrom(x, y, z) { nf.on = nf.r > 0 && Number.isFinite(x); // (sans position : annulé)
+      nf.x = x; nf.y = y; nf.z = z; },
     flyNet(x, y, z, dx, dy, dz, r, spin) {
       if (flyN >= 6) return;
       _d.set(dx, dy, dz).normalize(); _q.setFromUnitVectors(UP, _d); _m.makeRotationY(spin); const qs = _q; _sc.set(r, r * 0.75, r);
-      _q2.setFromRotationMatrix(_m); qs.multiply(_q2); _m.compose(_v.set(x, y, z), qs, _sc); _m.toArray(flyM, flyN++ * 16);
+      _q2.setFromRotationMatrix(_m); qs.multiply(_q2); _m.compose(_v.set(x, y, z), qs, _sc); _m.toArray(flyM, flyN++ * 16); nf.r = r; nf.q.copy(qs);
     },
     ball(x, y, z, r, color) { put(x, y, z, r * 2.8, lin(color), 1, 1, T.ball, 0, 0, 1); },
     glyph(x, y, z, size, color, a = 1, bubble = false) {
@@ -403,7 +406,9 @@ export function createArmsFx(g) {
         b.age += dt; const left = b.life - b.age; if (left <= 0) { b.on = false; b.obj = null; fx.puff(b.x, b.y + 0.4, b.z, 4); continue; }
         if (b.obj) { const e = b.obj.matrixWorld?.elements; if (e) { b.x = e[12]; b.y = e[13]; b.z = e[14]; } }
         const inn = Math.min(1, b.age / 0.16), pop = inn < 1 ? 0.5 + 0.62 * inn : 1 + 0.12 * Math.exp(-(b.age - 0.16) * 9), wob = Math.sin(b.age * 13) * (left < 1.2 ? 0.075 : 0.03), out = Math.min(1, left / 0.25);
-        _m.compose(_v.set(b.x, b.y, b.z), _q.setFromAxisAngle(UP, b.yaw + wob), _sc.set(b.r * pop * out * (1 + wob), b.h * out * (1 - wob) * (2 - pop), b.r * pop * out * (1 - wob))); nMesh.setMatrixAt(m++, _m);
+        _m.compose(_v.set(b.x, b.y, b.z), _q.setFromAxisAngle(UP, b.yaw + wob), _sc.set(b.r * pop * out * (1 + wob), b.h * out * (1 - wob) * (2 - pop), b.r * pop * out * (1 - wob)));
+        if (b.from && inn < 1) { const e = inn * inn * (3 - 2 * inn); _v.set(b.fx + (b.x - b.fx) * e, b.fy + (b.y - b.fy) * e, b.fz + (b.z - b.fz) * e); _q.slerp(b.fq, 1 - e); const w = b.fr + (b.r * 1.12 - b.fr) * e; _sc.set(w, b.fr * 0.75 + (b.h * 0.88 - b.fr * 0.75) * e, w); _m.compose(_v, _q, _sc); }
+        nMesh.setMatrixAt(m++, _m);
       }
       for (let i = 0; i < flyN && m < NMAX; i++) { _m.fromArray(flyM, i * 16); nMesh.setMatrixAt(m++, _m); }
       flyN = 0; nMesh.count = m; nMesh.visible = m > 0; if (m) nMesh.instanceMatrix.needsUpdate = true;

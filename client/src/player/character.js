@@ -10,8 +10,12 @@
 //     move = direction de marche dans le repère du corps (les jambes tournent, on recule phase inversée) ; null = marche normale ;
 //     hold 0..1 outil tenu à la taille quand w = 0 (absent : égal à w) ; long 0..1 outil long, tenu contre l'épaule ;
 //     reload 0..1 geste de recharge en cours, −1 = aucun. Champs absents : inchangés. Lissages faits ici.
+//     tool = 'pichenette' | 'epuisette' | 'barbouilleur' : les deux mains s'orientent et se ferment sur les poignées de l'outil
+//     (GRIPS, shared/arms.js), et la gauche tourne la clé pendant la recharge ; sans tool, la main droite se ferme simplement.
+//   toolTurn : quaternion, bascule de l'outil dans la main pendant la recharge (à multiplier à droite par l'appelant).
 //   recoil(k) recul des bras ; flinch(lx, lz, k) sursaut ; stand() debout tout de suite ; setFade(k) fondu tramé (caméra proche).
-//   aimWeight : poids lissé 0..1. L'OBJET EN MAIN s'attache à bones[BONE.HR] ; le creux de la paume est en (0, −PALM, 0) de cet os.
+//   aimWeight : poids lissé 0..1. L'OBJET EN MAIN s'attache à bones[BONE.HR] ; milieu du poing fermé : HOLD (armsmodels.js, seat) ;
+//   (0, −PALM, 0) : milieu de la main ouverte.
 //   Poses : aim, aimwalk, crouch, crouchwalk (rise 0..1 : buste relevé), roll (back: true = en arrière), surrender, snore, wipe.
 import * as THREE from 'three';
 import { makeLook } from './look.js';
@@ -23,6 +27,7 @@ import { POSES, ANIMS, PN, DX, DY, DZ, phaseRate, SIT_ROOT_Y, liePose } from './
 import { tuneGait, createGaze, gazeUpdate, gazeApply, lidCurve, nextBlink, BLINK_SEC } from './gait.js';
 import { Ragdoll } from './ragdoll.js';
 import { createSail } from './wing.js';
+import { GRIPS, windOf, wristOf } from '@shared/arms.js';
 
 export { SIT_ROOT_Y };
 export const CHARACTER_ANIMS = ANIMS;
@@ -34,6 +39,8 @@ const PAL = ['skin', 'top', 'bottom', 'shoes', 'hair', 'bag', 'inner', null, 'so
 
 /** Distance (m, squelette de référence) du poignet au creux de la paume : point de tenue d'un outil dans bones[BONE.HR]. */
 export const PALM = 0.075;
+/** Milieu du poing fermé, dans bones[BONE.HR] (main gauche : x opposé) : c'est là que passe l'axe d'une poignée. */
+export const HOLD = [-0.036, -0.062, 0];
 /** Durée (s) de la pose 'roll' : une rotation complète. */
 export const ROLL_SEC = 0.55;
 
@@ -102,15 +109,27 @@ function makePalette(look) {
 const _tmp = new Float32Array(PN);
 const _S = new THREE.Vector3(), _T = new THREE.Vector3(), _d = new THREE.Vector3(), _pole = new THREE.Vector3(), _E = new THREE.Vector3(), _u1 = new THREE.Vector3(), _u2 = new THREE.Vector3();
 const _qU = new THREE.Quaternion(), _qF = new THREE.Quaternion(), _qi = new THREE.Quaternion(), DOWN = new THREE.Vector3(0, -1, 0), XAXIS = new THREE.Vector3(1, 0, 0);
-const L_UP = SHOULDER_Y - ELBOW_Y, L_FORE = ELBOW_Y - WRIST_Y + 0.075;
-const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, TR, LID } = BONE;
-// roulade : hauteur (m) à ajouter tout au long du tour pour que le corps reste posé au sol (mesurée sur le maillage déformé)
-const LIFT_FWD = [0.01, 0.131, 0.112, 0.061, -0.022, -0.071, -0.121, -0.168, -0.181, -0.153, 0.056, 0.012];
-const LIFT_BACK = [0.01, 0.05, -0.139, -0.18, -0.168, -0.121, -0.071, -0.022, 0.087, 0.114, 0.124, 0.012];
+const L_UP = SHOULDER_Y - ELBOW_Y, L_WRIST = ELBOW_Y - WRIST_Y, L_FORE = L_WRIST + 0.075;
+const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, TR, LID, GL, GR } = BONE;
+// roulade : hauteur (m) à ajouter tout au long du tour pour que le corps reste posé au sol (mesurée sur le maillage déformé,
+// 23 instants) : dos nu, puis avec un sac à dos
+const LIFT_FWD = [0.01, 0.135, 0.112, 0.126, 0.104, 0.111, 0.093, 0.062, 0.02, -0.033, -0.071, -0.103, -0.136, -0.16, -0.184, -0.195, -0.19, -0.18, -0.171, -0.007, 0.054, 0.051, 0.012];
+const LIFT_BACK = [0.01, 0.121, 0.061, -0.169, -0.169, -0.171, -0.186, -0.193, -0.184, -0.159, -0.136, -0.103, -0.071, -0.033, 0.02, 0.057, 0.109, 0.163, 0.125, 0.116, 0.096, 0.066, 0.012];
+const LIFT_FWD_BAG = [0.01, 0.136, 0.105, 0.126, 0.104, 0.111, 0.093, 0.071, 0.037, 0.027, 0.008, 0.003, 0.002, -0.017, -0.043, -0.048, -0.077, -0.133, -0.171, -0.007, 0.056, 0.054, 0.012];
+const LIFT_BACK_BAG = [0.01, 0.122, 0.062, -0.168, -0.17, -0.127, -0.073, -0.046, -0.043, -0.017, 0.002, 0.003, 0.008, 0.027, 0.037, 0.066, 0.109, 0.163, 0.125, 0.116, 0.096, 0.068, 0.012];
 const YAXIS = new THREE.Vector3(0, 1, 0);
 const _qH = new THREE.Quaternion(), _qC = new THREE.Quaternion(), _qA = new THREE.Quaternion(), _pC = new THREE.Vector3(), _nb = new THREE.Vector3(), _tg = new THREE.Vector3();
+// tenue d'outil : repère de l'outil et des deux mains, dans le repère du squelette
+const _qT = new THREE.Quaternion(), _qR = new THREE.Quaternion(), _qD = new THREE.Quaternion(), _qL = new THREE.Quaternion(), _o = new THREE.Vector3(), _w1 = new THREE.Vector3(), _w2 = new THREE.Vector3(), ZAXIS = new THREE.Vector3(0, 0, 1);
+const GRIP_TILT = 0.15; // rad : la poignée penche en arrière, le poing suit
+const Q_GRIP = new THREE.Quaternion().setFromAxisAngle(XAXIS, Math.PI / 2 - GRIP_TILT); // main -> outil : doigts vers l'avant, pouce en haut
+const Q_HELP = new THREE.Quaternion().setFromAxisAngle(XAXIS, Math.PI / 2 - 0.1); // main gauche en soutien
+const PINCH = [0.028, -0.08, -0.05]; // entre le pouce et l'index de la main gauche
+const Q_PINCH = new THREE.Quaternion(); // main gauche devant la clé : doigts vers la droite, pouce en haut, paume vers soi
+{ const f = new THREE.Vector3(0.78, 0.12, -0.6).normalize(), th = new THREE.Vector3(0, 1, 0).addScaledVector(f, -f.y).normalize(), n = new THREE.Vector3().crossVectors(f, th); Q_PINCH.setFromRotationMatrix(new THREE.Matrix4().makeBasis(n, f.clone().negate(), th.clone().negate())); }
 const smooth01 = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
 const wrapPi = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
+const NO_GRIP = new Set(['snore', 'wipe', 'cower', 'clap', 'sit', 'lying', 'getup', 'glide', 'stumble']); // mains ouvertes ou prises ailleurs
 let counter = 0;
 const NECK_IN = 0.016, NKB = BONE.NK; // m
 
@@ -196,7 +215,8 @@ export function createCharacter(ctx, opts = {}) {
     group.add(sail.mesh);
   }
   // couche de visée (missions d'agent) : consignes, puis valeurs lissées
-  const aim = { w: 0, hold: 0, pitch: 0, twist: 0, two: true, long: 0, reload: -1, moving: false, fwd: 1, side: 0 };
+  const aim = { w: 0, hold: 0, pitch: 0, twist: 0, two: true, long: 0, reload: -1, tool: null, grip: false, moving: false, fwd: 1, side: 0 };
+  const toolTurn = new THREE.Quaternion(); let gr = 0;
   let aw = 0, hw = 0, aPitch = 0, aTwist = 0, aLong = 0, aTwo = 1, rel = 0, relK = 0, hipYaw = 0, back = false, dirS = 1, kick = 0, kickV = 0;
   const fl = { t: 1, x: 0, z: 0, k: 0 };
   let rise = 0, rollBack = false, fadeMat = null, fadeK = 1;
@@ -257,14 +277,17 @@ export function createCharacter(ctx, opts = {}) {
       P[SP * 3 + 2] -= a * 0.26 * fl.x; P[CH * 3 + 2] -= a * 0.2 * fl.x; P[HD * 3 + 2] += a * 0.2 * fl.x; P[DY] -= a * 0.035;
     }
   }
-  /** Bras `side` vers le point _tg (repère du squelette) : deux segments, coude vers le bas et l'extérieur ; w = poids. */
-  function reach(side, w, out) {
-    const A = side < 0 ? AL : AR, F = side < 0 ? FL : FR, W = side < 0 ? HL : HR;
+  /**
+   * Bras `side` vers le point _tg (repère du squelette) : deux segments, coude vers le bas et l'extérieur ; w = poids.
+   * hand : orientation voulue de la main (_tg est alors le POIGNET) ; sinon main dans l'axe et _tg au creux de la paume.
+   */
+  function reach(side, w, out, hand) {
+    const A = side < 0 ? AL : AR, F = side < 0 ? FL : FR, W = side < 0 ? HL : HR, L2 = hand ? L_WRIST : L_FORE;
     _S.set(rest[A][0], rest[A][1], rest[A][2]).applyQuaternion(_qC).add(_pC);
     _d.subVectors(_tg, _S);
-    const D = Math.min(L_UP + L_FORE - 0.004, Math.max(0.14, _d.length()));
+    const D = Math.min(L_UP + L2 - 0.004, Math.max(0.14, _d.length()));
     _d.normalize();
-    const a = (L_UP * L_UP - L_FORE * L_FORE + D * D) / (2 * D), h = Math.sqrt(Math.max(0, L_UP * L_UP - a * a));
+    const a = (L_UP * L_UP - L2 * L2 + D * D) / (2 * D), h = Math.sqrt(Math.max(0, L_UP * L_UP - a * a));
     _pole.set(side * out, -1, 0.2); _pole.addScaledVector(_d, -_pole.dot(_d)).normalize();
     _E.copy(_S).addScaledVector(_d, a).addScaledVector(_pole, h);
     _u1.subVectors(_E, _S).normalize();
@@ -274,12 +297,23 @@ export function createCharacter(ctx, opts = {}) {
     _qU.setFromUnitVectors(DOWN, _u1);
     _qi.copy(_qU).invert(); _u2.applyQuaternion(_qi);
     _qF.setFromUnitVectors(DOWN, _u2);
+    if (hand) { // poignet : l'écart de torsion est partagé avec l'avant-bras, comme un vrai bras
+      _qi.copy(_qC).multiply(_qU).multiply(_qF).invert().multiply(hand);
+      const tw = wrapPi(2 * Math.atan2(_qi.y, _qi.w)) * 0.55;
+      _qA.setFromAxisAngle(YAXIS, tw); _qF.multiply(_qA);
+      _qA.invert(); _qi.premultiply(_qA);
+    } else _qi.identity();
     bones[A].quaternion.slerp(_qU, w); bones[F].quaternion.slerp(_qF, w);
-    _qi.identity(); bones[W].quaternion.slerp(_qi, w);
+    bones[W].quaternion.slerp(_qi, w);
   }
+  /** Doigts de la main `side` repliés de a rad autour de ce qu'elle tient. */
+  const close = (side, a, w) => { const r = bones[side < 0 ? GL : GR].rotation; r.x *= 1 - w; r.y *= 1 - w; r.z += (-side * a - r.z) * w; };
   /** Couche de visée, après l'écriture des os : jambes orientées dans le sens de la marche, puis mains sur l'outil. */
   function aimLimbs() {
     if (hipYaw) { _qi.setFromAxisAngle(YAXIS, hipYaw * 0.5); bones[TL].quaternion.premultiply(_qi); bones[TR].quaternion.premultiply(_qi); }
+    if (gr > 0.004) close(1, 1.15, gr); // il tient quelque chose, même au repos
+    const lax = GRIPS[aim.tool] ? 0 : gr * (1 - hw) * (1 - (weights.surrender || 0)); // accessoire de voleur pendu au bras : le bras s'écarte de la jambe
+    if (lax > 0.004) { _qi.setFromAxisAngle(ZAXIS, 0.2 * lax); bones[AR].quaternion.premultiply(_qi); }
     if (hw < 0.004) return;
     // poitrine dans le repère du squelette, base du cou
     _qH.copy(bones[H].quaternion); _pC.copy(bones[H].position);
@@ -288,34 +322,55 @@ export function createCharacter(ctx, opts = {}) {
     _nb.set(rest[CH][0], rest[CH][1], rest[CH][2]).applyQuaternion(_qH); _pC.add(_nb);
     _qC.copy(_qH).multiply(bones[CH].quaternion);
     _nb.set(0, armOff, 0).applyQuaternion(_qC).add(_pC);
-    _qA.setFromAxisAngle(XAXIS, aPitch);
+    _qL.setFromAxisAngle(XAXIS, aPitch);
     const run = weights.run + weights.flee, walk = weights.walk + weights.aimwalk + weights.crouchwalk;
     const bobY = (0.022 * run + 0.007 * walk) * Math.cos(2 * phi) * (1 - 0.7 * aw), bobX = (0.035 * run + 0.01 * walk) * Math.sin(phi) * (1 - 0.8 * aw);
-    const L = aLong, r = rel, br = Math.sin(t * 1.6 + g.phase) * 0.004;
+    const G3 = GRIPS[aim.tool], L = aLong, br = Math.sin(t * 1.6 + g.phase) * 0.004;
+    if (G3) return holdTool(G3, bobX, bobY + br);
     for (let side = 1; side >= -1; side -= 2) {
       if (side < 0 && aTwo < 0.01) break;
       const R = side > 0;
       // visée : outil court à bout de bras sous les yeux, outil long crosse à l'épaule
       if (R) _tg.set(0.075 + 0.05 * L, -0.015 - 0.085 * L, -0.5 + 0.24 * L); else _tg.set(0.045 + 0.065 * L, -0.055 - 0.055 * L, -0.485 + 0.105 * L);
       _tg.x += bobX; _tg.y += bobY + br + 0.02 * kick; _tg.z += 0.075 * kick;
-      _tg.applyQuaternion(_qA);
+      _tg.applyQuaternion(_qL);
       // repos : outil à la taille, pointé devant soi
       if (R) _d.set(0.13 + 0.03 * L, -0.375 + 0.03 * L, -0.27 + 0.1 * L); else _d.set(0.05 + 0.09 * L, -0.385 + 0.025 * L, -0.3 + 0.01 * L);
       _d.x += bobX; _d.y += bobY + br; _d.z += 0.05 * kick;
       _d.lerp(_tg, aw);
-      if (r > 0) { // recharge, à hauteur d'épaule et à droite du corps : visible depuis la caméra d'épaule
-        const u = Math.max(0, Math.min(2.9999, (relK - 0.16) / 0.72 * 3)), f = u - Math.floor(u), turn = (Math.floor(u) + f * f * (3 - 2 * f)) * Math.PI * 2;
-        if (L < 0.5) { // la main gauche tient la clé dorée et fait trois petits tours
-          if (R) _tg.set(0.29, -0.06 + 0.014 * Math.sin(turn), -0.35); else _tg.set(0.175, 0.01 + 0.05 * Math.cos(turn), -0.35 - 0.05 * Math.sin(turn));
-        } else { // outil long : la main gauche va et vient, l'outil se secoue
-          const w = Math.sin(turn * 1.0);
-          if (R) _tg.set(0.27, -0.12 + 0.04 * w, -0.24); else _tg.set(0.2, -0.07 + 0.04 * w, -0.4 + 0.08 * w);
-        }
-        _d.lerp(_tg, r);
-      }
       _tg.copy(_nb).add(_d);
-      reach(side, R ? hw : hw * aTwo, R ? 0.55 : 0.75 + 0.5 * r);
+      reach(side, R ? hw : hw * aTwo, R ? 0.55 : 0.75);
+      close(side, 1.1, R ? hw : hw * aTwo);
     }
+  }
+  /** Les deux mains sur un outil : son repère (_o, _qT) d'abord, puis chaque poing refermé sur sa poignée. _qL = tangage de visée. */
+  function holdTool(G3, bx, by) {
+    const L = aLong, r = rel, e = aw * aw * (3 - 2 * aw), ts = G3.size / scale, crank = G3.wind;
+    _qT.setFromAxisAngle(YAXIS, 0.12).multiply(_qi.setFromAxisAngle(XAXIS, L > 0.5 ? -0.14 : -0.28)).slerp(_qL, e).multiply(toolTurn);
+    // milieu de la poignée : visée (outil court à bout de bras sous les yeux, outil long crosse à l'épaule), ou à la taille
+    _tg.set(0.07 + 0.055 * L + bx, -0.015 - 0.085 * L + by + 0.02 * kick, -0.5 + 0.24 * L + 0.075 * kick).applyQuaternion(_qL);
+    _o.set(0.13 + 0.03 * L + bx, -0.375 + 0.03 * L + by, -0.27 + 0.1 * L + 0.05 * kick).lerp(_tg, aw);
+    if (r > 0) { // recharge, à hauteur d'épaule et à droite du corps : visible depuis la caméra d'épaule
+      if (crank) _tg.set(0.255 - 0.04 * L, -0.05 + 0.012 * Math.sin(relK * 40), -0.33);
+      else _tg.set(0.2, -0.12 + 0.055 * Math.sin(relK * 38), -0.3 - 0.02 * Math.sin(relK * 38)); // le Barbouilleur se secoue comme un pot de peinture
+      _o.lerp(_tg, r);
+    }
+    _o.add(_nb);
+    _qD.copy(_qT).multiply(Q_GRIP);
+    _tg.fromArray(G3.main).multiplyScalar(ts).applyQuaternion(_qT).add(_o).sub(_w1.fromArray(HOLD).applyQuaternion(_qD));
+    reach(1, hw, 0.55, _qD); close(1, 1.25, hw);
+    const w = hw * aTwo; if (w < 0.004) return;
+    _qD.copy(_qT).multiply(Q_HELP);
+    _w1.fromArray(HOLD); _w1.x = -_w1.x; if (!L) _w1.x += 0.022; // (outil court : par-dessus les doigts de la main droite)
+    _tg.fromArray(G3.two).multiplyScalar(ts).applyQuaternion(_qT).add(_o).sub(_w1.applyQuaternion(_qD));
+    let c = 1.25;
+    if (r > 0 && crank) { // elle lâche la poignée, pince la clé (ou le bouton de la manivelle) et tourne
+      const q = wristOf(relK, G3.turns), an = -windOf(relK, G3.turns) * Math.PI * 2;
+      _qR.copy(_qT).multiply(_qi.setFromAxisAngle(XAXIS, crank[3] ? 0 : 0.75 - 1.5 * q)).multiply(Q_PINCH);
+      _w2.set(crank[0], crank[1] + crank[3] * Math.cos(an), crank[2] + crank[3] * Math.sin(an)).multiplyScalar(ts).applyQuaternion(_qT).add(_o).sub(_w1.fromArray(PINCH).applyQuaternion(_qR));
+      _tg.lerp(_w2, r); _qD.slerp(_qR, r); c += (1.15 + 0.25 * q - c) * r;
+    }
+    reach(-1, w, 0.75 + 0.5 * r, _qD); close(-1, c, w);
   }
 
   /** Oriente le corps entier autour du bassin (chute, position couchée, relevé). */
@@ -347,7 +402,7 @@ export function createCharacter(ctx, opts = {}) {
     }
     const k = total > 0 ? 1 / total : 0;
     for (let i = 0; i < PN; i++) P[i] *= k;
-    const layer = hw > 0.003 || aw > 0.003 || hipYaw !== 0 || aTwist !== 0 || fl.t < 0.25;
+    const layer = hw > 0.003 || gr > 0.003 || aw > 0.003 || hipYaw !== 0 || aTwist !== 0 || fl.t < 0.25;
     if (layer) aimTorso();
     for (let i = 0; i < NB; i++) bones[i].rotation.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
     bones[0].position.set(rest[0][0] + P[DX], rest[0][1] + P[DY], rest[0][2] + P[DZ]);
@@ -367,7 +422,7 @@ export function createCharacter(ctx, opts = {}) {
       _qU.setFromAxisAngle(XAXIS, (rollBack ? 2 : -2) * Math.PI * e);
       _S.set(0, py, -0.1); _T.copy(_S).applyQuaternion(_qU);
       rig.quaternion.copy(_qU);
-      const T = rollBack ? LIFT_BACK : LIFT_FWD, x = u * (T.length - 1), i = Math.min(T.length - 2, x | 0);
+      const T = look.bag === 'dos' ? (rollBack ? LIFT_BACK_BAG : LIFT_FWD_BAG) : rollBack ? LIFT_BACK : LIFT_FWD, x = u * (T.length - 1), i = Math.min(T.length - 2, x | 0);
       rig.position.set(0, (_S.y - _T.y + T[i] + (T[i + 1] - T[i]) * (x - i)) * scale, (_S.z - _T.z) * scale);
     } else {
       rig.position.set(0, 0, 0);
@@ -384,11 +439,12 @@ export function createCharacter(ctx, opts = {}) {
       if (kick > 1.4) kick = 1.4;
       if (Math.abs(kick) < 0.004 && Math.abs(kickV) < 0.1) kick = kickV = 0;
     }
-    const busy = aim.hold > 0 || aim.moving || hw > 0 || hipYaw !== 0 || aTwist !== 0 || aim.twist !== 0;
+    const busy = aim.hold > 0 || aim.grip || gr > 0 || aim.moving || hw > 0 || hipYaw !== 0 || aTwist !== 0 || aim.twist !== 0;
     if (!busy) { dirS = 1; back = false; return; }
     const lie = anim === 'lying' || anim === 'getup' || anim === 'sit' || anim === 'glide' || anim === 'roll', W = lie ? 0 : aim.w, Hd = lie ? 0 : aim.hold;
     const e = (r) => (first ? 1 : 1 - Math.exp(-r * dt));
     aw += (W - aw) * e(W > aw ? 18 : 10); if (W === 0 && aw < 0.003) aw = 0;
+    const g1 = aim.grip && !NO_GRIP.has(anim) ? 1 : 0; gr += (g1 - gr) * e(12); if (!g1 && gr < 0.003) gr = 0;
     hw += (Hd - hw) * e(anim === 'roll' ? 30 : 12); if (Hd === 0 && hw < 0.003) hw = 0;
     aPitch += (aim.pitch - aPitch) * e(26); aLong += (aim.long - aLong) * e(10); aTwo += ((aim.two ? 1 : 0) - aTwo) * e(10);
     aTwist += (aim.twist - aTwist) * e(12); if (aim.twist === 0 && Math.abs(aTwist) < 0.003) aTwist = 0;
@@ -396,6 +452,9 @@ export function createCharacter(ctx, opts = {}) {
     if (aim.reload >= 0) relK = aim.reload;
     const r = aim.reload >= 0 && aim.reload < 1 ? smooth01(aim.reload / 0.16) * (1 - smooth01((aim.reload - 0.88) / 0.12)) : 0;
     rel += (r - rel) * e(24); if (r === 0 && rel < 0.003) rel = 0;
+    if (rel > 0) { // l'outil se dresse et roule un peu : la clé, puis le geste, se voient de dos
+      const crank = GRIPS[aim.tool]?.wind; toolTurn.setFromAxisAngle(XAXIS, rel * (crank ? 0.32 : 0.75 + 0.12 * Math.sin(relK * 38))).multiply(_qi.setFromAxisAngle(ZAXIS, rel * (crank ? -0.45 : 0.1)));
+    } else if (toolTurn.w !== 1) toolTurn.identity();
     // jambes : au-delà d'environ 100° on marche à reculons (phase inversée), avec une marge pour ne pas hésiter de côté
     let want = 0;
     if (aim.moving && vSmooth > 0.2 && !lie) {
@@ -477,11 +536,13 @@ export function createCharacter(ctx, opts = {}) {
     setShadow(on) { castShadow = !!on; if (meshes.full) meshes.full.castShadow = castShadow; if (sail) sail.mesh.castShadow = castShadow && ctx?.quality !== 'low'; },
     /** Couche de visée : voir l'en-tête du fichier. Appelée à chaque image, ne garde pas l'objet reçu. */
     setAim(o) {
-      if (!o) { aim.w = aim.hold = 0; aim.moving = false; aim.twist = 0; aim.reload = -1; return; }
+      if (!o) { aim.w = aim.hold = 0; aim.moving = false; aim.twist = 0; aim.reload = -1; aim.grip = false; return; }
+      aim.grip = true;
       if (o.w != null) { aim.w = Math.max(0, Math.min(1, +o.w || 0)); if (o.hold == null) aim.hold = aim.w; }
       if (o.hold != null) aim.hold = Math.max(aim.w, Math.min(1, +o.hold || 0));
       if (Number.isFinite(o.pitch)) aim.pitch = Math.max(-1.2, Math.min(1.2, o.pitch));
       if (Number.isFinite(o.twist)) aim.twist = Math.max(-0.9, Math.min(0.9, o.twist));
+      if (o.tool !== undefined) aim.tool = GRIPS[o.tool] ? o.tool : null;
       if (o.two != null) aim.two = !!o.two;
       if (o.long != null) aim.long = Math.max(0, Math.min(1, +o.long || 0));
       if (o.reload !== undefined) aim.reload = o.reload == null ? -1 : +o.reload;
@@ -489,6 +550,7 @@ export function createCharacter(ctx, opts = {}) {
     },
     /** poids lissé de la visée (0 : bras libres ou outil à la taille, 1 : en joue) */
     get aimWeight() { return aw; },
+    toolTurn,
     /** Recul des bras (0..1), à chaque tir. */
     recoil(k = 0.6) { kickV += 26 * Math.max(0, Math.min(1.5, k)); },
     /** Sursaut du buste (0,25 s) : lx, lz = sens de la poussée dans le repère du personnage (avant = −z), k 0..1. */

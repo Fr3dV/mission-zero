@@ -170,22 +170,18 @@ export function createTraffic(ctx) {
   applyTargets();
 
   // Zone calme : balayée 4 fois par seconde. Un passant hors champ est envoyé hors du rayon des piétons (il est recyclé à
-  // l'image suivante) ; un passant visible reçoit une alerte placée entre le centre et lui : il fuit donc vers l'extérieur.
+  // l'image suivante) ; un passant visible s'en va en courant vers l'extérieur, tous en même temps. Personne n'y apparaît.
   let calmX = 0, calmZ = 0, calmR = 0, calmT = 0;
   function keepCalm(dt) {
     if (!(calmR > 0) || !peds || (calmT -= dt) > 0) return;
     calmT = 0.25;
-    let told = false;
     for (let i = 0; i < peds.list.length; i++) {
       const p = peds.list[i];
       if (!p.active || p.mode === 1 || p.mode === 2) continue;
       const dx = p.x - calmX, dz = p.z - calmZ, d = Math.sqrt(dx * dx + dz * dz);
       if (d > calmR) continue;
       if (!inView(p.x, p.z, p.y)) { p.x += 1e5; continue; }
-      if (told || p.mode === 3) continue;
-      told = true; // (les passants limitent eux-mêmes les alertes : une à la fois)
-      const k = d > 0.5 ? 2.5 / d : 0;
-      peds.alarm(p.x - dx * k, p.z - dz * k - (k ? 0 : 1), 1, true, p.y);
+      if (p.mode !== 3) peds.leave(p, calmX, calmZ, calmR);
     }
   }
 
@@ -264,7 +260,7 @@ export function createTraffic(ctx) {
     /** Les passants proches de (x, z) s'enfuient ; noWatch : aucun badaud ne s'arrête pour regarder. */
     alarm(x, z, power, noWatch, y) { if (peds) peds.alarm(x, z, power, noWatch, y); },
     /** Zone calme : voir l'en-tête. Une seule à la fois ; calm(null) la retire. */
-    calm(x, z, r) { if (isFinite(x) && isFinite(z) && x !== null && r > 0) { calmX = x; calmZ = z; calmR = r; calmT = 0; } else calmR = 0; },
+    calm(x, z, r) { if (isFinite(x) && isFinite(z) && x !== null && r > 0) { calmX = x; calmZ = z; calmR = r; calmT = 0; } else calmR = 0; T.calmX = calmX; T.calmZ = calmZ; T.calmR = calmR; },
     cars: cars ? cars.active : [],
     pedestrians: peds ? peds.list : [],
     parked: cars ? cars.parked : [],

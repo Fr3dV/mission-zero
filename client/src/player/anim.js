@@ -4,12 +4,13 @@
 import { BONE, NB, HIP_Y, KNEE_Y, ANKLE_Y } from './body.js';
 import { poseIdle, poseWalk, poseRun, phaseRate, gripRisers } from './gait.js';
 
-const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, SL, FTL, TR, SR, FTR } = BONE;
+const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, SL, FTL, TR, SR, FTR, GL, GR } = BONE;
 export const PN = NB * 3 + 3, DX = NB * 3, DY = NB * 3 + 1, DZ = NB * 3 + 2;
 export const SIT_ROOT_Y = 0.5; // hauteur du bassin (os racine) au-dessus de l'origine du groupe en pose assise
 const L1 = HIP_Y - KNEE_Y, L2 = KNEE_Y - ANKLE_Y, REACH = (L1 + L2) * 0.995;
 const TAU = Math.PI * 2;
 const set = (P, b, x, y = 0, z = 0) => { P[b * 3] = x; P[b * 3 + 1] = y; P[b * 3 + 2] = z; };
+const curl = (P, l, r) => { P[GL * 3 + 2] = l; P[GR * 3 + 2] = -r; }; // doigts repliés (rad)
 const pos = (v) => (v > 0 ? v : 0);
 const fr = (v) => v - Math.floor(v);
 const sm = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
@@ -364,7 +365,8 @@ Object.assign(POSES, {
     set(P, H, 0.04, 0, 0); set(P, SP, -0.05 + 0.02 * br, 0, 0.02 * sw); set(P, CH, 0.02 + 0.02 * br, 0, 0); set(P, NK, -0.08, 0.1 * sw, 0); set(P, HD, -0.12, 0.2 * sw, 0);
     set(P, AL, 2.55 + tr, 0, -0.42 + sw); set(P, AR, 2.55 - tr, 0, 0.42 + sw); set(P, FL, 0.55 + tr, 0, 0.1); set(P, FR, 0.55 - tr, 0, -0.1); set(P, HL, -0.35); set(P, HR, -0.35);
     set(P, TL, 0.02, 0.1, -0.13); set(P, TR, 0.02, -0.1, 0.13); set(P, SL, -1.5); set(P, SR, -1.5); set(P, FTL, -0.95); set(P, FTR, -0.95);
-    P[DY] = 0.5 - HIP_Y; P[DZ] = -0.1;
+    curl(P, 0.1, 1.25); // la droite tient le drapeau
+    P[DY] = 0.545 - HIP_Y; P[DZ] = -0.1;
   },
 
   /** Assis par terre, endormi : jambes ouvertes, dos rond, menton sur la poitrine ; grande respiration lente. */
@@ -373,9 +375,9 @@ Object.assign(POSES, {
     P.fill(0);
     set(P, H, -0.02, 0, 0); set(P, SP, -0.34 + 0.05 * br, 0, 0.3 * tilt); set(P, CH, -0.3 + 0.09 * br, 0, 0.3 * tilt);
     set(P, NK, -0.3 + 0.03 * br, 0.1 * tilt, 0.6 * tilt); set(P, HD, -0.24 - 0.05 * br, 0.4 * tilt, 0.6 * tilt);
-    set(P, AL, 0.92 - 0.05 * br, 0, -0.16); set(P, AR, 0.88 - 0.05 * br, 0, 0.16); set(P, FL, 0.72, 0, 0.1); set(P, FR, 0.76, 0, -0.1); set(P, HL, -0.1); set(P, HR, -0.1);
+    set(P, AL, 1.02 - 0.05 * br, 0, -0.3); set(P, AR, 0.98 - 0.05 * br, 0, 0.3); set(P, FL, 0.82, 0, 0.2); set(P, FR, 0.86, 0, -0.2); set(P, HL, -0.35, -1.1); set(P, HR, -0.35, 1.1); curl(P, 0.35, 0.35); // mains posées à plat sur les genoux
     set(P, TL, 1.86, 0.25, -0.34); set(P, TR, 1.96, -0.3, 0.38); set(P, SL, -0.58); set(P, SR, -0.78); set(P, FTL, -0.2, 0.3, 0); set(P, FTR, -0.15, -0.35, 0);
-    P[DY] = 0.135 - HIP_Y; P[DZ] = 0.05;
+    P[DY] = 0.185 - HIP_Y; P[DZ] = 0.05;
   },
 
   /** S'essuie les yeux (peinture) : buste penché, avant-bras devant le visage, petits pas sur place. */

@@ -10,7 +10,7 @@
 // clear() retire toutes les formes de collision (tag 'cover'), les maillages, et rétablit la densité du trafic d'avant le combat.
 import { SCENES } from '@shared/foes.js';
 import { createGrid, hashStr, rng } from './foespure.js';
-import { buildCrates, buildHorn, CRATE_H } from './foesmodels.js';
+import { buildCrates, buildHorn, crateFade, CRATE_H } from './foesmodels.js';
 
 const MARGIN = 8;      // on marche jusqu'à radius + 8 m du centre
 const FOOT = 0.42;     // rayon d'un adversaire pour la grille
@@ -20,8 +20,9 @@ export function createArena(g) {
   const { ctx } = g;
   const lo = ctx.quality === 'low';
   const shapes = [];
-  let key = '', phase = '', cell = 0, rnd = null, crates = null, horn = null, wob = 0, t = 0, dens = null, target = 0;
+  let key = '', phase = '', cell = 0, rnd = null, crates = null, horn = null, wob = 0, t = 0, dens = null, target = 0, near = 1.9;
 
+  ctx.bus?.on?.('arms:finale', () => { near = 4.6; }); // la victoire : aucune caisse devant l'image
   const isWater = (x, z) => { try { return !!ctx.world?.isWater?.(x, z); } catch { return false; } };
   const inBuilding = (x, z, pad) => { try { return !!ctx.world?.inBuilding?.(x, z, pad); } catch { return false; } };
   const ground = (x, z, y) => { const h = ctx.heightAt(x, z, y); return Number.isFinite(h) ? h : 0; };
@@ -48,6 +49,7 @@ export function createArena(g) {
         const p = ctx.player?.pos, near = p && Math.hypot(p.x - A.x, p.z - A.z) < A.radius + 30, end = performance.now() + (near ? 4 : 0.8);
         do { slice(); } while (phase && performance.now() < end);
       }
+      crateFade.value += (near - crateFade.value) * Math.min(1, dt * 6);
       A.k += (target - A.k) * Math.min(1, dt * 2.5); if (Math.abs(target - A.k) < 0.002) A.k = target;
       if (horn) {
         const c0 = ctx.camera.position; horn.fade.value = Math.max(0.12, Math.min(1, (Math.hypot(c0.x - A.horn.x, c0.y - A.horn.y - 1.3, c0.z - A.horn.z) - 1.9) / 1.3));
@@ -68,6 +70,7 @@ export function createArena(g) {
       if (crates) { crates.removeFromParent(); crates.geometry.dispose(); crates = null; }
       if (horn) { horn.dispose(); horn = null; }
       if (dens !== null) { ctx.traffic?.setDensity?.(dens); ctx.traffic?.calm?.(null); dens = null; }
+      near = crateFade.value = 1.9;
       key = phase = ''; A.ready = false; A.covers.length = 0; A.spots.length = 0; A.cp = null; A.grid = null; A.horn = null; A.step = null; A.k = target = 0; wob = 0; A.missing = 0;
     },
     get _debug() { return { shapes, phase, crates, horn }; },

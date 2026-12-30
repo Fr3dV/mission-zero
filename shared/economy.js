@@ -329,20 +329,38 @@ export function missionStart(p, session, id, now, city = DEFAULT_CITY) {
 
 /** Part du gain versée quand une mission d'agent est rejouée pendant son délai (sans prime, sans compter pour le niveau). */
 export const ENCORE_PAY = 0.25;
-const VISIT_SLACK_M = 14, VISIT_GAP_SEC = 8, VISIT_HOLD = 0.85;
+const VISIT_SLACK_M = 14, VISIT_GAP_SEC = 8, VISIT_HOLD = 0.85, CUT_SPEED = 12, CUT_RUN = 5, CUT_HOLD = 20; // coupure : allure la plus vive admise, allure à pied (m/s), secondes de combat créditées au plus
 /**
  * Mission d'agent en cours : note le passage du joueur (position reçue par le serveur, ou lue hors ligne) dans la zone de
  * chaque étape, DANS L'ORDRE, et le temps qu'il y reste (holdSec, à 15 % près). Sans effet pour les autres missions.
+ * Après une vraie coupure (missionCut), une étape de simple passage franchie sans témoin est admise si le joueur atteint la
+ * suivante et a eu le temps d'y passer. Une étape à tenir (combat) n'est jamais sautée ; la
+ * durée de la coupure y compte, au plus CUT_HOLD secondes : pour le joueur, le combat a continué.
  */
 export function missionVisit(session, x, z, now) {
   const cur = session?.visit;
   if (!cur || session.mission?.id !== cur.id || !Number.isFinite(x) || !Number.isFinite(z)) return;
-  const s = missionById(cur.id)?.steps?.[cur.leg];
+  const steps = missionById(cur.id)?.steps, s = steps?.[cur.leg];
   if (!s) return;
+  if (cur.cut?.leg === cur.leg && !s.holdSec) {
+    const n = steps[cur.leg + 1], c = cur.cut, room = (+s.radius || 0) + VISIT_SLACK_M;
+    if (n && Math.hypot(x - n.x, z - n.z) <= (+n.radius || 0) + VISIT_SLACK_M) {
+      const way = Math.max(0, Math.hypot(s.x - c.x, s.z - c.z) - room) + Math.max(0, Math.hypot(x - s.x, z - s.z) - room);
+      if ((now - c.at) / 1000 * CUT_SPEED >= way) { cur.leg++; cur.stay = Math.max(0, Math.min(CUT_HOLD, c.sec - way / CUT_RUN)); cur.seenAt = 0; cur.cut = null; missionVisit(session, x, z, now); return; }
+    }
+  }
+  cur.x = x; cur.z = z; cur.at = now;
   if (Math.hypot(x - s.x, z - s.z) > (+s.radius || 0) + VISIT_SLACK_M) { cur.seenAt = 0; return; }
-  if (cur.seenAt) cur.stay += Math.min(VISIT_GAP_SEC, Math.max(0, (now - cur.seenAt) / 1000));
+  if (cur.seenAt) cur.stay += Math.min(s.holdSec && cur.cut?.leg === cur.leg ? Math.max(VISIT_GAP_SEC, Math.min(CUT_HOLD, cur.cut.sec)) : VISIT_GAP_SEC, Math.max(0, (now - cur.seenAt) / 1000));
+  if (s.holdSec) cur.cut = null;
   cur.seenAt = now;
   if (cur.stay >= (+s.holdSec || 0) * VISIT_HOLD) { cur.leg++; cur.stay = 0; cur.seenAt = 0; missionVisit(session, x, z, now); }
+}
+
+/** Reconnexion en cours de mission d'agent : retient où et quand le joueur a été vu pour la dernière fois, et la durée de la coupure (voir missionVisit). */
+export function missionCut(session, now = 0) {
+  const cur = session?.visit;
+  if (cur && session.mission?.id === cur.id && cur.at) cur.cut = { leg: cur.leg, x: cur.x, z: cur.z, at: cur.at, sec: Math.max(0, (now - cur.at) / 1000) };
 }
 
 export function missionAbort(session) { session.mission = null; return { ok: true }; }

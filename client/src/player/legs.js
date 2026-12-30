@@ -56,6 +56,7 @@ function trousers(mb, M, look, q) {
     ringPoint(r, u, P3);
     // fessiers et creux médian, ventre plat devant
     if (P3[2] > 0) P3[2] += old * (0.014 * g2(Math.abs(P3[0]) - 0.066, 0.045, y - 0.885, 0.05) - 0.012 * g2(P3[0], 0.02, y - 0.865, 0.05));
+    if (!q && j && !look.tucked) { P3[0] *= 0.93; P3[2] *= 0.9; } // corps lointain : la taille rentre sous le haut, dont les facettes sont plus larges
     const n = (j * cols + i) * 3; P[n] = P3[0]; P[n + 1] = y; P[n + 2] = P3[2];
   }
   const hipTile = jean ? TILE.JEANHIP : TILE.CHINOHIP, legTile = jean ? TILE.DENIM : jog ? BT.JOG : TILE.CHINO, tskin = torsoSkin(M, null);
