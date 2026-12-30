@@ -28,6 +28,7 @@
 import { VEHICLE_BY_ID, ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
+import { wheelFor } from '../player/acting.js';
 import { KIND_TRUNK, KIND_PEDESTRIAN, F_ROUND, F_TUNNEL, F_BRIDGE, F_FAST, F_ELEV, F_SERVICE, F_NOAI, F_UTURN, CTL_LOCK, CTL_YIELD } from './graph.js';
 import { A_RESIDENTIAL, A_INDUSTRIAL, A_COMMERCIAL, A_NOGO } from './areas.js';
 
@@ -1517,7 +1518,7 @@ export function createCars(T) {
     if (v.occupant || !v.group) return;
     try {
       if (!c.look) c.look = { color: DRIVER_TOPS[(Math.random() * DRIVER_TOPS.length) | 0], skin: DRIVER_SKINS[(Math.random() * DRIVER_SKINS.length) | 0], name: 'conducteur-' + ((Math.random() * 1e6) | 0) };
-      const ch = c.occ || createCharacter(ctx, { lod: true, shadow: false, color: c.look.color, skin: c.look.skin, name: c.look.name });
+      const ch = c.occ || createCharacter(ctx, { lod: true, shadow: false, color: c.look.color, skin: c.look.skin, name: c.look.name, attitude: 'relax', outfit: { bag: 'none' } }); // (ni téléphone en main, ni sac à dos au volant)
       if (!ch || !ch.group) return;
       c.occ = ch;
       const st = v.seat, sc = ch.scale || 1;
@@ -1525,7 +1526,7 @@ export function createCars(T) {
       // même convention que le module joueur : origine du groupe = bassin − 0,5 m (pose assise)
       ch.group.position.set(st ? st.x : -(v.spec.width || 1.8) * 0.2, (st ? st.y : 0.45) - 0.5 * sc, st ? st.z : 0.12);
       ch.group.rotation.set(0, 0, 0); ch.group.visible = true;
-      ch.setState({ anim: 'sit', speed: 0, wheel: v.wheelPos || null, steer: 0 });
+      ch.setState({ anim: 'sit', speed: 0, wheel: wheelFor(v, ch.group), steer: 0 });
       if (ch.snap) ch.snap();
       v.occupant = ch;
     } catch (e) { c.occ = null; }

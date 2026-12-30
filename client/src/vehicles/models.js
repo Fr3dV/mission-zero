@@ -4,7 +4,8 @@ import { ALL_VEHICLE_BY_ID as VEHICLE_BY_ID } from '@shared/catalog.js';
 import { DEFS } from './defs.js';
 import { buildCar } from './body.js';
 import { SERVICE_DEFS, buildBox, boxInfo } from './service.js';
-import { getPaint, getMisc, getGlass, createLightsMaterial, CH, ATLAS_UV } from './materials.js';
+import { getPaint, getMisc, getGlass, createLightsMaterial, CH, ATLAS_UV, textUV } from './materials.js';
+import { createAerial } from './aerial.js';
 import { GeoBuilder, mat } from './geo.js';
 
 const cache = new Map();
@@ -113,7 +114,8 @@ export function getCarGeometry(typeId) {
  * Crée un modèle autonome (showroom, joueurs distants, trafic).
  * group.userData = { wheels:[AVG, AVD, ARG, ARD], setLights({head, brake, reverse, blinkL, blinkR, drl, sign}),
  *                    setSteer(angleRad, >0 = droite), spinWheels(distanceM), setLOD(bool), chassis, typeId, info, dispose(),
- *                    setPlate(index 0..PLATE_COUNT-1), plate, setBeacon(bool), beacon, flashBeacon(gauche, droite) }
+ *                    setPlate(index 0..PLATE_COUNT-1), plate, setBeacon(bool), beacon, flashBeacon(gauche, droite),
+ *                    aerial (pompier_echelle : échelle articulée, voir aerial.js ; null sinon) }
  */
 export function createMesh(typeId, color) {
   const c = getCarGeometry(typeId);
@@ -146,12 +148,15 @@ export function createMesh(typeId, color) {
     return m;
   });
 
+  // échelle aérienne : un seul maillage tant qu'elle est repliée (aerial.js)
+  const aerial = def.aerial ? createAerial(chassis, misc, { textUV }) : null;
+
   let lodOn = false, beacon = null;
   const plateRect = lightsMat.userData.plate;
   group.userData = {
     typeId: spec.id, info: c.info, chassis, wheels, lightsMaterial: lightsMat,
     parts: { bodyHi, miscHi, bodyLo, miscLo, glassHi, lights },
-    plate: -1, beacon: false,
+    plate: -1, beacon: false, aerial,
     /** Choisit la plaque d'immatriculation (index dans l'atlas) : simple uniform du matériau des optiques de la voiture. */
     setPlate(i) {
       i = ((Math.round(+i) || 0) % PLATE_COUNT + PLATE_COUNT) % PLATE_COUNT;
@@ -194,8 +199,9 @@ export function createMesh(typeId, color) {
       bodyHi.visible = miscHi.visible = glassHi.visible = !on; bodyLo.visible = miscLo.visible = on;
       for (const w of wheels) w.visible = !on;
       if (beacon) beacon.visible = group.userData.beacon && !on;
+      if (aerial) aerial.setLOD(on);
     },
-    dispose() { lightsMat.dispose(); group.removeFromParent(); },
+    dispose() { if (aerial) aerial.dispose(); lightsMat.dispose(); group.removeFromParent(); },
   };
   group.userData.setLights({});
   group.userData.setPlate(c.info.plate);

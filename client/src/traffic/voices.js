@@ -1,5 +1,5 @@
 // Trafic — la rue vous répond (contrat v7, chantier V5) : choix du témoin et de la réplique, débit, silences,
-// mémoire de quartier. Les bulles sont dessinées par speech.js ; l'audio babille sur `witness:say`.
+// mémoire de quartier. Les bulles sont dessinées par speech.js ; l'audio dit la phrase sur `witness:say` (audio/street.js).
 //
 // Règle d'attribution commune (v6) : seul le véhicule du joueur local fait parler la rue.
 // Débit : une réplique par 2,2 s, 8 s par piéton, aucune répétition parmi les 20 dernières ; muet si un panneau est
@@ -71,6 +71,7 @@ export function pickLine(table, key, vars, recent, rand = Math.random) {
 }
 
 export const PAG_CELL = 128, PAG_SEC = 120, PAG_MAX = 64;
+const lifeOf = (text) => Math.max(2.2, 1.1 + text.length / 14);     // s : la bulle reste le temps de la phrase dite
 const cellKey = (x, z) => Math.floor(x / PAG_CELL) * 65536 + Math.floor(z / PAG_CELL);
 /** Niveau (0..1) de la case de (x, z) à l'instant t (s) : décroissance linéaire jusqu'à 0 en 120 s. */
 export function pagaille(cells, x, z, t) {
@@ -160,13 +161,13 @@ export function createVoices(T) {
     if (!text) return false;
     if (!speech) speech = createSpeech(ctx, low ? 3 : 6);
     mood = mood || MOOD[key] || MOOD[key.split('_')[0]] || 'surprised';
-    speech.say(p.group, text, mood);
+    speech.say(p.group, text, mood, { mute: true, life: lifeOf(text) });
     if (p.seed === undefined) p.seed = (Math.random() * 0x7fffffff) | 0;
     p.saidT = T.now; lastSay = T.now;
     recent.push(text); while (recent.length > recentMax) recent.shift();
     if (T.look) T.look(p, (o && o.sec) || 2, o && o.pose);
     stats.said++; stats.last = text; stats.lastKey = key;
-    bus.emit('witness:say', { text, mood, x: p.x, z: p.z, seed: p.seed });
+    bus.emit('witness:say', { text, mood, x: p.x, y: p.y, z: p.z, seed: p.seed, ped: p });
     return true;
   }
   const NONE = {};
@@ -307,6 +308,7 @@ export function createVoices(T) {
   }
 
   const api = {
+    canSpeak, hushed, lines: () => lastSay,                             // pour chatter.js : mêmes silences, dernière réplique (T.now)
     /** Mise au point : force une réplique (clé, humeur facultative) sur le piéton debout le plus proche, sans débit ni silence. */
     say(mood, key) {
       key = key || 'dodge';
@@ -322,10 +324,10 @@ export function createVoices(T) {
       if (!speech) speech = createSpeech(ctx, low ? 3 : 6);
       mood = mood || MOOD[key] || 'surprised';
       if (best.seed === undefined) best.seed = (Math.random() * 0x7fffffff) | 0;
-      speech.say(best.group, text, mood);
+      speech.say(best.group, text, mood, { mute: true, life: lifeOf(text) });
       if (T.look) T.look(best, 2);
       stats.said++; stats.last = text; stats.lastKey = key;
-      bus.emit('witness:say', { text, mood, x: best.x, z: best.z, seed: best.seed });
+      bus.emit('witness:say', { text, mood, x: best.x, y: best.y, z: best.z, seed: best.seed, ped: best });
       return text;
     },
     stats,

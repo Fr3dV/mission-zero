@@ -26,6 +26,7 @@
 //   - klaxon du joueur (onHorn) : sursaut des piétons à moins de 12 m.
 import { createCharacter } from '../player/index.js';
 import { baseHeightAt } from '@shared/terrain.js';
+import { sidestep } from './sidestep.js';
 import { F_WALK, F_ELEV, KIND_STREET, KIND_QUAY } from './graph.js';
 import { A_RESIDENTIAL, A_COMMERCIAL, A_INDUSTRIAL, A_PEDESTRIAN, A_GREEN, A_NOGO } from './areas.js';
 
@@ -48,6 +49,7 @@ export function createPedestrians(T) {
   T.peds = peds;
   const tmp = { e: 0, s: 0, x: 0, z: 0 };
   const tmpN = { h: -1, s: 0, d: 0, lat: 0 };
+  const way = { side: 0, gap: 1 }; // sortie de sidestep
   let target = 0, activeCount = 0, frame = 0, lastAlarm = -9;
 
   // ---- rues piétonnes (routes kind 'pedestrian', hors graphe) : petit index spatial de leurs segments
@@ -390,7 +392,7 @@ export function createPedestrians(T) {
       // réaction au danger : délai avant d'esquiver (les distraits réagissent trop tard)
       react: Math.random() < 0.25 ? 0.7 + Math.random() * 0.6 : 0.12 + Math.random() * 0.3, threatT: 0,
       mode: 0, vx: 0, vz: 0, vy: 0, hy: 0, downT: 0, getT: 0, hitCd: 0, hurt: false, srcX: 0, srcZ: 0,
-      needSnap: false, fdx: 0, fdz: 0, fleeT: 0, watchT: 0, wx: 0, wz: 0, tilt: 0, tiltTarget: 0, yOff: 0, hasKnock: typeof ch.knock === 'function',
+      needSnap: false, sideTo: 0, side1: 0, gapTo: 1, gap: 1, /* se croiser sans se toucher : sidestep.js */ fdx: 0, fdz: 0, fleeT: 0, watchT: 0, wx: 0, wz: 0, tilt: 0, tiltTarget: 0, yOff: 0, hasKnock: typeof ch.knock === 'function',
       // esquive réussie devant le joueur (contrat v6) : dgT = délai avant `pedestrian:dodge`, dgV = son véhicule, dgCd = repos
       dgT: 0, dgV: null, dgCd: 0,
       // flânerie : 0 = trottoirs du graphe, 1 = rue piétonne (fi = indice, fk = sommet visé, fdir, fo = décalage), 2 = place (fi = zone)
@@ -400,7 +402,7 @@ export function createPedestrians(T) {
     return p;
   }
   function activate(p, x, z) {
-    p.x = x; p.z = z; p.active = true; activeCount++;
+    p.x = x; p.z = z; p.active = true; p.held = false; p.pass = 0; activeCount++;
     p.onRoad = false; p.dodgeT = 0; p.stallT = 0; p.stalls = 0; p.crossCd = 5 + Math.random() * 20;
     p.mode = 0; p.vx = p.vz = p.vy = p.hy = 0; p.downT = 0; p.hitCd = 0; p.hurt = false; p.threatT = 0;
     p.dgT = 0; p.dgV = null; p.dgCd = 0;
@@ -590,6 +592,7 @@ export function createPedestrians(T) {
       mx = p.wx - p.x; mz = p.wz - p.z; moving = true;
       p.watchT -= dt;
       if (p.watchT <= 0) {
+        p.held = false;
         if (p.needSnap) { p.needSnap = false; resnap(p); }
         else { p.mode = 0; if (p.idle || p.stage === 2 || p.stage === 5 || p.stage === 6) setAnim(p, 'idle', 0); else walkAnim(p); }
       }
@@ -622,9 +625,12 @@ export function createPedestrians(T) {
         walkAnim(p);
       }
     } else {
-      const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz), st = p.cur * dt;
-      if (d <= st + 0.15) arrive(p);
-      else { mx = dx / d; mz = dz / d; p.x += mx * st; p.z += mz * st; moving = true; }
+      const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz), kd = Math.min(1, dt * 6);
+      if (full && d > 0.01) { sidestep(p, dx / d, dz / d, peds, way); p.sideTo = way.side; p.gapTo = way.gap; if (p.stage !== 3) setAnim(p, p.jog ? 'run' : 'walk', p.cur * p.gap); }
+      p.side1 += (p.sideTo - p.side1) * kd; p.gap += (p.gapTo - p.gap) * kd;
+      const st = p.cur * p.gap * dt, ss = p.side1 * 0.75 * dt;
+      if (d <= st + 0.15 || (d < 0.9 && p.gap < 0.6)) arrive(p); // but atteint, ou déjà occupé par un autre
+      else { mx = dx / d; mz = dz / d; p.x += mx * st - mz * ss; p.z += mz * st + mx * ss; const tx = mx; mx -= mz * p.side1 * 0.4; mz += tx * p.side1 * 0.4; moving = true; }
     }
     if (moving) {
       // rotation douce vers la direction de marche (ou vers ce que l'on regarde)
@@ -738,8 +744,38 @@ export function createPedestrians(T) {
     }
   }
 
+  /**
+   * Une scène se joue entre a et b : les promeneurs qui allaient passer à moins de r m de ce segment s'arrêtent au bord et regardent b.
+   * À rappeler quelques fois par seconde ; ils repartent une demi-seconde après le dernier appel. Ceux qui y sont déjà continuent leur chemin,
+   * même arrêtés là pour un plan précédent.
+   */
+  function hold(ax, az, bx, bz, r, y) {
+    const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz || 1, r2 = r * r;
+    for (let i = 0; i < peds.length; i++) {
+      const p = peds[i];
+      if (!p.active || (y !== undefined && Math.abs(p.y - y) > LEVEL)) continue;
+      if (p.pass > 0) { p.pass--; continue; }
+      const kept = p.mode === 4 && p.held;
+      if (!kept && (p.mode !== 0 || p.idle || p.onRoad || p.dodgeT > 0)) continue;
+      if (!kept && p.stage !== 0 && p.stage !== 1 && p.stage !== 4) continue;
+      const x = p.x - ax, z = p.z - az; if (x * x + z * z > 900) continue;
+      let t = Math.max(0, Math.min(1, (x * dx + z * dz) / L)), ex = x - dx * t, ez = z - dz * t;
+      const e2 = ex * ex + ez * ez;
+      if (kept) {
+        // arrêté pour un plan précédent, il gêne celui-ci : il reprend sa marche (60 appels, deux secondes environ) ; loin d'ici, il repart de lui-même
+        if (e2 < r2 * 0.8) { p.watchT = 0; p.pass = 60; } else if (e2 < (r + 1.5) * (r + 1.5) && p.watchT < 0.6) p.watchT = 0.6;
+        continue;
+      }
+      if (e2 < r2) continue;
+      const nx = x - Math.sin(p.yaw) * p.cur * 0.8, nz = z - Math.cos(p.yaw) * p.cur * 0.8;
+      t = Math.max(0, Math.min(1, (nx * dx + nz * dz) / L)); ex = nx - dx * t; ez = nz - dz * t;
+      if (ex * ex + ez * ez > r2) continue;
+      p.mode = 4; p.held = true; p.watchT = 0.6; p.wx = bx; p.wz = bz; setAnim(p, 'idle', 0);
+    }
+  }
+
   return {
-    update, onHorn, list: peds, alarm, probe, promenades: proms.length,
+    update, onHorn, hold, list: peds, alarm, probe, promenades: proms.length,
     setTarget(n) { target = n; },
     get activeCount() { return activeCount; },
     dispose() { for (const p of peds) { p.group.removeFromParent(); p.ch.dispose && p.ch.dispose(); } peds.length = 0; activeCount = 0; },

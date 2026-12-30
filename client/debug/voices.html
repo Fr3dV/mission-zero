@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" /><link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mission Zéro — essai des voix</title>
+  <style>
+    body{margin:0;background:#0f131b;color:#eef1f6;font:16px/1.45 system-ui,sans-serif} main{max-width:900px;margin:auto;padding:16px}
+    h1{font-size:22px;margin:0 0 4px} h2{font-size:17px;margin:22px 0 8px} p{margin:4px 0;color:#b9c2d0}
+    button{font:inherit;font-weight:600;color:#10131a;background:#ffc93c;border:0;border-radius:10px;padding:10px 14px;cursor:pointer} button.b{background:#33405a;color:#fff}
+    .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0} label{display:flex;gap:8px;align-items:center}
+    .row{display:grid;grid-template-columns:40px 1fr auto;gap:12px;align-items:center;padding:8px 0;border-top:1px solid #263044} .row small{color:#9aa6b8;display:block}
+    .face{width:36px;height:36px;border-radius:50%;background:#ffd9a8;position:relative} .face i{position:absolute;left:12px;top:21px;width:12px;height:10px;border-radius:50%;background:#7a2333;transform:scaleY(.12)}
+    .face:before,.face:after{content:"";position:absolute;top:11px;width:4px;height:6px;border-radius:50%;background:#222;left:10px} .face:after{left:22px}
+    #state{font-weight:700;color:#7ee0a1} pre{white-space:pre-wrap;font-size:12px;color:#9aa6b8}
+  </style>
+  <script type="importmap">
+  { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "@shared/": "/shared/" } }
+  </script>
+</head>
+<body>
+<main>
+  <h1>Essai des voix</h1>
+  <p>Les passants parlent avec les voix françaises de cet appareil. Touchez un personnage pour l'écouter.</p>
+  <div class="bar"><button id="all">Écouter tout le monde</button><button id="cut" class="b">Couper</button><button id="talk" class="b">Conversation, puis « Attention ! »</button><span id="state"></span></div>
+  <div class="bar">
+    <label>Volume <input id="vol" type="range" min="0" max="1" step="0.01"></label>
+    <label>Distance <input id="dist" type="range" min="0" max="36" step="1" value="3"><output id="do">3 m</output></label>
+    <label><input id="cab" type="checkbox"> Dans la voiture</label>
+    <label><input id="amb" type="checkbox"> Bruit de rue (baisse pendant les phrases)</label>
+  </div>
+  <h2>Personnages</h2><div id="cast"></div>
+  <h2>Voix retenues sur cet appareil</h2><pre id="list"></pre>
+  <h2>Journal</h2><pre id="log"></pre>
+</main>
+<script type="module">
+  // Banc d'essai du lecteur de paroles, seul. ?vol=0.02 : volume de départ (sondes discrètes). Mesures : window.__voices.
+  import { createSpeechPlayer, insertDuck, DEFAULT_CAST } from '/src/audio/speechplayer.js';
+  const $ = (id) => document.getElementById(id), q = new URLSearchParams(location.search);
+  let VOICES = null, CLIPS = [];
+  try { ({ VOICES, CLIPS } = await import('@shared/voices-script.js')); } catch { /* textes pas encore livrés : distribution de secours */ }
+  if (!VOICES?.length) VOICES = DEFAULT_CAST;
+  const LINES = ['Bonjour ! Quelle belle journée pour se promener.', 'Tu as vu cette voiture ? Elle brille comme un sou neuf !', 'Oh là là, encore un pigeon sur mon sandwich.', 'Allô ? Oui, je suis presque arrivé !'];
+  $('vol').value = q.get('vol') ?? 0.8;
+  const events = []; let ac = null, duck = null, gain = null;
+  const player = createSpeechPlayer({
+    voices: VOICES, listener: { x: 0, y: 1.6, z: 0 }, prefs: { voices: true, quiet: false }, volume: () => +$('vol').value, cabin: () => ($('cab').checked ? 0.5 : 1),
+    duck: (k) => { events.push({ name: 'duck', k, t: performance.now() }); duck?.(k); },
+    log: (e) => { events.push(e); $('log').textContent = (e.name === 'parole' ? `${e.voice} (${e.device}) départ ${Math.round(e.delay)} ms, volume ${e.volume.toFixed(2)} : ${e.text}` : `   fin : ${e.reason}`) + '\n' + $('log').textContent.slice(0, 4000); },
+  });
+  window.__voices = { player, events, VOICES };
+  const heads = new Map();
+  const speak = (id, text, o = {}) => { const h = player.say(text, { voice: id, x: +$('dist').value, y: 0, z: 0, ...o }); if (!h) $('log').textContent = `${id} : refusé (${player.state})\n` + $('log').textContent; return h; };
+  const lineOf = (id, i) => CLIPS?.find((c) => c.voice === id && !/\{/.test(c.text))?.text || LINES[i % LINES.length];
+  function draw() {
+    $('cast').replaceChildren(...VOICES.map((v, i) => {
+      const c = player.castOf(v.id), row = document.createElement('div'); row.className = 'row';
+      const face = document.createElement('div'); face.className = 'face'; const mouth = document.createElement('i'); face.append(mouth); heads.set(v.id, mouth);
+      const txt = document.createElement('div'), sm = document.createElement('small');
+      txt.append([v.name || v.nom || v.id, v.trait || v.caractere || v['caractère'] || v.character].filter(Boolean).join(' — '));
+      sm.textContent = c ? `${c.device} (${c.lang}), hauteur ${c.pitch}, débit ${c.rate}` : 'pas de voix : babil'; txt.append(sm);
+      const b = document.createElement('button'); b.textContent = 'Écouter'; b.dataset.id = v.id; b.onclick = () => { player.stopAll(); speak(v.id, lineOf(v.id, i)); };
+      row.append(face, txt, b); return row;
+    }));
+    $('list').textContent = player.voices.map((d) => `${d.name}  ${d.lang}  ${d.g || 'genre inconnu'}${d.natural ? '' : '  (timbre synthétique)'}`).join('\n') || 'Aucune voix française installée : les passants babillent.';
+  }
+  let shown = -1, chain = 0;
+  $('all').onclick = () => { player.stopAll(); const my = ++chain; let i = 0; const next = () => { if (my === chain && i < VOICES.length) { const k = i++; speak(VOICES[k].id, lineOf(VOICES[k].id, k), { priority: 'talk', onend: (r) => { if (r !== 'stop') next(); } }); } }; next(); };
+  $('cut').onclick = () => { chain++; player.stopAll(); };
+  $('talk').onclick = () => { chain++; player.stopAll(); speak(VOICES[0].id, 'Et là, figure-toi que mon chat a encore dormi dans le lave-linge toute la matinée.', { priority: 'talk' }); setTimeout(() => speak(VOICES[1 % VOICES.length].id, 'Attention !', { priority: 'danger' }), 1500); };
+  $('dist').oninput = () => { $('do').textContent = $('dist').value + ' m'; };
+  $('amb').onchange = () => {
+    if (!ac) {
+      ac = new AudioContext(); gain = ac.createGain(); gain.gain.value = 0;
+      const buf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = buf.getChannelData(0); let l = 0; for (let i = 0; i < d.length; i++) d[i] = (l = (l + 0.02 * (Math.random() * 2 - 1)) / 1.02) * 3.5;
+      const s = ac.createBufferSource(); s.buffer = buf; s.loop = true; s.connect(gain); s.start(); gain.connect(ac.destination); duck = insertDuck(ac, [gain], ac.destination);
+    }
+    gain.gain.value = $('amb').checked ? 0.25 : 0;
+  };
+  const NAMES = { ok: 'Prêt', locked: 'Touchez la page une fois', novoice: 'Aucune voix française : babil', sick: 'Moteur de voix en panne : babil', muted: 'Silence', off: 'Voix absentes de ce navigateur' };
+  (function loop() {
+    if (player.voicesCount !== shown) { shown = player.voicesCount; draw(); }
+    $('state').textContent = NAMES[player.state] || player.state;
+    const p = player.playing; for (const [id, m] of heads) m.style.transform = `scaleY(${p && p.voice === id ? 0.12 + 0.9 * player.level(p) : 0.12})`;
+    requestAnimationFrame(loop);
+  })();
+</script>
+</body>
+</html>

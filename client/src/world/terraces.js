@@ -169,7 +169,7 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
       for (const o of [-0.42, 0.42]) { // deux chaises côté façade, tournées vers la rue
         const cx = x + dx * o + nx * 0.36, cz = z + dz * o + nz * 0.36, cy = yAt(cx, cz);
         ch.push(chairs.length); chairs.push(mk(cx, cy, cz, yaw)); chairCol.push(tint);
-        seats.push({ x: cx, y: cy, z: cz, yaw, t });
+        seats.push({ x: cx, y: cy, z: cz, yaw, t, tx: x, ty: y, tz: z }); // tx, ty, tz : pied de sa table
       }
       const data = { type: 'terrasse', x, y, z, ti, ch, broken: false };
       if (!low) collision.addCircle({ x, z, r: 0.5, bottom: y - 0.6, top: y + 0.78, tag: 'terrasse', data }); // sous la hauteur testée par les piétons : seuls les véhicules la touchent
@@ -245,8 +245,9 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
   const cam = ctx.camera.position;
   // ---------- 4. clients attablés : petit pool de personnages, seulement sur les terrasses proches
   const POOL = low ? 0 : 16, chars = [];
-  let createCharacter = null, tAcc = 9, failed = false;
-  if (POOL) import('../player/index.js').then((m) => { createCharacter = m.createCharacter; }).catch(() => { failed = true; });
+  let createCharacter = null, atTable = null, tAcc = 9, failed = false;
+  const NEAR_IN = 10, NEAR_OUT = 12.5, NEAR_MAX = low ? 0 : 3, HANDS_R = 26; // m : version proche des trois plus proches clients, mains posées
+  if (POOL) Promise.all([import('../player/index.js'), import('../player/acting.js')]).then(([m, a]) => { atTable = a.atTable; createCharacter = m.createCharacter; }).catch(() => { failed = true; });
   const hidden = new Uint8Array(tables.length); let instDirty = true, lcx = Infinity, lcz = Infinity;
   function refreshInst() {
     if (!mTables) return;
@@ -259,24 +260,37 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
     instDirty = false; lcx = cam.x; lcz = cam.z;
   }
   const occupied = seats.filter((s, i) => hash2(i * 7 + 3, s.t.id * 13) < 0.42);
-  const cand = [];
+  const cand = [], SEATED = ['blouson', 'pull', 'shirt', 'veste', 'hoodie', 'tshirt', 'doudoune']; // assis, ni robe ni manteau long (les pans traversent la chaise), ni sac
   function refresh() {
     cand.length = 0;
-    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([d, s]); }
+    for (const s of occupied) { if (s.t.gone) continue; const d = (s.x - cam.x) ** 2 + (s.z - cam.z) ** 2; if (d < 36 * 36 && !s.empty) cand.push([s.talk ? 0 : d, s]); } // talk : en pleine conversation (chatter.js), il garde sa chaise
     cand.sort((a, b) => a[0] - b[0]); cand.length = Math.min(cand.length, POOL);
     const want = new Set(cand.map((c) => c[1]));
-    for (const c of chars) if (c.seat && !want.has(c.seat)) { c.seat = null; c.ch.group.visible = false; }
+    for (const c of chars) if (c.seat && !want.has(c.seat)) { c.seat = null; c.ch.group.visible = false; if (c.near) { c.near = false; c.ch.setNear?.(false); } }
     for (const [, s] of cand) {
       if (chars.some((c) => c.seat === s)) continue;
       let c = chars.find((q) => !q.seat);
-      if (!c) { if (chars.length >= POOL) break; const k = chars.length; const ch = createCharacter(ctx, { lod: true, shadow: false, name: 'terrasse' + k, gender: k % 2 ? 'f' : 'm' }); scene.add(ch.group); c = { ch, seat: null }; chars.push(c); }
+      if (!c) { if (chars.length >= POOL) break; const k = chars.length; const ch = createCharacter(ctx, { lod: true, shadow: false, attitude: 'relax', name: 'terrasse' + k, gender: k % 2 ? 'f' : 'm', outfit: { top: SEATED[k % SEATED.length], bottom: k % 3 ? 'jean' : 'pantalon', bag: 'none' } }); scene.add(ch.group); c = { ch, seat: null, near: false, d: 0, hands: atTable(ch, k % 3 !== 1) }; chars.push(c); }
       c.seat = s; c.ch.group.visible = true;
-      c.ch.group.position.set(s.x, s.y - 0.04, s.z); c.ch.group.rotation.y = s.yaw;
-      c.ch.setState?.({ anim: 'sit', speed: 0 });
+      const up = 0.445 - 0.405 * (c.ch.scale || 1); c.ch.group.position.set(s.x, s.y + up, s.z); // cuisses posées sur l'assise, quelle que soit la taille
+      c.ch.group.rotation.y = s.yaw;
+      c.ch.setState?.({ anim: 'sit_chair', speed: 0 });
+      const cs = Math.cos(s.yaw), sn = Math.sin(s.yaw), ux = s.tx - s.x, uz = s.tz - s.z;
+      c.hands.place(ux * cs - uz * sn, s.ty + 0.735 - s.y - up, ux * sn + uz * cs); // plateau de sa table, dans son repère
+    }
+    // version proche : au plus une bascule par passage (0,7 s), les plus proches d'abord ; marge entre l'aller et le retour
+    let n = 0, sw = false;
+    for (const [, s] of cand) {
+      const c = chars.find((q) => q.seat === s); if (!c) continue;
+      c.d = Math.hypot(s.x - cam.x, s.z - cam.z); // (vraie distance : un client qui parle est trié en tête à 0)
+      const on = n < NEAR_MAX && c.d < (c.near ? NEAR_OUT : NEAR_IN);
+      if (on) n++;
+      if (on !== c.near && (!sw || !on)) { c.near = on; c.ch.setNear?.(on); sw = true; }
     }
   }
   return {
     count: terr.length, tables: tables.length, chairs: chairs.length, seats, terr, mTables, mChairs, tGeo, cGeo, mat,
+    seated: chars, after: null,   // bavardages (traffic/chatter.js) : [{ ch, seat }] ; after(dt) est appelé une fois les clients animés
     clients: () => chars.filter((c) => c.seat).length, clientsFailed: () => failed,
     /** Une table renversée : ses clients s'en vont. */
     /** Table renversée (hide = true) ou remise en place : masque l'instance et libère ses chaises. */
@@ -285,7 +299,8 @@ export function buildTerraces(ctx, net, bld, river, masks, Q, uniforms) {
       if (instDirty || Math.abs(cam.x - lcx) + Math.abs(cam.z - lcz) > 8) refreshInst();
       if (!POOL || !createCharacter) return;
       if ((tAcc += dt) > 0.7) { tAcc = 0; try { refresh(); } catch (e) { failed = true; createCharacter = null; console.warn('[ville] clients de terrasse désactivés', e); } }
-      for (const c of chars) if (c.seat) c.ch.update?.(dt);
+      for (const c of chars) if (c.seat) { c.ch.update?.(dt); if (c.d < HANDS_R) c.hands(dt); c.hands.show(c.d < HANDS_R); }
+      if (this.after) this.after(dt);
     },
   };
 }

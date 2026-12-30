@@ -22,6 +22,7 @@
 import * as CAT from '@shared/catalog.js';
 import { createEngineAudio, createTrafficVoices, createSiren, createGlideWind } from './engine.js';
 import { createMusic, createCombatMusic } from './music.js';
+import { createStreetVoices } from './street.js';
 
 const LS_KEY = 'mz.audio.volume';
 const NONE = Object.freeze({});
@@ -812,7 +813,9 @@ export function createAudio(ctx) {
   bus.on('track:cp', () => play('checkpoint'));
   // track:end : aucun écouteur (les fanfares sont des appels directs de gameplay/track.js ; la cloche de record vient
   // de mission:end, que track.js émet avec rank).
-  bus.on('witness:say', (e) => { if (e) play('babble', { mood: e.mood, seed: e.seed, x: e.x, z: e.z }); });
+  // paroles de la rue (street.js) : voix françaises de l'appareil, babil de secours, brouhaha des terrasses
+  const street = createStreetVoices(ctx, { graph: () => (ac && G ? { ac, G } : null), play, log: LOG });
+  bus.on('witness:say', (e) => { if (e) street.witness(e); });
   bus.on('birds:scatter', (e) => { if (e) play('flutter', { n: e.n, x: e.x, z: e.z }); });
   bus.on('photo:open', () => { photoOpen = true; });
   bus.on('photo:close', () => { photoOpen = false; });
@@ -903,6 +906,7 @@ export function createAudio(ctx) {
   }
 
   const api = {
+    street, speech: street.player, speak: street.speak,   // paroles (voir street.js)
     get context() { return ac; },
     get ready() { return !!G; },
     get master() { return G?.master || null; },
@@ -951,8 +955,8 @@ export function createAudio(ctx) {
       const night = env?.isNight?.() ? 1 : 0, rain = env?.rain ?? 0;
       const ambLevel = (loggedIn ? 1 : 0.25) * (night ? 0.4 : 0.9) * (veh ? 0.55 : 1);
       stepCity(veh, t);
-      G.amb.gain.setTargetAtTime(ambLevel * 0.5, t, 0.6);
-      G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17), t, 0.5);
+      G.amb.gain.setTargetAtTime(ambLevel * 0.5 * street.duck, t, street.duck < 1 ? 0.15 : 0.6);
+      G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17) * (0.3 + 0.7 * street.duck), t, street.duck < 1 ? 0.15 : 0.5);
       swellT -= dt;
       if (swellT <= 0) { swellT = 1.5 + Math.random() * 3; G.hum.gain.setTargetAtTime(0.05 + Math.random() * 0.12, t, 1.2); }
       // sirènes : le véhicule d'urgence le plus proche (police en poursuite, intervention d'ambiance) est seul audible ;
@@ -1017,6 +1021,7 @@ export function createAudio(ctx) {
         if (farT <= 0) { farT = 18 + Math.random() * 35; if (!night || Math.random() < 0.3) play('honk', { volume: 0.05 + Math.random() * 0.05, pan: Math.random() * 1.6 - 0.8, dur: 0.15 + Math.random() * 0.3 }); }
       }
       G.music.update();
+      street.update(dt);
     },
   };
   return api;

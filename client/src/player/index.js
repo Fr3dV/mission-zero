@@ -20,10 +20,11 @@ import { createBubble, createSpriteRoot } from './bubbles.js';
 import { createWing } from './wing.js';
 import { createPhotoCam } from './photocam.js';
 import { createSafety } from './safety.js';
+import { wheelFor, playerLook } from './acting.js';
 import { clampToWorld, worldBox } from '../vehicles/physics.js';
 import { vehicleLabel } from '../gameplay/depotpure.js';
 
-export { createCharacter };
+export { createCharacter, playerLook };
 
 const TAU = Math.PI * 2;
 const wrap = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
@@ -72,7 +73,7 @@ export function createPlayer(ctx) {
   /** Hauteur du sol : avec y, la surface du niveau de l'appelant ; sans y, le niveau de la rue. */
   const levelAt = (x, z, y) => { const h = Number.isFinite(y) ? heightAt(x, z, y) : heightAt(x, z); return Number.isFinite(h) ? h : 0; };
 
-  let character = createCharacter(ctx, { name: params?.get?.('name') || 'Joueur', lod: false });
+  let character = createCharacter(ctx, { ...playerLook(params?.get?.('name') || 'Joueur'), lod: false });
   scene.add(character.group);
 
   const p = {
@@ -287,7 +288,7 @@ export function createPlayer(ctx) {
     character.group.position.set(st?.x ?? -w * 0.2, gy, st?.z ?? 0.12);
     character.group.rotation.set(0, 0, 0);
     // volant : même convention que le module véhicules (0,36 m devant et au-dessus du bassin)
-    const wh = v.wheelPos || { x: 0, y: (st?.y ?? hips) + 0.36 - gy, z: -0.36 - 0.02, r: 0.175 };
+    const wh = wheelFor(v, character.group) || { x: 0, y: (st?.y ?? hips) + 0.36 - gy, z: -0.36 - 0.02, r: 0.175 };
     character.setState({ anim: 'sit', speed: 0, recline, wheel: wh, steer: 0 });
     character.snap();
     character.setShadow(false);
@@ -487,7 +488,7 @@ export function createPlayer(ctx) {
   bus.on('net:welcome', () => {
     placeAtSpawn();
     const me = ctx.store?.me;
-    if (me?.name && character.group.name !== 'personnage:' + me.name) setAppearance({ name: me.name, color: me.color, skin: me.skin, lod: false });
+    if (me?.name && character.group.name !== 'personnage:' + me.name) setAppearance({ ...playerLook(me.name), lod: false });
   });
 
   // ------------------------------------------------------------------ missions d'agent : roulade, accroupi, visée

@@ -41,6 +41,7 @@
 // Émet `police:stop {vehicle}` : unité à moins de 9 m (+ lengthExtra) du joueur roulant à moins de 1,5 m/s depuis 2 s.
 import { baseHeightAt } from '@shared/terrain.js';
 import { createCharacter } from '../player/index.js';
+import { wheelFor } from '../player/acting.js';
 import { KIND_PEDESTRIAN } from './graph.js';
 import { ALL_VEHICLE_BY_ID } from '@shared/catalog.js';
 import { unitTypesFor, missingType, surplusIndex, speedFactor, lengthExtra, sirenKind, fallbackColor } from './fleet.js';
@@ -81,7 +82,7 @@ const RETIRE_MAX = 12;        // une unité congédiée encore dans le champ res
 const LEVEL = 3;              // écart vertical (m) au-delà duquel on n'est pas au même niveau
 const JUMP = 150;             // téléportation du joueur (m) : trace effacée
 const MAXN = 640;             // nœuds explorés au plus par la recherche d'apparition
-const DRIVER = { color: '#1b2a4a', skin: '#e0ac7e', name: 'agent-zero' };
+const DRIVER = { color: '#1b2a4a', skin: '#e0ac7e', name: 'agent-zero', attitude: 'relax', weather: '', colors: { hat: '#1b2333', bottom: '#1c1e22' }, outfit: { top: 'blouson', bottom: 'pantalon', shoes: 'bottines', hat: 'casquette', bag: 'none', scarf: false, glasses: 0, headphones: false } };
 // Voitures garées : à moins de PARKED_R m (plus 1 m par m/s) d'une voiture à l'arrêt sans conducteur (stationnement,
 // voiture abandonnée), une unité qui rejoue la trace ou coupe un angle se recale dans la bande roulante de la rue
 // (cars.bandLimits : à SWERVE_MARGIN de son bord, au-delà c'est la file des voitures garées), toute sa caisse et en
@@ -405,13 +406,13 @@ export function createPolice(T) {
     const v = u.v;
     if (v.occupant || !v.group) return;
     try {
-      const ch = createCharacter(ctx, { lod: true, shadow: false, color: DRIVER.color, skin: DRIVER.skin, name: DRIVER.name });
+      const ch = createCharacter(ctx, { lod: true, shadow: false, ...DRIVER });
       if (!ch || !ch.group) return;
       const st = v.seat, sc = ch.scale || 1;
       v.group.add(ch.group);
       ch.group.position.set(st ? st.x : -(v.spec.width || 1.7) * 0.2, (st ? st.y : 0.45) - 0.5 * sc, st ? st.z : 0.12);
       ch.group.rotation.set(0, 0, 0); ch.group.visible = true;
-      ch.setState({ anim: 'sit', speed: 0, wheel: v.wheelPos || null, steer: 0 });
+      ch.setState({ anim: 'sit', speed: 0, wheel: wheelFor(v, ch.group), steer: 0 });
       if (ch.snap) ch.snap();
       v.occupant = u.occ = ch;
     } catch (e) { u.occ = null; }

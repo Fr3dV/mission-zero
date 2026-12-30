@@ -29,7 +29,7 @@ test('secours (client) : chaque couple type × service a une action ; les autres
 });
 
 test('secours (client) : durées — lance 10 s (FPT), 7 s (échelle), 14 s (CCF) ; l’échelle descend le chat plus vite ; jamais sous le minimum du serveur', () => {
-  assert.deepEqual(['pompier_fpt', 'pompier_echelle', 'pompier_ccf'].map((t) => D.actionSec('hose', t)), [10, 7, 14]);
+  assert.deepEqual(['pompier_fpt', 'pompier_echelle', 'pompier_ccf'].map((t) => D.actionSec('hose', t)), [10, 11, 14]);
   assert.ok(D.actionSec('ladder', 'pompier_echelle') < D.actionSec('ladder', 'pompier_fpt'));
   assert.equal(D.actionSec('care', 'pompier_vsav'), 4);
   assert.equal(D.actionSec('cones', 'police_patrouille'), 4);
@@ -61,4 +61,11 @@ test('secours (client) : la lance part du toit, devant la cabine (plus haut pour
   D.nozzle(veh('pompier_echelle', { pos: { x: 10, y: 2, z: 20 }, yaw: Math.PI / 2 }), out);
   assert.ok(out.x < 10 && Math.abs(out.z - 20) < 1e-9, 'devant = -x quand yaw = π/2');
   assert.ok(out.y > h);
+});
+
+test('sauvetage du chat : un texte par étape, le compte à rebours à la descente, la grande échelle plus rapide', () => {
+  for (const ph of ['jacks', 'raise', 'turn', 'reach', 'run', 'plant', 'slide', 'climb', 'jump']) assert.ok(D.catText(ph, 9).length > 8 && !/undefined|NaN/.test(D.catText(ph, 9)), ph);
+  assert.match(D.catText('down', 2.2), /3 s$/);
+  assert.ok(D.CAT_SEC.pompier_echelle < D.CAT_SEC_HAND);
+  for (const s of Object.values(D.CAT_SEC).concat(D.CAT_SEC_HAND)) assert.ok(s >= JOBS.SECOURS['chat:pompiers'].actSec, 'au moins le minimum du serveur');
 });

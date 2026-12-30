@@ -3,7 +3,8 @@
 // ctx.quality, de setDensity(0..1), de l'heure du jeu (pointes 7h30–9h et 17h–19h, creux la nuit) et du lieu
 // (type de voies, zones de pois.areas, distance au centre).
 //
-// API : ctx.traffic = { update(dt), setDensity(d), ejectDriver(vehicle, {side}), cars, pedestrians, parked, trams, police, secours, stats, graph }
+// API : ctx.traffic = { update(dt), setDensity(d), ejectDriver(vehicle, {side}), cars, pedestrians, parked, trams, police, secours,
+//                       voices, chatter, stats, graph }
 //   cars        : véhicules IA actifs (objets du module véhicules, driver === 'ai')
 //   pedestrians : états des piétons { active, x, y, z, yaw, group, idle, onRoad, ... }
 //   parked      : voitures garées intactes { v, x, z }
@@ -33,6 +34,8 @@ import { createTrams } from './trams.js';
 import { createNearMiss } from './near.js';
 import { createPolice } from './police.js';
 import { createSecours } from './secours.js';
+import { createVoices } from './voices.js';
+import { createChatter } from './chatter.js';
 
 const BASE = {
   low: { cars: 12, peds: 15, parked: 5 },
@@ -121,6 +124,9 @@ export function createTraffic(ctx) {
   if (hasVehicles) { try { police = createPolice(T); } catch (e) { console.warn('[traffic] police désactivée', e); } }
   let secours = null;
   if (hasVehicles) { try { secours = createSecours(T, cars, police ? police.api : null); } catch (e) { console.warn('[traffic] interventions désactivées', e); } }
+  // paroles de la rue : réactions au joueur (voices.js) et conversations (chatter.js)
+  let voices = null, chatter = null;
+  if (peds) { try { voices = createVoices(T); chatter = createChatter(T, voices.api); } catch (e) { console.warn('[traffic] paroles désactivées', e); } }
   // sondes (captures) : intervention immédiate, flotte de police d'un niveau donné sans passer par les képis
   if (typeof window !== 'undefined') {
     const mz = window.__mz || (window.__mz = {});
@@ -226,7 +232,10 @@ export function createTraffic(ctx) {
 
     if (cars) cars.update(dt, burst);
     keepCalm(dt);
+    if (chatter) chatter.update(dt);
     if (peds) peds.update(dt, burst);
+    if (voices) voices.update(dt);
+    if (chatter) chatter.after(dt);
     if (trams) trams.update(dt);
     if (near) near.update(dt);
     if (police) police.update(dt);
@@ -248,6 +257,8 @@ export function createTraffic(ctx) {
     ejectDriver(vehicle, opts) { return cars ? cars.ejectDriver(vehicle, opts) : false; },
     /** Sirène (secours, gyrophare du joueur) : les voitures IA devant (x, z), dans le sens (fx, fz), se rangent `sec` s. */
     giveWay(x, y, z, fx, fz, range, sec) { if (cars) cars.giveWay(x, y, z, fx, fz, range, sec); },
+    /** Scène filmée entre a et b : les promeneurs s'arrêtent au bord et regardent (pedestrians.js hold). */
+    holdPeds(ax, az, bx, bz, r, y) { peds?.hold(ax, az, bx, bz, r, y); },
     setDensity(d) { density = Math.max(0, Math.min(1, +d || 0)); applyTargets(); },
     get density() { return density; },
     /** Les passants proches de (x, z) s'enfuient ; noWatch : aucun badaud ne s'arrête pour regarder. */
@@ -263,7 +274,8 @@ export function createTraffic(ctx) {
     police: police ? police.api : undefined,
     // Interventions d'ambiance (secours.js) : absentes sans module véhicules.
     secours: secours ? secours.api : undefined,
+    voices: voices ? voices.api : undefined, chatter: chatter ? chatter.api : undefined, // chatter.say(qui, texte, options) : voir chatter.js
     _debug: { T, cars, peds, areas, trams, near, police, secours },
-    dispose() { if (secours) secours.dispose(); if (police) police.dispose(); if (cars) cars.dispose(); if (peds) peds.dispose(); if (trams && trams.dispose) trams.dispose(); },
+    dispose() { if (chatter) chatter.dispose(); if (voices) voices.dispose(); if (secours) secours.dispose(); if (police) police.dispose(); if (cars) cars.dispose(); if (peds) peds.dispose(); if (trams && trams.dispose) trams.dispose(); },
   };
 }

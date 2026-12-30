@@ -2,12 +2,7 @@
 // d'un chemin, carreaux paramétriques. Chaque sommet porte : position, uv (dans un atlas de tuiles), 2 os + poids,
 // index de couleur (palette du personnage). Les normales sont lissées avec soudure par position.
 
-export const ATLAS_COLS = 8, ATLAS_ROWS = 4;
-const INSET = 0.02;
-
-/** Coordonnées d'atlas pour la tuile `tile` (u, v locaux 0..1 ; v = 0 en bas de la tuile). */
-export function atlasU(tile, u) { return ((tile % ATLAS_COLS) + INSET + Math.min(1, Math.max(0, u)) * (1 - 2 * INSET)) / ATLAS_COLS; }
-export function atlasV(tile, v) { return 1 - (Math.floor(tile / ATLAS_COLS) + 1 - (INSET + Math.min(1, Math.max(0, v)) * (1 - 2 * INSET))) / ATLAS_ROWS; }
+import { atlasU, atlasV } from './layout.js';
 
 const sgnPow = (c, e) => (c < 0 ? -Math.pow(-c, e) : Math.pow(c, e));
 export const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -46,24 +41,29 @@ export function frontZ(r, x) {
   const k = Math.min(1, Math.abs((x - (r.x || 0)) / r.rx)), n = r.n || 2;
   return (r.z || 0) - (r.rf ?? r.rx) * Math.pow(1 - Math.pow(k, n), 1 / n);
 }
-export function backZ(r, x) {
-  const k = Math.min(1, Math.abs((x - (r.x || 0)) / r.rx)), n = r.n || 2;
-  return (r.z || 0) + (r.rb ?? r.rf ?? r.rx) * Math.pow(1 - Math.pow(k, n), 1 / n);
-}
 
-const S = { b0: 0, w0: 1, b1: 0 };
+const S = { b0: 0, w0: 1, b1: 0, b2: 0, w2: 0 }; // b2, w2 : troisième os (facultatif, fonctions de pondération)
 const P3 = [0, 0, 0];
 
 export class MeshBuilder {
-  constructor() { this.p = []; this.uv = []; this.si = []; this.sw = []; this.col = []; this.idx = []; }
+  /**
+   * tone : nuance multipliée à la couleur des sommets ajoutés ensuite (1 = aucune) — un nombre, ou fn(x, y, z, u, v) → k.
+   * Sert à l'ombre de contact (sous le menton, entre les mèches, aisselles) et aux dégradés racine → pointe.
+   * Jamais sur COL.BOTTOM, HAT, SHOE, SOLE : les missions d'agent repeignent ces couleurs en les retrouvant à l'identique.
+   */
+  constructor() { this.p = []; this.uv = []; this.si = []; this.sw = []; this.col = []; this.idx = []; this.tn = []; this.tone = 1; this.toned = false; this.nf = []; this.s3 = []; }
+  /** Normale imposée au sommet i (part w), appliquée après le lissage : raccord invisible entre deux pièces voisines. */
+  setNormal(i, x, y, z, w = 1) { this.nf.push(i, x, y, z, w); }
   get count() { return this.col.length; }
 
-  /** skin : [b0, w0, b1] ou fn(x, y, z, S) qui remplit S.b0 / S.w0 / S.b1. */
+  /** skin : [b0, w0, b1] ou fn(x, y, z, S) qui remplit S.b0 / S.w0 / S.b1 (et au besoin S.b2 / S.w2 ; b1 reçoit le reste). */
   vert(x, y, z, tile, u, v, skin, col) {
-    if (typeof skin === 'function') { S.b0 = 0; S.w0 = 1; S.b1 = 0; skin(x, y, z, S); } else { S.b0 = skin[0]; S.w0 = skin[1] ?? 1; S.b1 = skin[2] ?? skin[0]; }
+    if (typeof skin === 'function') { S.b0 = 0; S.w0 = 1; S.b1 = 0; S.w2 = 0; skin(x, y, z, S); if (S.w2) this.s3.push(this.col.length, S.b2, S.w2); } else { S.b0 = skin[0]; S.w0 = skin[1] ?? 1; S.b1 = skin[2] ?? skin[0]; }
     this.p.push(x, y, z); this.uv.push(atlasU(tile, u), atlasV(tile, v));
     this.si.push(S.b0, S.b1); this.sw.push(S.w0);
     this.col.push(col);
+    const k = typeof this.tone === 'function' ? this.tone(x, y, z, u, v) : this.tone;
+    this.tn.push(k); if (k !== 1) this.toned = true;
     return this.col.length - 1;
   }
   /**
@@ -184,8 +184,11 @@ export class MeshBuilder {
   /** Ajoute un autre maillage (pièces mises en cache). */
   append(m) {
     const off = this.count;
-    for (const k of ['p', 'uv', 'si', 'sw', 'col']) { const a = this[k], b = m[k]; for (let i = 0; i < b.length; i++) a.push(b[i]); }
+    if (m.toned) this.toned = true;
+    for (const k of ['p', 'uv', 'si', 'sw', 'col', 'tn']) { const a = this[k], b = m[k]; for (let i = 0; i < b.length; i++) a.push(b[i]); }
     for (let i = 0; i < m.idx.length; i++) this.idx.push(m.idx[i] + off);
+    for (let i = 0; i < m.nf.length; i += 5) this.nf.push(m.nf[i] + off, m.nf[i + 1], m.nf[i + 2], m.nf[i + 3], m.nf[i + 4]);
+    for (let i = 0; i < m.s3.length; i += 3) this.s3.push(m.s3[i] + off, m.s3[i + 1], m.s3[i + 2]);
   }
 
   /** Tableaux typés finaux (normales lissées, sommets confondus soudés pour le calcul). */
@@ -193,35 +196,85 @@ export class MeshBuilder {
     const n = this.count, pos = new Float32Array(this.p), idx = n > 65535 ? new Uint32Array(this.idx) : new Uint16Array(this.idx);
     const nrm = new Float32Array(n * 3);
     // soudure : même position -> même accumulateur
-    const rep = new Int32Array(n), map = new Map();
+    const rep = new Int32Array(n);
+    let size = 1024; while (size < n * 2) size *= 2;
+    const slot = new Int32Array(size).fill(-1), mask = size - 1, q = new Int32Array(n * 3); // table à adressage ouvert (positions au 1/4000 m)
     for (let i = 0; i < n; i++) {
-      const key = (Math.round((pos[i * 3] + 2) * 4000) * 20000 + Math.round((pos[i * 3 + 1] + 1) * 4000)) * 20000 + Math.round((pos[i * 3 + 2] + 2) * 4000); // exact (< 2^53)
-      const j = map.get(key);
-      if (j === undefined) { map.set(key, i); rep[i] = i; } else rep[i] = j;
+      const x = q[i * 3] = Math.round((pos[i * 3] + 2) * 4000), y = q[i * 3 + 1] = Math.round((pos[i * 3 + 1] + 1) * 4000), z = q[i * 3 + 2] = Math.round((pos[i * 3 + 2] + 2) * 4000);
+      let h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)); h = (h ^ (h >>> 15)) & mask;
+      for (;;) {
+        const j = slot[h];
+        if (j < 0) { slot[h] = i; rep[i] = i; break; }
+        if (q[j * 3] === x && q[j * 3 + 1] === y && q[j * 3 + 2] === z) { rep[i] = j; break; }
+        h = (h + 1) & mask;
+      }
     }
     for (let t = 0; t < idx.length; t += 3) {
       const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
       const e1x = pos[b] - pos[a], e1y = pos[b + 1] - pos[a + 1], e1z = pos[b + 2] - pos[a + 2];
       const e2x = pos[c] - pos[a], e2y = pos[c + 1] - pos[a + 1], e2z = pos[c + 2] - pos[a + 2];
       const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-      for (const v of [idx[t], idx[t + 1], idx[t + 2]]) { const r = rep[v] * 3; nrm[r] += nx; nrm[r + 1] += ny; nrm[r + 2] += nz; }
+      let r = rep[idx[t]] * 3; nrm[r] += nx; nrm[r + 1] += ny; nrm[r + 2] += nz;
+      r = rep[idx[t + 1]] * 3; nrm[r] += nx; nrm[r + 1] += ny; nrm[r + 2] += nz;
+      r = rep[idx[t + 2]] * 3; nrm[r] += nx; nrm[r + 1] += ny; nrm[r + 2] += nz;
     }
     for (let i = 0; i < n; i++) {
       const r = rep[i] * 3;
       let x = nrm[r], y = nrm[r + 1], z = nrm[r + 2];
       if (rep[i] !== i) { nrm[i * 3] = x; nrm[i * 3 + 1] = y; nrm[i * 3 + 2] = z; continue; }
-      const l = Math.hypot(x, y, z);
+      const l = Math.sqrt(x * x + y * y + z * z);
       if (l > 1e-12) { x /= l; y /= l; z /= l; } else { x = 0; y = 1; z = 0; }
       nrm[r] = x; nrm[r + 1] = y; nrm[r + 2] = z;
     }
     // (les représentants sont normalisés avant d'être recopiés : second passage pour les copies faites trop tôt)
     for (let i = 0; i < n; i++) if (rep[i] !== i) { const r = rep[i] * 3; nrm[i * 3] = nrm[r]; nrm[i * 3 + 1] = nrm[r + 1]; nrm[i * 3 + 2] = nrm[r + 2]; }
+    for (let t = 0, f = this.nf; t < f.length; t += 5) {
+      const i = f[t] * 3, w = f[t + 4]; let x = nrm[i] * (1 - w) + f[t + 1] * w, y = nrm[i + 1] * (1 - w) + f[t + 2] * w, z = nrm[i + 2] * (1 - w) + f[t + 3] * w; const l = Math.sqrt(x * x + y * y + z * z) || 1;
+      nrm[i] = x / l; nrm[i + 1] = y / l; nrm[i + 2] = z / l;
+    }
     const skinIndex = new Uint16Array(n * 4), skinWeight = new Float32Array(n * 4);
     for (let i = 0; i < n; i++) {
       const w = Math.min(1, Math.max(0, this.sw[i]));
       skinIndex[i * 4] = this.si[i * 2]; skinIndex[i * 4 + 1] = this.si[i * 2 + 1];
       skinWeight[i * 4] = w; skinWeight[i * 4 + 1] = 1 - w;
     }
-    return { count: n, position: pos, normal: nrm, uv: new Float32Array(this.uv), skinIndex, skinWeight, part: new Uint8Array(this.col), index: idx };
+    for (let t = 0, f = this.s3; t < f.length; t += 3) { const i = f[t] * 4; skinIndex[i + 2] = f[t + 1]; skinWeight[i + 2] = f[t + 2]; skinWeight[i + 1] = Math.max(0, skinWeight[i + 1] - f[t + 2]); }
+    return { count: n, position: pos, normal: nrm, uv: new Float32Array(this.uv), skinIndex, skinWeight, part: new Uint8Array(this.col), tone: this.toned ? new Float32Array(this.tn) : null, index: idx };
+  }
+
+  // ---------------------------------------------------------------------------------------------- lot corps
+  /**
+   * Nappe de points déjà calculés : P = x, y, z, rangée par rangée (cols points par rangée).
+   * o : tile, col (nombre ou fn(i, j)), skin fn(x, y, z, S, i, j) ou [b0, w0, b1], uv fn(i, j, out, x, y, z), skip fn(i, j) (case absente),
+   *     tone fn(i, j, x, y, z), sx (−1 : miroir gauche/droite), orient ('vol' par défaut, 'radial', false)
+   */
+  sheet(P, cols, rows, o) {
+    const base = this.count, i0 = this.idx.length, UV = [0, 0], sx = o.sx || 1, { p, uv, si, sw, col, tn, idx } = this, sk = o.skin, fs = typeof sk === 'function', fc = typeof o.col === 'function';
+    if (!fs) { S.b0 = sk[0]; S.w0 = sk[1] ?? 1; S.b1 = sk[2] ?? sk[0]; }
+    for (let j = 0, n = 0; j < rows; j++) for (let i = 0; i < cols; i++, n += 3) {
+      const x = P[n] * sx, y = P[n + 1], z = P[n + 2];
+      if (fs) { S.b0 = 0; S.w0 = 1; S.b1 = 0; S.w2 = 0; sk(x, y, z, S, i, j); if (S.w2) this.s3.push(col.length, S.b2, S.w2); }
+      o.uv(i, j, UV, x, y, z);
+      const k = o.tone ? o.tone(i, j, x, y, z) : 1;
+      p.push(x, y, z); uv.push(atlasU(o.tile, UV[0]), atlasV(o.tile, UV[1])); si.push(S.b0, S.b1); sw.push(S.w0); col.push(fc ? o.col(i, j) : o.col); tn.push(k);
+      if (k !== 1) this.toned = true;
+    }
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+      if (o.skip && o.skip(i, j)) continue;
+      const a = base + j * cols + i, b = a + 1, c = a + cols, d = c + 1;
+      if (sx < 0) idx.push(a, c, b, b, c, d); else idx.push(a, b, c, b, d, c);
+    }
+    if (o.orient !== false) this.orient(i0, base, o.orient || 'vol');
+    return base;
+  }
+  /** Ajoute une pièce mise en cache (main, chaussure) construite pour le côté droit : décalée en x, retournée pour la gauche. */
+  appendSide(m, s, dx, bones) {
+    const off = this.count, n = m.col.length;
+    if (m.toned) this.toned = true;
+    for (let i = 0; i < n; i++) {
+      this.p.push(s * (m.p[i * 3] + dx), m.p[i * 3 + 1], m.p[i * 3 + 2]); this.uv.push(m.uv[i * 2], m.uv[i * 2 + 1]);
+      this.si.push(s < 0 ? bones[m.si[i * 2]] : m.si[i * 2], s < 0 ? bones[m.si[i * 2 + 1]] : m.si[i * 2 + 1]); this.sw.push(m.sw[i]); this.col.push(m.col[i]); this.tn.push(m.tn[i]);
+    }
+    for (let i = 0; i < m.idx.length; i += 3) { const a = m.idx[i] + off, b = m.idx[i + 1] + off, c = m.idx[i + 2] + off; if (s < 0) this.idx.push(a, c, b); else this.idx.push(a, b, c); }
   }
 }

@@ -12,15 +12,34 @@
 <body>
 <div id="info"></div>
 <script type="module">
-// Planche de test des personnages.
-//   ?view=board (défaut) : 12 personnages de face, de trois-quarts et de dos (idle), puis marche / course / assis
-//   ?view=face | hands | body | anim (&i=index du personnage, &rot=degrés)   gros plans
-//   ?n=80 : test de charge (niveau de détail automatique)   ?lod=1 : force la version simplifiée
-//   ?atlas=albedo|normal|rough : affiche l'atlas de textures   ?seed=txt : autre tirage   ?t=secondes : fige l'animation à t
+// Banc d'essai des personnages. Options communes : seed=txt (autre tirage), t=secondes (animation figée, image reproductible),
+//   i=indice du premier nom, gender=m|f, age=, build=, height=, skin=RRGGBB, color=RRGGBB, tenue : top= bottom= shoes= hair= cut= hat= bag= beard=
+//   glasses= scarf=1 helmet=1, smile=0..2, anim=, lod=0|1, soleil=face|cote|dos, low=1 (atlas réduit de la qualité basse)
+// PLANCHES EN CASES (chaque case a sa caméra ; le personnage tourne devant la lumière) :
+//   ?view=visages    8 visages × face, trois quarts, profil          (&cadre=buste pour voir cou et épaules)
+//   ?view=coiffures  les 9 familles × 4 coupes, &rot=0 face, 150 trois quarts dos ; &gender=f ; &casque=1 : gabarit du casque des pompiers, 2 : la tenue des équipages (uniform.js)
+//   ?view=dos        le joueur vu de dos comme en jeu (repos, marche, course, trois quarts) ; &reel=1 : cadrage exact de la caméra du jeu
+//   ?view=corps      6 passants en pied : face, trois quarts, dos
+//   ?view=tenues     les 10 hauts de face et de dos (&gender=)       ?view=attitudes : les 7 attitudes, face et profil
+//   ?view=mains      mains au repos (dehors, dedans, devant, derrière), au téléphone, au volant
+//   ?view=ages       7, 9, 12, 15, 25, 45, 65 et 78 ans, de face et de profil
+//   ?view=gestes     une tenue dans toutes les déformations (marche, course, volant, chaise, plané, panique, accroupi, chute…) &k= &r1= &r2=
+//   ?view=pas        dix instants d'un même cycle (&anim=walk|run|limp… &speed= &k=indice) : de profil puis de dos (&r1= &r2=)
+//   ?view=arret      les petits gestes de l'attente (gait.js), de face et de profil (&k=)
+//   ?view=plan       gros plans de 4 personnages : dos, trois quarts dos, profil, face (&look= &span= &tops=a,b,c,d &att= ; &bag=dos&tient=1 : mains sur les bretelles)
+//   ?view=lod        version proche / version éloignée côte à côte à 15, 28 et 40 m : agrandies, puis en taille réelle du jeu
+// VUES D'ENSEMBLE :
+//   ?view=board : 12 personnages (idle, marche, course, assis) &row=   ?view=face | hands | body | anim (&rot=)   ?n=70 : foule (niveau de détail auto)
+//   ?knock=1&t= (chutes) &getup=1   ?atlas=albedo|normal|rough|height &zoom=1 (pixels réels)
+// Après chargement : __stats (images/s, triangles, fabrication, atlas), __chars.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createCharacter, CHARACTER_ANIMS } from '/src/player/character.js';
 import { getAtlas } from '/src/player/atlas.js';
+import { BONE, REF } from '/src/player/rig.js';
+import { dressUniform } from '/src/player/uniform.js';
+import { phaseRate, GESTURES, GESTURE_SLOT } from '/src/player/gait.js';
+import { strapGrip } from '/src/player/cloth.js';
 
 const params = new URLSearchParams(location.search);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -42,27 +61,31 @@ scene.add(sun);
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({ color: 0x8a867e, roughness: 0.95 }));
 ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
 
-const ctx = { THREE, scene, camera };
+const ctx = { THREE, scene, camera, quality: params.get('low') ? 'low' : 'high' };
+if (params.has('soleil')) sun.position.set(...({ face: [2, 9, 12], cote: [12, 7, 2], dos: [-4, 9, -12] }[params.get('soleil')] || [5, 11, 9]));
 const chars = [];
 const seed = params.get('seed') || '';
 const NAMES = ['Zoé', 'Karim', 'Léa', 'Hugo', 'Inès', 'Paul', 'Aya', 'Marc', 'Chloé', 'Samir', 'Jeanne', 'Louis', 'Nina', 'Théo', 'Emma', 'Yanis'].map((n) => n + seed);
 const forceLod = params.get('lod') === '1' ? true : params.get('lod') === '0' ? false : undefined;
-const view = params.get('view') || 'board';
+const view = params.get('view') || 'board', CASES = ['visages', 'coiffures', 'dos', 'corps', 'tenues', 'attitudes', 'mains', 'ages', 'lod', 'gestes', 'plan', 'pas', 'arret'].includes(view) && !params.get('n') && !params.get('atlas');
 const n = +params.get('n') || 0;
 const add = (name, x, z, rotDeg, anim, speed, extra = {}) => {
   const t0 = performance.now();
   const outfit = {}; for (const k of ['top', 'bottom', 'shoes', 'hair', 'hat', 'bag']) if (params.get(k)) outfit[k] = params.get(k);
-  const c = createCharacter(ctx, { name, lod: forceLod, gender: params.get('gender') || undefined, outfit, ...extra });
+  for (const k of ['cut', 'beard', 'glasses', 'scarf', 'helmet', 'fit', 'motif']) if (params.has(k)) outfit[k] = +params.get(k);
+  const o = { name, lod: forceLod, gender: params.get('gender') || undefined, ...extra, outfit: { ...outfit, ...(extra.outfit || {}) } };
+  for (const k of ['age', 'build', 'height', 'smile']) if (params.has(k)) o[k] ??= +params.get(k);
+  for (const k of ['skin', 'color']) if (params.has(k)) o[k] ??= '#' + params.get(k);
+  const c = createCharacter(ctx, o);
   c.buildMs = performance.now() - t0;
   c.group.position.set(x, 0, z); c.group.rotation.y = Math.PI + rotDeg * Math.PI / 180;
   c.setState({ anim, speed, wheel: anim === 'sit' && params.get('wheel') !== '0' ? { x: 0, y: (0.5 + 0.36) * c.scale, z: -0.38, r: 0.175 } : null, steer: +(params.get('steer') || 0) });
   if (anim === 'sit') for (let k = 0; k < 20; k++) c.setState({ steer: +(params.get('steer') || 0) });
   scene.add(c.group); chars.push(c); return c;
 };
-let buildFirst = 0;
 if (params.get('atlas')) {
   const a = getAtlas().canvases[params.get('atlas')] || getAtlas().canvases.albedo;
-  const d = document.createElement('div'); d.id = 'atlas'; a.style.width = '100%'; d.appendChild(a); document.body.appendChild(d);
+  const d = document.createElement('div'); d.id = 'atlas'; if (!params.get('zoom')) a.style.width = '100%'; d.appendChild(a); window.__pret = true; document.body.appendChild(d);
 } else if (params.get('knock')) {
   // planche « chocs » : ?knock=1&t=secondes (instant figé après le choc) &getup=1 (relevé déclenché 1 s après le repos)
   const KMH = [5, 20, 50, 90], DIRS = [[0, -1], [0, 1], [1, 0], [-0.7, -0.7]]; // de dos, de face, de côté, de biais (repère du personnage)
@@ -73,6 +96,8 @@ if (params.get('atlas')) {
   window.__knock = () => { for (const c of chars) c.result = c.knock(c.knockArgs); };
   camera.fov = 30; camera.position.set(7.5, 6.5, 9.5); camera.lookAt(0, 0.3, -4.6);
   if (params.has('row')) { const r = +params.get('row'); camera.fov = 22; camera.position.set(0.5, 2.6, 9 - r * 3.2); camera.lookAt(0, 0.55, -r * 3.2); }
+} else if (CASES) {
+  buildCells();
 } else if (n) {
   for (let i = 0; i < n; i++) add('pieton' + i + seed, (i % 16) * 1.3 - 9.75, -Math.floor(i / 16) * 2.4, 0, i % 3 === 0 ? 'run' : i % 3 === 1 ? 'walk' : 'idle', i % 3 === 0 ? 6 : 1.4);
   camera.position.set(0, 5.5, 16); camera.lookAt(0, 0.8, -3);
@@ -97,6 +122,91 @@ if (params.get('atlas')) {
   else { camera.position.set(0, 1.2, 9.5); camera.lookAt(0, 0.92, 0); }
 }
 camera.updateProjectionMatrix();
+
+// ---------------------------------------------------------------------------------------------- planches en cases
+// case : { c personnage, rot degrés (0 = de face), x y w h (fractions de la fenêtre), look [hauteur visée], span (m visibles en hauteur),
+//          dist (m), bone (l'os visé au lieu de l'axe), pitch (rad, caméra plus haute), fov (impose le champ), label }
+function buildCells() {
+  const cells = window.__cells = [], i0 = +(params.get('i') || 0), nm = (k) => NAMES[(i0 + k) % NAMES.length];
+  const person = (k, anim = params.get('anim') || 'idle', speed = +(params.get('speed') || (anim === 'run' ? 5.5 : 1.4)), extra = {}) => add(extra.name || nm(k), 0, 0, 0, anim, speed, { lod: forceLod ?? false, ...extra });
+  const grid = (list, cols, rows, y0 = 0, y1 = 1) => list.forEach((o, k) => { o.x = (k % cols) / cols; o.y = y0 + Math.floor(k / cols) / rows * (y1 - y0); o.w = 1 / cols; o.h = (y1 - y0) / rows; cells.push(o); });
+  const rot0 = +(params.get('rot') || 0);
+  if (view === 'visages') {
+    const P = []; for (let k = 0; k < 8; k++) P.push(person(k));
+    const bust = params.get('cadre') === 'buste';
+    grid([0, 40, 90].flatMap((rot) => P.map((c) => ({ c, rot, ...(bust ? { look: 1.5, span: 0.62 } : { bone: BONE.HD, at: [0, 0.095, 0], span: 0.38 }), dist: 3 }))), 8, 3);
+  } else if (view === 'coiffures') {
+    const F = ['court', 'rase', 'afro', 'milong', 'long', 'chignon', 'queue', 'calvitie', 'chauve'], L = [];
+    for (let cut = 0; cut < 4; cut++) for (let k = 0; k < 9; k++) L.push({ c: person(k, 'idle', 0, { name: 'coiffure' + k + seed, gender: params.get('gender') || (k === 0 || k === 1 || k > 6 ? 'm' : 'f'), age: k > 6 ? 58 : 27, outfit: { hair: F[k], cut, hat: params.get('hat') || 'none', glasses: 0, scarf: 0, headphones: false, bag: 'none', helmet: params.get('casque') ? true : undefined } }), rot: rot0, bone: BONE.HD, at: [0, 0.07, 0], span: 0.5, dist: 3, label: F[k] + ' ' + cut });
+    if (params.get('casque') === '2') for (const o of L) dressUniform(o.c, 'pompiers', o.c.look.name);
+    else if (params.get('casque')) for (const o of L) { const m = new THREE.Mesh(new THREE.SphereGeometry(0.124, 20, 10, 0, 7, 0, 1.7), new THREE.MeshStandardMaterial({ color: '#dfe3e8', transparent: true, opacity: 0.75 })); m.scale.set(1, 1.02, 1.12); m.position.set(0, 0.112, 0.004); o.c.bones[BONE.HD].add(m); }
+    grid(L, 9, 4);
+  } else if (view === 'dos') {
+    const real = !!params.get('reel'), D = { look: null, span: 2.15, dist: 4.6, pitch: 0.22, game: real }, L = [];
+    for (let k = 0; k < 5; k++) L.push({ ...D, c: person(k), rot: 180 });
+    if (!real) for (let k = 0; k < 5; k++) L.push({ ...D, c: person(k, k < 2 ? 'walk' : k < 4 ? 'run' : 'idle', k < 2 ? 1.5 : 5.5), rot: k % 2 ? 205 : 180 });
+    grid(L, 5, real ? 1 : 2);
+  } else if (view === 'corps') {
+    const P = []; for (let k = 0; k < 6; k++) P.push(person(k));
+    grid(P.flatMap((c) => [0, 40, 180].map((rot) => ({ c, rot, look: null, span: 2.05, dist: 7, pitch: 0.06 }))), 9, 2);
+  } else if (view === 'tenues') {
+    const T = ['tshirt', 'shirt', 'pull', 'hoodie', 'blouson', 'veste', 'manteau', 'trench', 'doudoune', 'robe'];
+    const P = T.map((top, k) => person(k, 'idle', 0, { name: 'tenue' + k + seed, gender: params.get('gender') || (k % 2 || top === 'robe' ? 'f' : 'm'), attitude: 'relax', outfit: { top } }));
+    grid([20, 200].flatMap((rot) => P.map((c) => ({ c, rot, look: null, span: 2.05, dist: 7, pitch: 0.06, label: rot < 90 ? c.look.top : '' }))), 10, 2);
+  } else if (view === 'attitudes') {
+    const P = ['relax', 'pockets', 'phone', 'crossed', 'behind', 'hip'].map((attitude, k) => person(k, 'idle', 0, { attitude }));
+    P.push(person(6, 'sit_chair', 0), person(7, 'sit', 0));
+    grid([20, 100].flatMap((rot) => P.map((c) => ({ c, rot, look: null, span: 2.05, dist: 7, pitch: 0.06, label: rot < 90 ? c.look.attitude : '' }))), 8, 2);
+  } else if (view === 'mains') {
+    const a = person(0, 'idle', 0, { attitude: 'relax' }), b = person(3, 'idle', 0, { attitude: 'relax' }), p = person(1, 'idle', 0, { attitude: 'phone' }), v = person(2, 'sit', 0);
+    const H = { span: 0.34, dist: 2.4 }, L = [a, b].flatMap((c) => [90, -60, 0, 180].map((rot) => ({ ...H, c, rot, bone: BONE.HL })));
+    L.splice(3, 1, { ...H, c: p, rot: -30, bone: BONE.HR, label: 'téléphone' }); L.splice(7, 1, { ...H, c: v, rot: 30, bone: BONE.HL, label: 'volant' });
+    grid(L, 4, 2);
+  } else if (view === 'ages') {
+    const P = [7, 9, 12, 15, 25, 45, 65, 78].map((age, k) => person(k, 'idle', 0, { name: 'age' + age + seed, age, gender: params.get('gender') || (k % 2 ? 'f' : 'm') }));
+    grid([15, 90].flatMap((rot) => P.map((c) => ({ c, rot, look: 0.93, span: 2.1, dist: 8, label: rot < 90 ? c.look.age + ' ans' : '' }))), 8, 2);
+  } else if (view === 'gestes') { // une tenue, toutes les déformations : marche, course, volant, chaise, bras levés (plané, panique, accroupi), chute
+    const A = [['walk', 1.5], ['run', 6], ['sit', 0], ['sit_chair', 0], ['glide', 0], ['flee', 5], ['cower', 0], ['fall', 0], ['point', 0], ['clap', 0]], P = A.map(([a, v]) => person(+(params.get('k') || 0), a, v, { attitude: 'relax' }));
+    grid([+(params.get('r1') || 200), +(params.get('r2') || 80)].flatMap((rot) => P.map((c, k) => ({ c, rot, look: k === 2 || k === 3 || k === 6 ? 0.7 : 0.98, span: k === 4 || k === 5 ? 2.35 : 2.0, dist: 7, pitch: 0.08, label: rot > 90 ? A[k][0] : '' }))), 10, 2);
+  } else if (view === 'pas') {
+    const a = params.get('anim') || 'walk', P = Array.from({ length: 10 }, () => person(+(params.get('k') || 0), a, undefined, { attitude: params.get('att') || 'relax' }));
+    P.forEach((c, k) => { c.later = k / 10 * Math.PI * 2 / phaseRate(+(params.get('speed') || (a === 'run' ? 5.5 : 1.4)) / c.scale, a === 'run' || a === 'flee' ? 1 : 0, c.look.gait.cadence); });
+    grid([+(params.get('r1') || 90), +(params.get('r2') || 180)].flatMap((rot) => P.map((c) => ({ c, rot, look: 0.93, span: 2.05, dist: 7, pitch: 0.05 }))), 10, 2);
+  } else if (view === 'arret') {
+    const P = GESTURES.map((w, k) => { const c = person(+(params.get('k') || 0), 'idle', 0, { attitude: 'relax' }), G = c.look.gait; G.force = k; G.hold = 0; c.later = 60 + (Math.ceil((60 + G.phase * 3) / GESTURE_SLOT + G.phase * 1.7) - G.phase * 1.7) * GESTURE_SLOT + (w === 'epaules' ? 1.1 : 1.7) - 60 - G.phase * 3; c.later -= +(params.get('t') || 0); return c; });
+    grid([10, 75].flatMap((rot) => P.map((c, k) => ({ c, rot, look: null, span: 2.05, dist: 7, pitch: 0.05, label: rot < 30 ? GESTURES[k] : '' }))), 8, 2);
+  } else if (view === 'plan') { // gros plan du buste (&look= hauteur, &span= cadre), 4 noms × dos, trois quarts, profil, face ; &tops=a,b,c,d impose un haut par personnage
+    const T = (params.get('tops') || '').split(','), P = [0, 1, 2, 3].map((k) => person(k, params.get('anim') || 'idle', undefined, { attitude: params.get('att') || 'relax', ...(T[k] ? { outfit: { top: T[k] } } : {}) }));
+    if (params.has('tient')) for (const c of P) { c.look.gait.hold = 1; c.look.gait.grip = strapGrip(c.look); }
+    grid([180, 215, 270, 0].flatMap((rot, r) => P.map((c) => ({ c, rot, look: +(params.get('look') || 1.2), span: +(params.get('span') || 0.8), dist: 5, pitch: r < 2 ? 0.2 : 0.05 }))), 8, 2);
+  } else if (view === 'lod') {
+    const D = [15, 28, 40], L = [], S = [];
+    D.forEach((d, j) => { for (let k = 0; k < 2; k++) for (const lod of [false, true]) { const c = person(j * 2 + k, k ? 'walk' : 'idle', 1.4, { lod }); L.push({ c, rot: k ? 140 : 20, look: null, span: 2.1, dist: d, label: `${d} m ${lod ? 'éloignée' : 'proche'}` }); S.push({ c, rot: k ? 140 : 20, look: null, dist: d, game: true }); } });
+    grid(L, 12, 1, 0, 0.72); grid(S, 12, 1, 0.72, 1);
+  }
+  for (const o of cells) if (o.label) { const e = document.createElement('div'); e.textContent = o.label; e.style.cssText = `position:fixed;left:${o.x * 100}%;width:${o.w * 100}%;top:calc(${(o.y + o.h) * 100}% - 18px);text-align:center;font-size:12px;text-shadow:0 1px 2px #000`; document.body.appendChild(e); }
+  ground.visible = view !== 'visages' && view !== 'coiffures' && view !== 'mains';
+  scene.fog = null;
+}
+const cellCam = new THREE.PerspectiveCamera(30, 1, 0.05, 200), aimAt = new THREE.Vector3();
+function renderCells() {
+  const W = innerWidth, Hh = innerHeight;
+  renderer.setScissorTest(true);
+  for (const o of window.__cells) {
+    for (const c of chars) c.group.visible = c === o.c;
+    const yaw = o.c.group.rotation.y;
+    o.c.group.rotation.y = Math.PI + o.rot * Math.PI / 180; o.c.group.updateMatrixWorld(true);
+    const x = Math.round(o.x * W), y = Math.round(o.y * Hh), w = Math.round((o.x + o.w) * W) - x, h = Math.round((o.y + o.h) * Hh) - y;
+    if (o.bone != null) { aimAt.set(...(o.at || [0, -0.09, 0])); o.c.bones[o.bone].localToWorld(aimAt); }
+    else aimAt.set(0, o.game ? 0.855 * o.c.look.height : o.look == null ? 0.5 * o.c.look.height + 0.02 : o.look * (o.span < 1 ? o.c.look.height / 1.78 : 1), 0);
+    const p = o.pitch || 0;
+    cellCam.fov = 2 * Math.atan(o.game ? Math.tan(Math.PI / 6) * h / 720 : o.span / 2 / o.dist) * 180 / Math.PI; cellCam.aspect = w / h; cellCam.updateProjectionMatrix();
+    cellCam.position.set(aimAt.x, aimAt.y + Math.sin(p) * o.dist, aimAt.z + Math.cos(p) * o.dist); cellCam.lookAt(aimAt);
+    renderer.setViewport(x, Hh - y - h, w, h); renderer.setScissor(x, Hh - y - h, w, h);
+    renderer.render(scene, cellCam);
+    o.c.group.rotation.y = yaw;
+  }
+}
 const builds = chars.map((c) => c.buildMs).sort((a, b) => a - b);
 window.__chars = chars; window.__builds = builds;
 const freeze = params.has('t') ? +params.get('t') : null;
@@ -110,17 +220,18 @@ if (params.get('knock')) {
   }
   window.__ragdolls = () => chars.map((c) => [c.result, c.anim, c.ragdoll.settled, c.ragdoll.face, +c.down.toFixed(2)].join(':'));
 } else if (freeze != null) for (let i = 0; i < 240; i++) for (const c of chars) c.update(freeze / 240);
+for (const c of chars) if (c.later) for (let i = 0; i < 120; i++) c.update(c.later / 120);
 const clock = new THREE.Clock();
 let fpsT = 0, fpsN = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
   if (freeze == null) for (const c of chars) c.update(dt);
-  renderer.render(scene, camera);
+  if (window.__cells) renderCells(); else renderer.render(scene, camera);
   fpsT += dt; fpsN++;
   if (fpsT > 0.5) {
     window.__fps = fpsN / fpsT;
-    window.__stats = { chars: chars.length, fps: Math.round(window.__fps), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, buildMedian: +(builds[builds.length >> 1] || 0).toFixed(2), buildMax: +(builds[builds.length - 1] || 0).toFixed(2), buildTotal: +builds.reduce((a, b) => a + b, 0).toFixed(1) };
-    document.getElementById('info').textContent = `${chars.length} personnages — ${Math.round(window.__fps)} fps — ${renderer.info.render.calls} draw calls — ${renderer.info.render.triangles} triangles — création : médiane ${window.__stats.buildMedian} ms, max ${window.__stats.buildMax} ms`;
+    window.__stats = { chars: chars.length, fps: Math.round(window.__fps), calls: renderer.info.render.calls, tris: renderer.info.render.triangles, buildMedian: +(builds[builds.length >> 1] || 0).toFixed(2), buildMax: +(builds[builds.length - 1] || 0).toFixed(2), buildTotal: +builds.reduce((a, b) => a + b, 0).toFixed(1), atlasMs: chars.length ? Math.round(getAtlas().ms.total) : 0 };
+    document.getElementById('info').textContent = `${chars.length} personnages — ${Math.round(window.__fps)} fps — ${renderer.info.render.calls} draw calls — ${renderer.info.render.triangles} triangles — création : médiane ${window.__stats.buildMedian} ms, max ${window.__stats.buildMax} ms — atlas ${window.__stats.atlasMs} ms`;
     fpsT = 0; fpsN = 0;
   }
 });
