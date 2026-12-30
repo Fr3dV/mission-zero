@@ -320,7 +320,7 @@ export function createEstate(g) {
   /** La teinte choisie à l'achat (l'UI l'émet avec intent:buyCar) sert de repli tant que le profil ne la porte pas. */
   bus.on('intent:buyCar', (e) => { if (e?.typeId && typeof e.color === 'string') wanted[e.typeId] = e.color; });
   /** Hors mission, hors course de taxi, hors Chiche (g.busy est fourni par index.js). */
-  const free = () => !inMission() && !g.busy?.();
+  const free = () => !inMission() && !g.busy?.() && !g.arms?.ending; // (la fin d'une mission d'agent garde l'écran pour elle)
   const uiOpen = () => { try { return !!ctx.ui?.isOpen?.(); } catch { return false; } };
   function fanfare(typeId, closePanel) {
     const driving = ctx.player?.mode === 'vehicle';

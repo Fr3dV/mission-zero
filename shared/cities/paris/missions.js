@@ -441,6 +441,33 @@ const RAW = [
     start: PLACE.courDeRome,
     steps: [S(PLACE.operaPlace, "Kiosque de la place de l'Opéra")],
   },
+  // ---- Missions d'agent (Bureau des Bruits perdus) : ajoutées à la fin, voir le type « agent » de content-core.js ----
+  // Lieux contrôlés en jeu : ni eau, ni chaussée, ni bâtiment dans les zones ; tronçons de 100 à 185 m, tout se fait à pied.
+  {
+    // première mission d'agent : ouverte dès le niveau 1, à 160 m du point d'apparition ; la Pichenette seule, puis l'Épuisette
+    id: 'bbp_la', level: 1, type: 'agent', reward: 1700, cooldownSec: 180, arms: 'bbp_la',
+    title: 'Qui a volé le la ?',
+    description: "Plus un musicien ne trouve son la : le Maestro l'a mis en bocal ! Prenez la Pichenette du Bureau, endormez ses voleurs en chaussons dans les Tuileries et rendez la note à Paris.",
+    giver: { name: 'Colette Triolet', role: 'Bureau des Bruits perdus' },
+    start: PLACE.rivoliConcorde,
+    steps: [
+      S({ x: 215, z: 40 }, 'Endormez les voleurs du jardin', { kind: 'combat', scale: true, radius: 30, holdSec: 15, snap: false, cp: [197, 22], radio: ['Ici Colette. Ils ont chacun un bruit volé dans leur bocal !', 'Un petit « pop », et au lit. Ils adorent dormir.'] }),
+      S({ x: 322, z: 92 }, 'Suivez la note qui s’envole !', { kind: 'goto', lure: true, radius: 12, snap: false, radio: ['Le la s’échappe ! Suivez-le, vite !', 'Je vous prépare un nouvel outil…'] }),
+      S({ x: 240, z: 130 }, 'Rendez le la à Paris', { kind: 'combat', won: 'Écoutez… le la est revenu !', radius: 36, holdSec: 20, snap: false, cp: [260, 112], radio: ['Ils l’ont remis en bocal. C’est très vexant.', 'Changez d’outil quand ils foncent sur vous !'] }),
+    ],
+  },
+  {
+    id: 'bbp_tour', level: 3, type: 'agent', reward: 7500, cooldownSec: 420, arms: 'bbp_tour',
+    title: 'La Tour muette',
+    description: "Le Maestro a débranché la tour Eiffel : plus un grincement, plus un courant d'air. Remontez sa bande du quai Branly jusque sous la Tour, où son Grand Métronome bat la mesure.",
+    giver: { name: 'Colette Triolet', role: 'Bureau des Bruits perdus' },
+    start: PLACE.quaiBranly,
+    steps: [
+      S({ x: -1890, z: 508 }, 'Endormez la bande du quai', { kind: 'combat', scale: true, radius: 30, holdSec: 25, snap: false, cp: [-1913, 503], radio: ['Ici Colette. La tour Eiffel ne fait plus un bruit !', 'Vos trois outils sont prêts. Changez souvent !'] }),
+      S({ x: -1925, z: 690 }, 'Suivez le bruit volé !', { kind: 'goto', lure: true, radius: 14, snap: false, radio: ['Le grincement de la Tour s’échappe ! Suivez-le !', 'J’entends un tic-tac. Un GROS tic-tac.'] }),
+      S({ x: -1957, z: 805 }, 'Rendez ses bruits à la Tour', { kind: 'combat', won: 'Écoutez… la Tour grince à nouveau !', radius: 45, holdSec: 45, snap: false, cp: [-1948, 766], radio: ['Le tic-tac vient d’ici. Restez sur vos gardes…'] }),
+    ],
+  },
 ];
 
 
@@ -479,6 +506,9 @@ export const ROUTE_M = {
   valise_marigny: [1490],
   taxi_palais_royal: [11, 1663],
   journaux_saint_lazare: [830],
+  // missions d'agent : tronçons à pied en ligne directe (AGENT_LEG_M), pas par la chaussée
+  bbp_la: [96, 119, 90],
+  bbp_tour: [156, 185, 119],
 };
 
 export const MISSIONS = buildMissions(tools, RAW, ROUTE_M);

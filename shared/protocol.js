@@ -217,9 +217,10 @@ export const CLOSE = {
 export const MODES = ['foot', 'vehicle'];
 // Animations : l'index voyage dans les états. Ajouts v6 EN FIN de tableau (8 à 10) : un pair plus ancien décode
 // un index inconnu en 'idle' (ANIMS[i] || 'idle') et un serveur plus ancien le ramène à 0.
-// Ajout v7 : 'glide' (index 11, plané de l'Aile) ; aucun autre index n'est attribué dans cette passe.
-export const ANIMS = ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide'];
-export const GLIDE = 11;
+// Ajout v7 : 'glide' (index 11, plané de l'Aile).
+// Missions d'agent : 'aim' (12) et 'aimwalk' (13), même repli ; le serveur ne les relaie que pendant une mission de type 'agent'.
+export const ANIMS = ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide', 'aim', 'aimwalk'];
+export const GLIDE = 11, AIM = 12, AIMWALK = 13;
 // Émotes (C.EMOTE.k) : 0 = klaxon, 1 à 4 = bulles au-dessus du pseudo.
 export const EMOTES = ['', 'Chiche ?', 'Bravo !', 'Oups…', 'Suis-moi'];
 

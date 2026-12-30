@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Mission Zéro — stand d'essai des missions d'agent</title>
+  <style>html,body{margin:0;height:100%;overflow:hidden;background:#1b2330;font:13px/1.45 system-ui,sans-serif;color:#fff}canvas{display:block}
+  #info{position:fixed;left:12px;top:8px;text-shadow:0 1px 2px #000;white-space:pre-line}#nav{position:fixed;right:12px;top:8px}#nav a{color:#7df9ff;margin-left:12px}
+  #cross{position:fixed;left:50%;top:50%;width:0;height:0;display:none}#cross i{position:absolute;width:2px;height:9px;left:-1px;background:#fff;box-shadow:0 0 2px #000}</style>
+  <script type="importmap">
+  { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "@shared/": "/shared/" } }
+  </script>
+</head>
+<body>
+<div id="info"></div><div id="nav"><a href="?view=tools">outils</a><a href="?view=hold">en main</a><a href="?view=fx">effets</a><a href="?view=range">pas de tir</a></div>
+<div id="cross"><i style="transform:translateY(var(--s))"></i><i style="transform:rotate(180deg) translateY(var(--s));transform-origin:1px 0"></i><i style="transform:rotate(90deg) translateY(var(--s));transform-origin:1px 0"></i><i style="transform:rotate(-90deg) translateY(var(--s));transform-origin:1px 0"></i></div>
+<script type="module">
+// Stand d'essai de l'arsenal (lot B), sans la ville ni le reste du jeu.
+//   ?view=tools          les trois outils de profil, puis de trois-quarts arrière ; &spin=degrés, &reload=0..1, &charge=0..1
+//   ?view=hold           six personnages : les trois outils en joue (rangée avant) et à la taille ; &rot=degrés, &pitch=degrés, &crouch=1
+//   ?view=fx             tous les effets, relancés en boucle ; &t=secondes fige l'instant
+//   ?view=range          pas de tir : le VRAI arms.js avec six cibles, deux mobiles, une caisse, un parapet et un passant
+//                        clic : viser et tirer ; R, molette ; window.__stand = sondes
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { createTool, TOOL_LENGTH } from '/src/gameplay/armsmodels.js';
+import { createArmsFx } from '/src/gameplay/armsfx.js';
+import { createCharacter, BONE, PALM } from '/src/player/character.js';
+import { TOOLS } from '@shared/arms.js';
+
+const q = new URLSearchParams(location.search), view = q.get('view') || 'tools', num = (k, d) => (q.has(k) ? +q.get(k) : d), info = document.getElementById('info');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.9; document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(), SKY = 0x9fb9d4; scene.background = new THREE.Color(SKY); scene.fog = new THREE.Fog(SKY, 60, 200);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.05, 400);
+const sun = new THREE.DirectionalLight(0xfff1dd, 2.4); sun.position.set(6, 11, 7); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = 0.02; sun.shadow.bias = -0.0005;
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 60 }); scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x9a917f, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const handlers = {}, bus = { on: (n, f) => (handlers[n] ||= []).push(f), emit: (n, p) => (handlers[n] || []).forEach((f) => f(p)) };
+const ctx = { THREE, scene, camera, renderer, bus, quality: 'high', time: 0, params: q, heightAt: () => 0, world: { isWater: () => false, inBuilding: () => false }, vehicles: { list: [] }, traffic: { pedestrians: [] } };
+const ids = ['pichenette', 'epuisette', 'barbouilleur'];
+let tick = () => {};
+
+if (view === 'tools') {
+  const list = [];
+  ids.forEach((id, i) => { for (let r = 0; r < 2; r++) { const t = createTool(id, { lod: 0 }); t.setCharge(num('charge', 0.75)); if (q.has('reload')) t.setReload(num('reload', 0)); t.group.position.set((i - 1) * 0.62, r ? 1.02 : 1.42, 0); t.group.rotation.set(0, r ? -0.55 : Math.PI / 2, 0); t.group.traverse((o) => { o.castShadow = false; }); scene.add(t.group); list.push(t); } });
+  scene.background.set(0x3a4658); ground.visible = false; camera.position.set(0, 1.22, 2.1); camera.lookAt(0, 1.22, 0); if (q.has('i')) { const x = (num('i', 0) - 1) * 0.62; camera.position.set(x, 1.22, 1.25); camera.lookAt(x, 1.22, 0); }
+  tick = (dt) => { for (const t of list) t.update(dt); if (q.has('spin')) list.forEach((t, i) => { if (i % 2) t.group.rotation.y = num('spin', 0) * Math.PI / 180; }); };
+  info.textContent = ids.map((id) => `${TOOLS[id].name} : ${Math.round(TOOL_LENGTH[id] * 100)} cm`).join('   ');
+} else if (view === 'hold') {
+  const men = [], rot = num('rot', 90) * Math.PI / 180, pitch = num('pitch', 0) * Math.PI / 180, qh = new THREE.Quaternion(), qa = new THREE.Quaternion(), eu = new THREE.Euler();
+  ids.forEach((id, i) => { for (let r = 0; r < 2; r++) { const c = createCharacter(ctx, { name: ['Zoé', 'Karim', 'Léa', 'Hugo', 'Inès', 'Paul'][i * 2 + r], lod: false }); c.group.position.set((i - 1) * 1.25 + (r ? 0.62 : 0), 0, r ? -1.6 : 0); c.group.rotation.y = rot; scene.add(c.group); const t = createTool(id, { lod: 0 }); t.setCharge(0.8); c.bones[BONE.HR].add(t.group); t.group.position.set(0, -PALM, 0); men.push({ c, t, aim: !r, id }); } });
+  camera.fov = 24; camera.position.set(0.2, 1.5, 6.6); camera.lookAt(0.2, 1.0, 0); if (q.has('i')) { const x = (num('i', 0) - 1) * 1.25; camera.position.set(x, 1.45, 2.9); camera.lookAt(x, 1.28, 0); }
+  tick = (dt) => { for (const m of men) {
+    m.c.setState({ anim: q.has('crouch') ? 'crouch' : m.aim ? 'aim' : 'idle', speed: 0, rise: m.aim ? 1 : 0 }); m.c.setAim({ w: m.aim ? 1 : 0, hold: 1, pitch, two: true, long: m.id === 'pichenette' ? 0 : 1, reload: num('reload', -1), move: null }); m.c.update(dt);
+    const h = m.c.bones[BONE.HR]; h.updateWorldMatrix(true, false); h.getWorldQuaternion(qh); qa.setFromEuler(eu.set(m.aim ? pitch : m.id === 'pichenette' ? -0.28 : -0.14, rot + (m.aim ? 0 : 0.12), 0, 'YXZ')); m.t.group.quaternion.copy(qh.invert().multiply(qa)); m.t.group.scale.setScalar(1 / m.c.scale); m.t.update(dt);
+  } };
+} else if (view === 'fx') {
+  const fx = createArmsFx({ ctx, bus, store: {} }), P = [];
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(14, 3, 0.3), new THREE.MeshStandardMaterial({ color: 0xd8ccb4, roughness: 0.9 })); wall.position.set(0, 1.5, -2.15); wall.castShadow = wall.receiveShadow = true; scene.add(wall);
+  const tool = createTool('pichenette'); tool.group.position.set(-5, 1.4, 0.6); tool.group.rotation.y = -0.9; scene.add(tool.group);
+  const dummy = new THREE.Object3D(); dummy.position.set(4.6, 0, 0.6); scene.add(dummy);
+  const fire = () => {
+    fx.clear(); fx.muzzle(tool.muzzle); const m = tool.muzzle.getWorldPosition(new THREE.Vector3()); fx.tracer(m.x, m.y, m.z, -2.6, 1.6, -2); fx.impact(-2.6, 1.6, -2, 0, 0, 1, 'pierre'); fx.impact(-1.6, 1.6, -2, 0, 0, 1, 'metal'); fx.impact(-0.7, 1.6, -2, 0, 0, 1, 'bois'); fx.impact(-3.4, 0, 1, 0, 1, 0, 'sol'); fx.impact(-2.2, 0, 1, 0, 1, 0, 'eau'); fx.impact(0.1, 1.5, -1.9, 0, 0, 1, 'foe');
+    for (let i = 0; i < 5; i++) fx.splat(1 + i * 0.35, 1.1 + (i * 37 % 11) * 0.09, -2, 0, 0, 1); fx.stars(3.4, 1.7, 0.4); fx.zzz(2.4, 1.5, 0.6); fx.net(dummy, 4.6, 0, 0.6, 0.9, 6); fx.net(null, 0.7, 0, 1.2, 0.8, 6); fx.ring(-0.8, 0, 1.2, 1); fx.puff(5.8, 0.2, 0.4); for (let i = 0; i < 4; i++) fx.note(3.2, 1.2, 0, 5.5, 2.6, -1);
+  };
+  camera.fov = 32; camera.position.set(0.2, 2.1, 9.6); camera.lookAt(0.2, 1.05, 0); let t = 9; const freeze = num('t', -1);
+  tick = (dt) => { t += dt; if (t > 2.6 && freeze < 0 || t >= 9) { t = 0; fire(); if (freeze >= 0) { for (let i = 0; i < Math.round(freeze * 120); i++) fx.update(1 / 120); } } const s = Math.sin(performance.now() / 300); fx.flyNet(-1 + s, 2.6, 0.5, 1, 0.1, 0, 0.7, performance.now() / 200); for (let i = 0; i < 5; i++) fx.ball(1.2 + i * 0.4, 2.7 - i * i * 0.04, 0.3, 0.08, TOOLS.barbouilleur.color); if (freeze < 0 || dt > 1) fx.update(dt); else fx.update(0); tool.update(dt); };
+} else {
+  // ---- pas de tir : arms.js réel, joueur et adversaires simplifiés
+  const { collision } = await import('/src/core/collision.js'), { createArms } = await import('/src/gameplay/arms.js'), { store } = await import('/src/core/store.js');
+  ctx.collision = collision; const solid = (x, z, w, d, h, y0, color, tag) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, roughness: 0.85 })); m.position.set(x, y0 + h / 2, z); m.castShadow = m.receiveShadow = true; scene.add(m); collision.addBox({ x, z, hw: w / 2, hd: d / 2, bottom: y0, top: y0 + h, tag }); };
+  solid(-4, -9, 1.6, 0.8, 1.15, 0, 0xb98a4f, 'cover'); solid(3.5, -14, 6, 0.35, 0.95, 0, 0xcfc5ae, 'mur');
+  const man = createCharacter(ctx, { name: 'Zoé', lod: false }); scene.add(man.group);
+  const input = { device: 'kbd', isTouch: false, locked: true, state: { fire: false, aim: false }, h: {}, on(n, f) { this.h[n] = f; }, setArmed() {} };
+  const rig = { yaw: 0, pitch: 0, side: 1, shoulder() {}, recoil(u, s) { rig.pitch -= u * Math.PI / 180; rig.yaw -= s * Math.PI / 180; }, assist: { yaw: 0, pitch: 0, slow: 1 }, shake() {}, kick() {} };
+  const p = ctx.player = { pos: new THREE.Vector3(), yaw: 0, speed: 0, mode: 'foot', character: man, input, camera: rig, eyeY: 1.55, armed: { on: false, aim: false, fireAt: -9, tool: null }, stun() {}, revive() {}, teleport() {} };
+  const targets = [[-4, -11, 0], [0, -10, 0], [3.5, -17, 0], [-1.5, -20, 1.5], [6, -24, 2], [0.5, -38, 0]], foes = { list: [], remaining: 6, total: 6, done: false, boss: { on: false }, begin() {}, clear() {}, clearWave() {}, hush() {}, paint: () => false };
+  const skin = new THREE.MeshStandardMaterial({ color: 0x7a5cc4, roughness: 0.7 }), jar = new THREE.MeshStandardMaterial({ color: 0x203010, emissive: 0xb6ff3c, emissiveIntensity: 1.3 });
+  targets.forEach(([x, z, mv], i) => { const o = new THREE.Group(), b = new THREE.Mesh(new THREE.CapsuleGeometry(0.33, 1.05, 6, 14), skin), w = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 10), jar); b.position.y = 0.86; w.position.set(0, 1.15, 0.38); b.castShadow = true; o.add(b, w); o.position.set(x, 0, z); scene.add(o); foes.list.push({ i, o, pos: o.position, x0: x, mv, up: true, hp: 54, role: 'sourdine', state: 'idle' }); });
+  const { rayCylinder } = await import('/src/gameplay/armspure.js');
+  foes.raycast = (ox, oy, oz, dx, dy, dz, max, out) => { let hit = false; out.t = max; for (const f of foes.list) { if (!f.up) continue; const w = rayCylinder(ox, oy, oz, dx, dy, dz, f.pos.x, f.pos.z + 0.38, 0.17, 0.98, 1.32, out.t), t = rayCylinder(ox, oy, oz, dx, dy, dz, f.pos.x, f.pos.z, 0.36, 0, 1.72, out.t); if (t >= 0 && t < out.t) { out.t = t; out.foe = f; out.part = 'body'; hit = true; } if (w >= 0 && w <= out.t) { out.t = w; out.foe = f; out.part = 'weak'; hit = true; } } return hit; };
+  foes.hit = (f, h) => { f.hp -= h.dmg; if (f.hp <= 0) { f.up = false; f.o.rotation.x = 1.3; foes.remaining--; bus.emit('arms:foe', { kind: 'down' }); return 'down'; } return h.part === 'weak' ? 'weak' : 'hit'; };
+  foes.net = (f) => { fxRef().net(f.o, f.pos.x, 0, f.pos.z, 0.95, 6); return 6; };
+  foes.update = (dt) => { for (const f of foes.list) if (f.up && f.mv) f.pos.x = f.x0 + Math.sin(ctx.time * f.mv) * 2.2; };
+  const arena = { ready: true, k: 0, covers: [], spots: [], cp: { x: 0, y: 0, z: 0, yaw: 0 }, prepare() {}, update() {}, clear() {} };
+  const g = { ctx, bus, store, save: { data: {}, write() {} }, toast: (t) => log(t), veil() {}, unveil() {} }, logs = [], log = (t) => { logs.unshift(t); logs.length = Math.min(6, logs.length); };
+  const arms = createArms(g, { createFoes: () => foes, createArena: () => arena }), fxRef = () => arms._debug.fx;
+  arms.begin({ id: 'stand', arms: 'bbp_tour' }, { phase: 'active' }); arms.startStep(0, { x: 0, z: 0, radius: 40 });
+  const cam = () => { const cp = Math.cos(rig.pitch), dx = Math.sin(rig.yaw) * cp, dy = Math.sin(rig.pitch), dz = Math.cos(rig.yaw) * cp, rx = Math.cos(rig.yaw) * 0.55, rz = -Math.sin(rig.yaw) * 0.55; camera.position.set(p.pos.x + rx + dx * 1.9, 1.7 + dy * 1.9, p.pos.z + rz + dz * 1.9); camera.lookAt(camera.position.x - dx, camera.position.y - dy, camera.position.z - dz); camera.updateMatrixWorld(); };
+  camera.fov = 48; const cross = document.getElementById('cross'); cross.style.display = 'block';
+  addEventListener('mousemove', (e) => { if (document.pointerLockElement) { rig.yaw -= e.movementX * 0.0022; rig.pitch += e.movementY * 0.0022; } });
+  addEventListener('mousedown', () => { if (!document.pointerLockElement) renderer.domElement.requestPointerLock?.(); input.state.fire = input.state.aim = true; }); addEventListener('mouseup', () => { input.state.fire = false; });
+  addEventListener('keydown', (e) => { if (e.code === 'KeyR') input.h.reload?.(); }); addEventListener('wheel', () => input.h.toolNext?.());
+  const look = (x, y, z) => { for (let k = 0; k < 12; k++) { cam(); const dx = x - camera.position.x, dy = y - camera.position.y, dz = z - camera.position.z; rig.yaw = Math.atan2(-dx, -dz); rig.pitch = -Math.atan2(dy, Math.hypot(dx, dz)); } cam(); };
+  tick = (dt) => { p.yaw = rig.yaw; man.group.rotation.y = p.yaw; man.setState({ anim: 'aim', speed: 0 }); man.setAim({ w: p.armed.aim ? 1 : 0, hold: 1, pitch: -rig.pitch, two: true, long: p.armed.tool === 'pichenette' ? 0 : 1, reload: p.armed.reload ?? -1, move: null }); man.update(dt); cam(); arms.update(dt); const h = arms.hud; cross.style.setProperty('--s', `${4 + h.spread}px`); cross.style.color = ''; for (const i of cross.children) i.style.background = { foe: '#ff5a5a', weak: '#b6ff3c', blocked: '#888' }[h.cross] || '#fff';
+    info.textContent = `${h.tool} ${h.ammo}/${h.mag} recharge ${h.reload.toFixed(2)} dispersion ${h.spread.toFixed(1)} px réticule ${h.cross} endormis ${6 - foes.remaining}\n${logs.join('\n')}`; };
+  window.__stand = { arms, foes, look, rig, input, ctx, collision, step(sec, dt = 1 / 60) { for (let t = 0; t < sec - 1e-9; t += dt) { ctx.time += dt; tick(dt); } }, manual: false };
+}
+camera.updateProjectionMatrix();
+let last = performance.now(); if (q.has('settle') || view === 'hold') for (let i = 0; i < 90; i++) tick(1 / 60);
+renderer.setAnimationLoop((now) => { const dt = Math.min(0.05, (now - last) / 1000); last = now; if (!window.__stand?.manual) { ctx.time += dt; tick(dt); } renderer.render(scene, camera); });
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+</script>
+</body>
+</html>

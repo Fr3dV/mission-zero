@@ -5,7 +5,20 @@
 // Effets « fun » (contrat v6) : kick(deg) = coup de champ bref, sway = décalage latéral en dérive (lecture de
 // vehicle.driftAngle), orbit({x, z, y, dur}) = tour de présentation interrompu par toute entrée. Les préférences
 // (ctx.ui.prefs.fx, prefers-reduced-motion) sont lues au moment de chaque effet, jamais à la création.
+//
+// Missions d'agent (lot A) — caméra d'épaule, à pied seulement :
+//   shoulder(w, side)  w 0..1 ; side +1 droite, −1 gauche, facultatif. Peut être rappelée à chaque image avec le même side :
+//                      seul un CHANGEMENT de side est pris en compte, si bien que la touche Épaule (gérée ici par swapShoulder,
+//                      branchée dans index.js) n'est jamais écrasée. L'appelant n'a pas à écouter 'shoulder'.
+//   recoil(up, side)   degrés, appliqués tout de suite à ctx.camera ET à l'orbite ; 70 % reviennent en 0,18 s.
+//   assist             { yaw, pitch, slow } : yaw et pitch (radians, mêmes signes que rig.yaw / rig.pitch) sont ajoutés à
+//                      l'image suivante puis remis à 0 ; slow multiplie la sensibilité tant qu'une arme est sortie.
+//   SIGNE : rig.pitch POSITIF = la caméra est au-dessus et regarde vers le BAS. Bornes en visée : −0,7 (haut) à 0,9 (bas).
+//   En visée l'axe de ctx.camera est EXACTEMENT la direction voulue, même quand le sol ou un mur déplace la caméra :
+//   on peut donc tirer le rayon de visée depuis camera.position suivant camera.getWorldDirection.
+//   fade 0..1 : opacité conseillée du personnage quand la caméra le touche presque (index.js l'applique).
 import { STEP_UP } from '@shared/terrain.js';
+import { nearFade, isThin } from '../core/nearfade.js';
 const TAU = Math.PI * 2;
 const wrap = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -25,6 +38,10 @@ const AIM_DIST = 8.5, AIM_PITCH = 0.12, AIM_HIGH = 0.5, AIM_FOV = 68, AIM_NDC = 
 const AIM_OFFS = [0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.2, -1.2]; // rad : azimuts essayés autour de l'opposé du point visé
 const ORBIT_MIN = 3.4;                     // m : distance minimale de la caméra au centre de la voiture pendant l'orbite (jamais dans la carrosserie)
 
+// visée d'épaule : distance, côté, hauteur, champ — en paysage puis en portrait
+const SH_WIDE = [1.9, 0.55, 0.15, 48], SH_TALL = [2.6, 0.35, 0.2, 62], SH_TALL_ASPECT = 0.8;
+const SH_SENS = 0.6, SH_MIN_SIDE = 0.18, EYE_STAND = 1.55, DEG = Math.PI / 180;
+
 export function createCameraRig(ctx, player, input) {
   const { camera, collision, heightAt } = ctx;
   const rig = {
@@ -32,6 +49,7 @@ export function createCameraRig(ctx, player, input) {
     footDist: 4.6,
     view: 0,                      // index dans CAMERA_VIEWS (en voiture)
     fov: BASE_FOV,
+    tight: 0, // 0..1, écrit par gameplay/arms.js : visée resserrée sur un voleur lointain
     trauma: 0,                    // secousse (0..1), décroît seule
     /** point d'intérêt temporaire (vol de voiture) : la caméra à pied se recadre dessus */
     focus: null,
@@ -79,8 +97,29 @@ export function createCameraRig(ctx, player, input) {
     },
     /** 0..1 : part de la visée dans le cadrage (0 : poursuite ordinaire) */
     get aiming() { return aimS; },
+    /** Caméra d'épaule (missions d'agent) : poids voulu et côté ; voir l'en-tête. */
+    shoulder(w = 0, side) {
+      shT = clamp(+w || 0, 0, 1);
+      if ((side === 1 || side === -1) && side !== shSeen) { shSeen = side; rig.side = side; }
+    },
+    /** côté choisi par le joueur (+1 droite, −1 gauche) */
+    side: 1,
+    /** Touche Épaule : passe de l'autre côté. */
+    swapShoulder() { rig.side = -rig.side; shAuto = 0; },
+    /** part lissée de la caméra d'épaule (0..1) */
+    get shoulderW() { return shS; },
+    recoil(up = 0, side = 0) {
+      if (!(fxScale() > 0) || !Number.isFinite(up) || !Number.isFinite(side) || player.vehicle) return;
+      const u = up * DEG, s = side * DEG, p0 = rig.pitch;
+      rig.pitch = Math.max(-0.5 - 0.2 * shS, rig.pitch - u); rig.yaw = wrap(rig.yaw - s);
+      rcP += (p0 - rig.pitch) * 0.7; rcY += s * 0.7;
+      // la caméra a déjà été placée pour cette image : on la tourne aussi tout de suite (recul visible dans l'image du tir)
+      camera.rotateX(p0 - rig.pitch); camera.rotateOnWorldAxis(UP, -s);
+    },
+    assist: { yaw: 0, pitch: 0, slow: 1 },
+    fade: 1,
     /** Replace instantanément la caméra derrière le joueur. */
-    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; aimS = 0; A.t = 0; A.set = false; },
+    snap(yaw = player.yaw) { rig.yaw = yaw; orbitYaw = 0; orbitPitch = 0; chaseYaw = yaw; limit = 99; blend = 1; hasPos = false; O.on = false; swayS = 0; aimS = 0; A.t = 0; A.set = false; rcP = rcY = 0; eyeS = 0; shLim = 1; },
     /** Démarre un fondu depuis la position actuelle (changement de mode). */
     transition() { blend = 0; fromPos.copy(camera.position); fromLook.copy(look); },
     update,
@@ -94,6 +133,10 @@ export function createCameraRig(ctx, player, input) {
   let kickAmt = 0, swayS = 0, motion = null, glideS = 0, liftS = 0;
   const O = { on: false, x: 0, y: 0, z: 0, t: 0, dur: 3, a0: 0, r: 7, sweep: 0, act0: 0, lim: 99 };
   let aimS = 0;
+  const UP = new V3(0, 1, 0);
+  let thinOk = false; // les obstacles minces ne comptent pas (arme sortie, à pied)
+  let shT = 0, shS = 0, shSeen = 0, shAuto = 0, shAutoT = 0, sideS = 1, rcP = 0, rcY = 0, eyeS = 0, shLim = 1, latS = 0.55, shFov = 48, shRel = 0;
+  const shWant = new V3();
   const A = { x: 0, y: 0, z: 0, t: 0, yaw: 0, pitch: AIM_PITCH, set: false, vx: 0, vz: 0, hides: null };
 
   /** Intensité des effets de caméra : 1 = complets, 0,5 = discrets, 0 = coupés (réglage ou prefers-reduced-motion). */
@@ -114,20 +157,31 @@ export function createCameraRig(ctx, player, input) {
   });
 
   /** Distance maximale libre entre la cible et la caméra (obstacles statiques). */
-  function freeDistance(tx, ty, tz, dx, dy, dz, dist) {
+  function freeDistance(tx, ty, tz, dx, dy, dz, dist) { return freeAlong(tx, ty, tz, dx, dy, dz, dist, 0.7); }
+  /** Idem, avec un plancher choisi (0 : longueur réellement libre). */
+  function freeAlong(tx, ty, tz, dx, dy, dz, dist, floor) {
     const N = 10;
     let sPrev = heightAt ? heightAt(tx, tz, ty) : 0;
     for (let i = 1; i <= N; i++) {
       const d = (dist * i) / N, x = tx + dx * d, y = ty + dy * d, z = tz + dz * d;
-      if (collision?.test && collision.test(x, z, 0.28, y)) return Math.max(0.7, (dist * (i - 1)) / N - 0.1);
+      if (collision?.test && (thinOk ? wallAt(x, z, y) : collision.test(x, z, 0.28, y))) return Math.max(floor, (dist * (i - 1)) / N - 0.1);
       if (heightAt) {
         // un niveau supérieur apparaît au-dessus du rayon (tablier de pont, dalle de trémie) : la caméra reste dessous
         const s = heightAt(x, z, y);
-        if (s - sPrev > STEP_UP * 0.9 && y < s + 0.35) return Math.max(0.7, (dist * (i - 1)) / N - 0.1);
+        if (s - sPrev > STEP_UP * 0.9 && y < s + 0.35) return Math.max(floor, (dist * (i - 1)) / N - 0.1);
         sPrev = s;
       }
     }
     return dist;
+  }
+
+  /** Un vrai mur ? En mission d'agent, un tronc ou un poteau ne rapproche jamais la caméra : il s'efface (core/nearfade.js). */
+  function wallAt(x, z, y) { const q = collision.resolveCircle(x, z, 0.28, y); return q.hit && !isThin(q.shape); }
+  /** Recul libre (m) d'un côté de l'épaule. */
+  function roomAt(side, S, rx, rz, py, dx, dy, dz) {
+    const lat = S[1] + SH_MIN_SIDE;
+    if (freeAlong(target.x, py, target.z, rx * side, 0, rz * side, lat, 0) < lat) return 0;
+    return freeAlong(target.x + rx * side * S[1], py, target.z + rz * side * S[1], dx, dy, dz, S[0], 0);
   }
 
   /**
@@ -188,8 +242,19 @@ export function createCameraRig(ctx, player, input) {
       swayS = 0;
     } else if (!v) {
       // ---------------- à pied : orbite libre
-      rig.yaw = wrap(rig.yaw - st.lookDX * sens);
-      rig.pitch = clamp(rig.pitch + st.lookDY * sens, -0.5, 1.25);
+      const armed = !!player.armed?.on && !player.gliding, as = rig.assist;
+      if (player.gliding) shT = 0;
+      shS = damp(shS, shT, 12, dt); if (shT === 0 && shS < 0.002) shS = 0; else if (shT - shS < 0.002 && shT > shS) shS = shT;
+      const ls = sens * (1 - (1 - SH_SENS) * shS) * (armed ? clamp(as.slow || 1, 0.2, 1) : 1);
+      // retour du recul : 70 % en 0,18 s ; un geste vers le bas pendant le retour s'ajoute normalement
+      let ry = 0, rp = 0;
+      if (rcP !== 0 || rcY !== 0) {
+        const k = 1 - Math.exp(-13 * dt); rp = rcP * k; ry = rcY * k; rcP -= rp; rcY -= ry;
+        if (Math.abs(rcP) + Math.abs(rcY) < 2e-5) rcP = rcY = 0;
+      }
+      rig.yaw = wrap(rig.yaw - st.lookDX * ls + ry + (armed ? as.yaw : 0));
+      rig.pitch = clamp(rig.pitch + st.lookDY * ls + rp + (armed ? as.pitch : 0), -0.5 - 0.2 * shS, 1.25 - 0.35 * shS);
+      as.yaw = as.pitch = 0;
       rig.footDist = clamp(rig.footDist + st.zoom * 0.5, 2.2, 9);
       // plané (contrat v7) : recul 7 m, cible + 2 m, regard plongeant (0,35), la caméra suit le cap sans commande de regard ;
       // la souris ou le manche droit orientent toujours. glideS fond l'entrée et la sortie.
@@ -198,13 +263,16 @@ export function createCameraRig(ctx, player, input) {
       if (gl && input.idleLook > 1.2) { rig.yaw = dampAngle(rig.yaw, player.yaw, 2.4, dt); rig.pitch = damp(rig.pitch, 0.35, 1.5, dt); }
       // sans action sur la souris, la caméra revient doucement derrière le personnage en mouvement
       const moving = Math.hypot(st.moveX, st.moveY) > 0.1;
-      if (!gl && moving && st.moveY > -0.3 && (!input.locked || input.idleLook > 1.6)) {
+      if (!gl && !armed && shS === 0 && moving && st.moveY > -0.3 && (!input.locked || input.idleLook > 1.6)) {
         const k = input.locked ? 0.9 : 1.7;
         rig.yaw = dampAngle(rig.yaw, player.yaw, k * Math.min(1, player.speed / 2), dt);
       }
       // la cible descend en douceur quand le personnage est à terre
       downS = damp(downS, player.character?.down || 0, 5, dt);
       target.set(player.pos.x, player.pos.y + 0.855 * (player.character?.look?.height || 1.78) * (1 - 0.6 * downS), player.pos.z);
+      // accroupi ou en roulade : la cible suit la hauteur des yeux (0 sans arme sortie)
+      eyeS = damp(eyeS, EYE_STAND - (player.eyeY ?? EYE_STAND), 14, dt); if (Math.abs(eyeS) < 0.002) eyeS = 0;
+      target.y -= eyeS;
       focusS = damp(focusS, rig.focus ? 1 : 0, 5, dt);
       if (rig.focus) { fx0 = rig.focus.x; fz0 = rig.focus.z; }
       if (focusS > 0.01) { target.x += (fx0 - target.x) * 0.45 * focusS; target.z += (fz0 - target.z) * 0.45 * focusS; target.y -= 0.2 * focusS; }
@@ -212,20 +280,53 @@ export function createCameraRig(ctx, player, input) {
       if (glideS > 0) { dist += (7 - dist) * glideS; target.y += 2 * glideS; }
       const cp = Math.cos(rig.pitch), sp = Math.sin(rig.pitch);
       const dx = Math.sin(rig.yaw) * cp, dy = sp, dz = Math.cos(rig.yaw) * cp;
+      thinOk = armed || shS > 0.02; nearFade.value = shS;
       const free = freeDistance(target.x, target.y, target.z, dx, dy, dz, dist);
-      limit = free < limit ? free : Math.min(free, limit + 5 * dt); // se rapproche d'un coup, s'éloigne en douceur
+      limit = free < limit ? (thinOk ? Math.min(limit, dist) + (free - Math.min(limit, dist)) * (1 - Math.exp(-18 * dt)) : free) : Math.min(free, limit + 5 * dt); // se rapproche d'un coup (arme sortie : en 0,12 s), s'éloigne en douceur
       const d = Math.min(dist, limit);
-      rig.tooClose = d < 0.95;
+      rig.tooClose = d < 0.95 && shS < 0.5;
+      rig.fade = 1;
       // léger décalage d'épaule quand la caméra est proche
       const sh = 0.28 * clamp(d / 3, 0, 1);
       want.set(target.x + dx * d + Math.cos(rig.yaw) * sh, target.y + dy * d, target.z + dz * d - Math.sin(rig.yaw) * sh);
       look.set(target.x + Math.cos(rig.yaw) * sh, target.y + 0.05, target.z - Math.sin(rig.yaw) * sh);
+      if (shS > 0) {
+        // ---- caméra d'épaule : pivot au-dessus du personnage, décalé de côté ; l'axe reste parallèle à (yaw, pitch)
+        const S = camera.aspect < SH_TALL_ASPECT ? SH_TALL : SH_WIDE, rx = Math.cos(rig.yaw), rz = -Math.sin(rig.yaw);
+        const py = target.y + S[2];
+        // côté : celui du joueur ; l'autre d'office si le sien est bouché (moins de 1 m de recul) et l'autre libre
+        shAutoT -= dt;
+        if (shAutoT <= 0) {
+          shAutoT = 0.15;
+          const mine = roomAt(rig.side, S, rx, rz, py, dx, dy, dz);
+          if (shAuto === 0) { if (mine < 0.9 && roomAt(-rig.side, S, rx, rz, py, dx, dy, dz) > 1.4) { shAuto = 1; shAutoT = 0.9; } } else if (mine > 1.6 || roomAt(-rig.side, S, rx, rz, py, dx, dy, dz) < 0.9) { shAuto = 0; shAutoT = 0.9; } // (une fois passée d'un côté, elle y reste un moment)
+        }
+        sideS = damp(sideS, shAuto ? -rig.side : rig.side, 9, dt);
+        // d'abord de côté, puis en arrière : quand un mur raccourcit le recul, la caméra garde son décalage d'épaule et la tête
+        // du personnage sort de l'image par le côté au lieu de couvrir le réticule
+        const sd = S[1] * sideS, lat = Math.abs(sd) + SH_MIN_SIDE, sg = sd < 0 ? -1 : 1, soft = 1 - Math.exp(-18 * dt);
+        const latFree = Math.max(0, Math.min(Math.abs(sd), freeAlong(target.x, py, target.z, rx * sg, 0, rz * sg, lat, 0) - 0.02));
+        latS = latFree < latS ? Math.min(latFree + 0.2, latS + (latFree - latS) * soft) : Math.min(latFree, latS + 2.5 * dt);
+        const ox = target.x + rx * sg * latS, oz = target.z + rz * sg * latS;
+        const f = freeAlong(ox, py, oz, dx, dy, dz, S[0], 0.12) / S[0];
+        shLim = f < shLim ? Math.min(f + 0.25, shLim + (f - shLim) * soft) : Math.min(f, shLim + 2.2 * dt);
+        const e = shS * shS * (3 - 2 * shS);
+        shWant.set(ox + dx * S[0] * shLim, py + dy * S[0] * shLim, oz + dz * S[0] * shLim);
+        want.lerp(shWant, e);
+        shWant.set(want.x - dx * 10, want.y - dy * 10, want.z - dz * 10);
+        look.lerp(shWant, e);
+        // personnage estompé seulement s'il gêne vraiment : caméra très proche ET presque dans son axe
+        const bx = want.x - target.x, bz = want.z - target.z, back = bx * Math.sin(rig.yaw) + bz * Math.cos(rig.yaw), off = Math.abs(bx * rx + bz * rz);
+        rig.fade = 1 - e * (1 - clamp(Math.max((back - 0.35) / 0.6, (off - 0.3) / 0.15 - 0.4), 0.14, 1));
+        shFov = S[3];
+      } else { shLim = 1; latS = 0.55; sideS = rig.side; shAuto = 0; thinOk = false; }
       fovTarget = BASE_FOV + (gl ? 8 * fxScale() : player.speed > 4.5 ? 4 : 0); // effets coupés : aucun changement de champ en vol
+      if (shS > 0) fovTarget += (shFov - (shT > 0.9 ? 8 * clamp(rig.tight || 0, 0, 1) : 0) - fovTarget) * (shT > 0 ? 1 : shS); // (cible lointaine sous le réticule : l'image se resserre encore)
       aimS = 0; A.t = 0; A.set = false;
       chaseYaw = rig.yaw; orbitYaw = 0; orbitPitch = 0; spSmooth = 0; lastSpeed = 0; accSmooth = 0; swayS = 0;
     } else {
       // ---------------- en voiture : poursuite
-      rig.tooClose = false;
+      rig.tooClose = false; rig.fade = 1; shT = shS = 0; rcP = rcY = 0; thinOk = false; nearFade.value = 0;
       const spec = v.spec || {};
       const len = spec.length || 4.2, hgt = spec.height || 1.45;
       const speed = v.speed || 0, abs = Math.abs(speed);
@@ -315,11 +416,15 @@ export function createCameraRig(ctx, player, input) {
     rig.trauma = Math.max(0, rig.trauma - dt * 1.6);
     shakeAmp += rig.trauma * rig.trauma * 0.22;
     if (shakeAmp > 0 && fxScale() === 0) shakeAmp = 0; // effets coupés : image stable
+    const lk = !v && !O.on ? shS : 0; // en visée, une secousse déplace l'image sans dévier l'axe du réticule
     if (shakeAmp > 0) {
+      const bx = want.x, by = want.y, bz = want.z;
+      if (lk > 0) shakeAmp *= 1 - 0.6 * lk;
       shakeT += dt * 38;
       want.x += (Math.sin(shakeT * 1.31) + Math.sin(shakeT * 2.77 + 1.3)) * 0.5 * shakeAmp;
       want.y += (Math.sin(shakeT * 1.73 + 0.6) + Math.sin(shakeT * 3.19)) * 0.5 * shakeAmp;
       want.z += (Math.sin(shakeT * 1.57 + 2.1) + Math.sin(shakeT * 2.31 + 0.4)) * 0.5 * shakeAmp;
+      if (lk > 0) { look.x += (want.x - bx) * lk; look.y += (want.y - by) * lk; look.z += (want.z - bz) * lk; }
     }
 
     // fondu lors d'un changement de mode (montée / descente de voiture)
@@ -344,11 +449,14 @@ export function createCameraRig(ctx, player, input) {
         ground = heightAt(cx, cz, feet);
       }
       const minY = (Number.isFinite(ground) ? ground : 0) + 0.35;
-      camera.position.y = cy < minY ? minY : cy;
+      const up = Math.max(cy, minY) - camera.position.y;
+      camera.position.y += up;
+      if (lk > 0) look.y += up * lk; // relevée par le sol : l'axe de visée garde sa direction
     }
 
     camera.lookAt(look);
-    rig.fov = damp(rig.fov, fovTarget, 3.5, dt);
+    rig.fov = damp(rig.fov, fovTarget, !v && (shS > 0 || shRel > 0) ? 12 : 3.5, dt);
+    shRel = !v && shS > 0 ? 0.25 : Math.max(0, shRel - dt);
     // coup de champ : franc à l'impact, il retombe seul (4° -> moins de 0,1° en 0,6 s) sans toucher au champ de base
     const fov = rig.fov + kickAmt;
     if (kickAmt !== 0) { kickAmt *= Math.exp(-6.5 * dt); if (Math.abs(kickAmt) < 0.02) kickAmt = 0; }

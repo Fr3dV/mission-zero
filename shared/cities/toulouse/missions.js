@@ -480,6 +480,33 @@ const RAW = [
     start: PLACE.larrey,
     steps: [S(PLACE.carmesOuest, 'Halle des Carmes')],
   },
+  // ---- Missions d'agent (Bureau des Bruits perdus) : ajoutées à la fin, voir le type « agent » de content-core.js ----
+  // Lieux contrôlés en jeu : ni eau, ni chaussée, ni bâtiment dans les zones ; tronçons de 85 à 190 m, tout se fait à pied.
+  {
+    // première mission d'agent : ouverte dès le niveau 1, à 100 m du point d'apparition ; la Pichenette seule, puis l'Épuisette
+    id: 'tls_bbp_voix', level: 1, type: 'agent', reward: 1700, cooldownSec: 180, arms: 'tls_bbp_voix',
+    title: "L'accent volé",
+    description: "Ce matin, plus personne n'a l'accent : la Diva l'a mis en bocal ! Prenez la Pichenette du Bureau, endormez ses voleurs en chaussons place du Capitole et rendez-nous nos « o » bien ouverts.",
+    giver: { name: 'Colette Triolet', role: 'Bureau des Bruits perdus' },
+    start: { x: -72, z: -46 },
+    steps: [
+      S({ x: -45, z: 8 }, 'Endormez les voleurs du Capitole', { kind: 'combat', scale: true, radius: 32, holdSec: 15, snap: false, cp: [-58, -17], radio: ['Ici Colette. Ils ont chacun un bruit volé dans leur bocal !', 'Un petit « pop », et au lit. Ils adorent dormir.'] }),
+      S({ x: 30, z: -47 }, 'Suivez la note qui s’envole !', { kind: 'goto', lure: true, radius: 12, snap: false, radio: ['L’accent s’échappe vers le Donjon ! Suivez-le !', 'Je vous prépare un nouvel outil…'] }),
+      S({ x: 100, z: -2 }, 'Rendez l’accent à Toulouse', { kind: 'combat', won: 'Écoutez… l’accent est revenu !', radius: 32, holdSec: 20, snap: false, cp: [84, -24], radio: ['Ils ont mis l’accent au frais. Quelle idée.', 'Changez d’outil quand ils foncent sur vous !'] }),
+    ],
+  },
+  {
+    id: 'tls_bbp_diva', level: 3, type: 'agent', reward: 7600, cooldownSec: 420, arms: 'tls_bbp_diva',
+    title: 'Le grand silence de la Diva',
+    description: "La Diva veut chanter seule : elle a coupé le son de la Garonne. Remontez les quais, de la Daurade à la place Saint-Pierre, où son Grand Métronome bat la mesure.",
+    giver: { name: 'Colette Triolet', role: 'Bureau des Bruits perdus' },
+    start: { x: -345, z: 240 },
+    steps: [
+      S({ x: -392, z: 352 }, 'Endormez la bande du jardin', { kind: 'combat', scale: true, radius: 34, holdSec: 25, snap: false, cp: [-382, 326], radio: ['Ici Colette. Plus un canard ne cancane !', 'Vos trois outils sont prêts. Changez souvent !'] }),
+      S({ x: -548, z: 250 }, 'Suivez le bruit volé !', { kind: 'goto', lure: true, radius: 14, snap: false, radio: ['Le clapotis s’échappe le long du quai ! Suivez-le !', 'J’entends un tic-tac. Un GROS tic-tac.'] }),
+      S({ x: -688, z: 134 }, 'Rendez son bruit à la Garonne', { kind: 'combat', won: 'Écoutez… la Garonne chante !', radius: 33, holdSec: 45, snap: false, cp: [-670, 155], radio: ['Le tic-tac vient d’ici. Restez sur vos gardes…'] }),
+    ],
+  },
 ];
 
 // Distances routières réelles de chaque tronçon (départ→étape 1, étape 1→étape 2, …), en mètres,
@@ -521,6 +548,9 @@ export const ROUTE_M = {
   tls_premiers_tours_de_roue: [3, 994],
   tls_retour_matabiau: [0, 2906],
   tls_fenetra_victor_hugo: [1366],
+  // missions d'agent : tronçons à pied en ligne directe (AGENT_LEG_M), pas par la chaussée
+  tls_bbp_voix: [60, 93, 83],
+  tls_bbp_diva: [121, 186, 182],
 };
 
 export const MISSIONS = buildMissions(tools, RAW, ROUTE_M);

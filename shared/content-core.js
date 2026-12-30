@@ -11,7 +11,8 @@
 //   minDurationSec (anti-triche : durée mini plausible), cooldownSec (délai avant de la refaire).
 // Le reste est interprété par client/src/gameplay :
 //   title, description, giver {name, role}, type, level (1..6), start {x,z},
-//   steps [{ x, z, radius, label, kind, holdSec?, onFoot?, lookAt?, snap?, snapTo?, goldenHours? }],
+//   steps [{ x, z, radius, label, kind, holdSec?, onFoot?, lookAt?, snap?, snapTo?, goldenHours?, cp?, radio?, scale?, lure?, won? }],
+//   (missions d'agent : scale = bulles de musique à éclater avant le combat ; lure = la note volée mène le joueur ; won = phrase de fin)
 //   timeLimitSec? (chrono global), legTimeSec? (chrono remis à zéro à chaque étape : poursuites),
 //   anyOrder? (étapes dans l'ordre de son choix), requireVehicle?, vehicle? { typeId, provided },
 //   vehicleMinPrice? (standing exigé par le client), maxDamage? (convoyage : cumul d'impacts toléré),
@@ -20,8 +21,15 @@
 //           de niveau 1, en voiture (requireVehicle), départ à moins de 150 m du SPAWN de la ville ; rejouable
 //           comme les autres, sans règle serveur particulière ; jamais tirée comme mission vedette du jour).
 //
-// Types : delivery | taxi | race | tour | courier | convoy | photo
-// kind d'étape : goto (défaut) | checkpoint | pickup | dropoff | stop | photo
+// Types : delivery | taxi | race | tour | courier | convoy | photo | agent
+//   agent : mission du Bureau des Bruits perdus, à pied, avec les outils prêtés par l'agence (champ `arms` = id de
+//           l'arsenal dans shared/arms.js, vagues dans shared/foes.js). Ni chrono, ni véhicule, ni record de temps.
+// kind d'étape : goto (défaut) | checkpoint | pickup | dropoff | stop | photo | combat
+//   combat : à pied ; finie quand les adversaires de l'étape ont rendu leurs bruits ET que holdSec s'est écoulé dans la zone.
+//   cp = [x, z] : point de reprise de l'étape de combat, à moins de rayon - 2 du centre (repris par SCENES de shared/foes.js).
+//   radio = [textes] : répliques radio affichées l'une après l'autre quand l'étape devient l'étape en cours (client/src/ui/armsui.js).
+//   Enchaînement à pied : moins de AGENT_LEG_M mètres à vol d'oiseau entre deux points de passage, sans fleuve entre les
+//   deux ; le guidage y trace une ligne directe au lieu de faire le tour du parc par la chaussée.
 //   pickup/dropoff/stop : en véhicule, à l'arrêt, pendant holdSec. photo : à pied, monument cadré, holdSec.
 //   snap:false = ne pas recaler la position sur la chaussée la plus proche (parvis, esplanades).
 //   snapTo = { kind?: ['motorway','trunk'], name?: 'Pont Neuf', ref?: 'A620', max: 600 } : recaler de préférence sur
@@ -61,8 +69,11 @@ export const MISSION_TYPES = {
   courier: { label: 'Coursier', color: '#fb8500' },
   convoy: { label: 'Convoyage', color: '#c77dff' },
   photo: { label: 'Photo', color: '#80ed99' },
+  agent: { label: 'Agent', color: '#7df9ff' },
 };
-export const STEP_KINDS = ['goto', 'checkpoint', 'pickup', 'dropoff', 'stop', 'photo'];
+export const STEP_KINDS = ['goto', 'checkpoint', 'pickup', 'dropoff', 'stop', 'photo', 'combat'];
+/** Missions d'agent : distance maximale (m, vol d'oiseau) entre deux points de passage, et portée du guidage direct à pied. */
+export const AGENT_LEG_M = 200;
 
 // ---- Biens -----------------------------------------------------------------------------------
 // Contrat (serveur, UI, carte) : { id, city, name, kind, price, income, lat, lon, x, z }

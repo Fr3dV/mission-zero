@@ -11,13 +11,17 @@
 // Contrat v7 « La ville à vous » : wingOpen, wingClose, lift, splash, ring (opts.i, opts.n), bullseye, flag, babble
 // (opts.mood 'angry' | 'happy' | 'surprised' | 'worried', opts.seed, x, z), applause (opts.n, x, z), flutter (opts.n,
 // x, z), coo. Le souffle du plané est une boucle pilotée par update() (ctx.player.gliding, .speed), comme la sirène.
+// Missions d'agent : la table ARMS_SND plus bas (arms_*, foe_*, metro_*, pichenette, epuisette, barbouilleur, splat,
+// player_roll, sound_back). Bruits de jouet (ressort, bouchon, flûte, sifflet à coulisse), jamais de détonation ; pour eux
+// opts.pitch est un RAPPORT de hauteur (1 = normal). api.muffle(k 0..1) étouffe la ville (filtre passe-bas entre les bus de la
+// ville et la sortie ; les outils, les voleurs et la musique restent nets). api.combat(couches 0..3) : musique de combat.
 // Silences : en mode photo (photo:open … photo:close) seuls 'photo' et l'ambiance jouent, le reste est perdu ;
 // préférence quiet : ni babil ni applaudissements ; prefs.voices === false : pas de babil.
 // Mise au point : ?audiolog=1 consigne chaque déclenchement dans window.__audiolog ({ name, t (ms, performance.now()
 // de l'instant où le son démarre, retard compris), ok, et les options impact, pitch, pan, volume, kind, h }).
 import * as CAT from '@shared/catalog.js';
 import { createEngineAudio, createTrafficVoices, createSiren, createGlideWind } from './engine.js';
-import { createMusic } from './music.js';
+import { createMusic, createCombatMusic } from './music.js';
 
 const LS_KEY = 'mz.audio.volume';
 const NONE = Object.freeze({});
@@ -49,6 +53,9 @@ const COO_RANGE = 25;        // m : distance d'un groupe de pigeons au sol
 const CD_LEAD = 120;         // ms : un bip de compte à rebours est programmé au plus tôt ce délai avant son instant
 const CD_LATE = 250;         // ms : passé ce retard, le bip est sauté (compte pris en cours de route)
 const SCALE = [0, 2, 4, 5, 7, 9, 11];                     // gamme majeure : un degré par anneau
+// ---- missions d'agent
+const CITY_OPEN = 18000, CITY_SHUT = 350; // Hz : coupure du passe-bas de la ville, grande ouverte et tout à fait étouffée
+const ARMS_GAP = { arms_hit: 45, arms_weak: 60, splat: 70, arms_wall: 60, foe_shot: 50, foe_warn: 60, barbouilleur: 80, arms_block: 90, sound_back: 120, bouquet: 90, foe_snore: 250 }; // ms : même son, au plus tôt
 const VOWELS = [[730, 1090], [530, 1840], [270, 2290], [570, 840], [300, 870], [660, 1720]];
 const MOODS = { // hauteur de base (Hz), durée totale (s), syllabes, volume
   angry: { f: [105, 150], len: [0.5, 0.66], syl: [4, 6], vol: 0.2 }, happy: { f: [250, 340], len: [0.6, 0.8], syl: [4, 6], vol: 0.17 },
@@ -105,7 +112,10 @@ export function createAudio(ctx) {
     const comp = ac.createDynamicsCompressor(); comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.2;
     master.connect(comp).connect(ac.destination);
     const mk = (v) => { const g = ac.createGain(); g.gain.value = v; g.connect(master); return g; };
-    const sfx = mk(0.9), engineBus = mk(0.6), amb = mk(0.0), musicBus = mk(0.55);
+    // la ville passe par un filtre et un gain à elle : muffle() ne se bat pas avec update(), qui réécrit amb.gain à chaque image
+    const cityG = mk(1), cityLP = ac.createBiquadFilter(); cityLP.type = 'lowpass'; cityLP.Q.value = 0.5; cityLP.frequency.value = CITY_OPEN; cityLP.connect(cityG);
+    const mkCity = (v) => { const g = ac.createGain(); g.gain.value = v; g.connect(cityLP); return g; };
+    const sfx = mk(0.9), engineBus = mkCity(0.6), amb = mkCity(0.0), musicBus = mk(0.55);
     const noise = makeNoise();
     const loop = (buf, rate) => { const s = ac.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.start(0, Math.random()); return s; };
     const biq = (type, f, q) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; if (q) b.Q.value = q; return b; };
@@ -114,16 +124,17 @@ export function createAudio(ctx) {
     const hum = ac.createGain(); hum.gain.value = 0.1; loop(noise.white, 0.6).connect(biq('bandpass', 620, 0.45)).connect(hum).connect(amb);
     const rainG = ac.createGain(); rainG.gain.value = 0;
     const rs = loop(noise.white, 1.0); const rhp = biq('highpass', 1400), rlp = biq('lowpass', 8500);
-    rs.connect(rhp).connect(rlp).connect(rainG); loop(noise.brown, 1.6).connect(biq('bandpass', 420, 0.7)).connect(rainG); rainG.connect(master);
+    rs.connect(rhp).connect(rlp).connect(rainG); loop(noise.brown, 1.6).connect(biq('bandpass', 420, 0.7)).connect(rainG); rainG.connect(cityLP);
     // raclement continu (tôle contre pierre) : bruit filtré, niveau piloté par vehicle.scrape
     const scrapeG = ac.createGain(); scrapeG.gain.value = 0;
     loop(noise.white, 0.8).connect(biq('bandpass', 2100, 1.3)).connect(scrapeG); loop(noise.brown, 2.2).connect(biq('bandpass', 620, 2)).connect(scrapeG); scrapeG.connect(sfx);
     G = {
-      scrapeG,
+      scrapeG, cityLP, cityG,
       master, sfx, engineBus, amb, musicBus, noise, rumble, hum, rainG,
       engine: createEngineAudio(ac, engineBus, noise),
       traffic: createTrafficVoices(ac, engineBus, noise, ctx.quality === 'low' ? 3 : 4),
       music: createMusic(ac, musicBus),
+      combat: createCombatMusic(ac, musicBus),
       siren: createSiren(ac, sfx),
       glide: createGlideWind(ac, master, noise),
     };
@@ -459,11 +470,127 @@ export function createAudio(ctx) {
       tone(out, { type: 'triangle', f: f * 2, f2: f * 1.7, t: 0.2, dur: 0.3, vol: 0.008, attack: 0.05 });
     },
   });
+  // ---- missions d'agent : outils, voleurs de bruits, Métronome (contrat § 5.3). opts.pitch = rapport de hauteur.
+  let popN = 0, backN = 0;
+  const pk = (o) => Math.min(2.5, Math.max(0.4, +o?.pitch || 1));
+  /** Ressort de dessin animé : une note qui tremble de moins en moins vite. */
+  function spring(out, { f, f2 = f * 0.6, t = 0, dur = 0.4, vol = 0.15, rate = 26, depth = 0.22 }) {
+    const t0 = ac.currentTime + tOff + t, os = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), g = ac.createGain();
+    os.type = 'triangle'; os.frequency.setValueAtTime(f, t0); os.frequency.exponentialRampToValueAtTime(f2, t0 + dur);
+    lfo.frequency.setValueAtTime(rate, t0); lfo.frequency.exponentialRampToValueAtTime(rate * 0.45, t0 + dur);
+    lg.gain.setValueAtTime(f * depth, t0); lg.gain.exponentialRampToValueAtTime(f * 0.01, t0 + dur); lfo.connect(lg).connect(os.frequency);
+    g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + 0.004); g.gain.exponentialRampToValueAtTime(0.0006, t0 + dur);
+    os.connect(g).connect(out); active++; os.onended = srcEnd; os.start(t0); lfo.start(t0); os.stop(t0 + dur + 0.03); lfo.stop(t0 + dur + 0.03);
+  }
+  /** Sifflet à coulisse : glissé avec un léger vibrato de souffle. */
+  function slide(out, { f, f2, t = 0, dur = 0.4, vol = 0.1 }) {
+    tone(out, { f, f2, t, dur, vol, attack: 0.02 }); tone(out, { type: 'triangle', f: f * 2, f2: f2 * 2, t, dur, vol: vol * 0.18, attack: 0.03 });
+    burst(out, { type: 'bandpass', f: f * 2, f2: f2 * 2, q: 5, t, dur, vol: vol * 0.5, attack: 0.03 });
+  }
+  const mallet = (out, f, t = 0, vol = 0.14, dur = 0.22) => { tone(out, { f, t, dur, vol, attack: 0.002 }); tone(out, { f: f * 3.93, t, dur: dur * 0.3, vol: vol * 0.3, attack: 0.001 }); };
+  /** Trompe en caoutchouc : anche filtrée qui se tord. */
+  function reed(out, { f, f2, t = 0, dur = 0.2, vol = 0.12, cut = 1500 }) { const lp = lowpass(out, cut); tone(lp, { type: 'sawtooth', f, f2, t, dur, vol, attack: 0.012 }); tone(lp, { type: 'square', f: f * 1.006, f2: f2 && f2 * 1.006, t, dur, vol: vol * 0.5, attack: 0.012 }); }
+  const ARMS_SND = {
+    arms_draw(o) { const out = outFor(o); burst(out, { type: 'bandpass', f: 700, f2: 2600, q: 1.4, dur: 0.12, vol: 0.12, attack: 0.03 }); spring(out, { f: 330, f2: 620, t: 0.06, dur: 0.26, vol: 0.12, rate: 34, depth: 0.12 }); mallet(out, 1174.7, 0.2, 0.08, 0.16); },
+    arms_stow(o) { const out = outFor(o); spring(out, { f: 560, f2: 260, dur: 0.22, vol: 0.09, rate: 30, depth: 0.12 }); burst(out, { type: 'bandpass', f: 2200, f2: 600, q: 1.4, t: 0.05, dur: 0.13, vol: 0.1, attack: 0.02 }); tone(out, { f: 170, f2: 90, t: 0.17, dur: 0.07, vol: 0.2 }); },
+    arms_switch(o) { const out = outFor(o); mallet(out, 740, 0, 0.1, 0.09); mallet(out, 988, 0.07, 0.11, 0.13); burst(out, { type: 'highpass', f: 3500, t: 0.065, dur: 0.02, vol: 0.09 }); },
+    arms_dry(o) { const out = outFor(o); for (const t of [0, 0.075]) { tone(out, { type: 'triangle', f: 420, f2: 300, t, dur: 0.045, vol: 0.13 }); burst(out, { type: 'bandpass', f: 1800, q: 4, t, dur: 0.025, vol: 0.14 }); } },
+    arms_reload(o) { // la clé qu'on remonte, le filet qu'on replie, le bocal qu'on secoue
+      const out = outFor(o), k = o?.kind;
+      if (k === 'barbouilleur') { for (let i = 0; i < 5; i++) { const t = i * 0.17; tone(out, { f: 260 + i * 45, f2: 430 + i * 60, t, dur: 0.1, vol: 0.1, attack: 0.02 }); burst(out, { type: 'bandpass', f: 900, f2: 1500, q: 3, t, dur: 0.07, vol: 0.09 }); } return; }
+      if (k === 'epuisette') { burst(out, { type: 'bandpass', f: 600, f2: 1900, q: 1.5, dur: 0.24, vol: 0.12, attack: 0.08 }); for (let i = 0; i < 4; i++) mallet(out, 520 + i * 70, 0.12 + i * 0.07, 0.05, 0.05); return; }
+      for (let i = 0; i < 9; i++) { const t = i * 0.085 + (i % 3) * 0.012; burst(out, { type: 'bandpass', f: 2100 + i * 130, q: 6, t, dur: 0.022, vol: 0.34 }); tone(out, { type: 'triangle', f: 300 + i * 34, t, dur: 0.035, vol: 0.15 }); }
+    },
+    arms_ready(o) { const out = outFor(o); mallet(out, 1318.5, 0, 0.09, 0.14); mallet(out, 1760, 0.055, 0.1, 0.26); },
+    pichenette(o) { // bouchon qui saute, puis petite flûte : trois hauteurs en rotation, 160 ms au plus
+      const out = outFor(o), p = [1, 1.122, 0.917][popN++ % 3] * (0.985 + Math.random() * 0.03);
+      tone(out, { f: 300 * p, f2: 1050 * p, dur: 0.05, vol: 0.34, attack: 0.002 });
+      tone(out, { type: 'triangle', f: 1400 * p, f2: 980 * p, t: 0.028, dur: 0.12, vol: 0.12, attack: 0.004 });
+      tone(out, { f: 150 * p, f2: 85, dur: 0.07, vol: 0.26, attack: 0.002 });
+      burst(out, { type: 'bandpass', f: 2600 * p, f2: 1300, q: 1.6, dur: 0.045, vol: 0.13, attack: 0.001 });
+    },
+    epuisette(o) { // « doïoïng » et le filet qui se déploie
+      const out = outFor(o);
+      tone(out, { f: 190, f2: 70, dur: 0.12, vol: 0.32, attack: 0.002 }); spring(out, { f: 250, f2: 180, t: 0.01, dur: 0.5, vol: 0.2, rate: 30, depth: 0.3 });
+      burst(out, { type: 'bandpass', f: 500, f2: 2800, q: 1, t: 0.02, dur: 0.26, vol: 0.24, attack: 0.05 });
+    },
+    barbouilleur(o) { // bulle de peinture : neuf par seconde, donc très court et jamais deux fois pareil
+      const out = outFor(o), p = 0.86 + Math.random() * 0.34;
+      tone(out, { f: 230 * p, f2: 620 * p, dur: 0.055, vol: 0.17, attack: 0.006 }); burst(out, { type: 'bandpass', f: 800 * p, f2: 1700 * p, q: 2.2, dur: 0.05, vol: 0.12, attack: 0.004 });
+    },
+    arms_hit(o) { const out = outFor(o), p = 0.97 + Math.random() * 0.06; mallet(out, 880 * p, 0.004, 0.2, 0.11); burst(out, { type: 'bandpass', f: 1500, q: 1.8, dur: 0.03, vol: 0.2 }); },
+    arms_weak(o) { const out = outFor(o); mallet(out, 1174.7, 0, 0.2, 0.16); mallet(out, 1760, 0.05, 0.21, 0.3); burst(out, { type: 'highpass', f: 5000, t: 0.045, dur: 0.12, vol: 0.05 }); },
+    arms_block(o) { const out = outFor(o, 60); for (const [f, v] of [[310, 0.16], [517, 0.09], [845, 0.05]]) tone(out, { type: 'triangle', f, f2: f * 0.97, dur: 0.13, vol: v, attack: 0.002 }); burst(out, { type: 'bandpass', f: 1100, q: 2, dur: 0.03, vol: 0.14 }); },
+    arms_wall(o) { const out = outFor(o, 55), p = 0.9 + Math.random() * 0.2; tone(out, { f: 520 * p, f2: 240 * p, dur: 0.06, vol: 0.2, attack: 0.002 }); burst(out, { type: 'bandpass', f: 1300 * p, q: 1.5, dur: 0.03, vol: 0.14 }); },
+    arms_hurt(o) { // coup reçu : grosse caisse molle et cloche fêlée
+      const out = outFor(o); tone(out, { f: 210, f2: 62, dur: 0.22, vol: 0.42, attack: 0.003 }); burst(out, { buf: 'brown', type: 'lowpass', f: 900, f2: 180, dur: 0.16, vol: 0.4 });
+      spring(out, { f: 470, f2: 300, t: 0.02, dur: 0.3, vol: 0.08, rate: 19, depth: 0.18 });
+    },
+    arms_alert(o) { const out = outFor(o); [[293.7, 0], [349.2, 0.13], [440, 0.26], [415.3, 0.42]].forEach(([f, t], i) => { const d = i === 3 ? 0.7 : 0.18; tone(out, { type: 'triangle', f, t, dur: d, vol: 0.17, attack: 0.004 }); tone(out, { f: f / 2, t, dur: d, vol: 0.12, attack: 0.004 }); }); },
+    arms_ko(o) { // sifflet qui descend, chute dans un coussin, trois oiseaux qui tournent
+      const out = outFor(o); slide(out, { f: 1250, f2: 210, dur: 0.75, vol: 0.13 }); tone(out, { f: 130, f2: 45, t: 0.74, dur: 0.28, vol: 0.45 }); burst(out, { buf: 'brown', type: 'lowpass', f: 700, f2: 140, t: 0.74, dur: 0.25, vol: 0.5 });
+      for (let i = 0; i < 6; i++) tone(out, { f: 2500 + (i % 3) * 260, f2: 3000 + (i % 3) * 260, t: 0.98 + i * 0.13, dur: 0.07, vol: 0.035, attack: 0.01 });
+    },
+    foe_warn(o) { // la batterie du voleur se charge : deux notes d'anche qui montent, à reconnaître les yeux fermés
+      const out = outFor(o, 75), p = pk(o); reed(out, { f: 300 * p, f2: 340 * p, dur: 0.13, vol: 0.17, cut: 1700 }); reed(out, { f: 400 * p, f2: 640 * p, t: 0.13, dur: 0.24, vol: 0.2, cut: 2300 });
+    },
+    foe_shot(o) { const out = outFor(o, 85), p = pk(o) * (0.96 + Math.random() * 0.08); reed(out, { f: 330 * p, f2: 205 * p, dur: 0.17, vol: 0.24, cut: 1500 }); tone(out, { f: 240 * p, f2: 110 * p, dur: 0.1, vol: 0.2, attack: 0.003 }); },
+    foe_bump(o) { const out = outFor(o, 60); burst(out, { type: 'bandpass', f: 300, f2: 1300, q: 1, dur: 0.2, vol: 0.4, attack: 0.09 }); tone(out, { f: 170, f2: 80, t: 0.05, dur: 0.12, vol: 0.24 }); spring(out, { f: 210, f2: 320, t: 0.02, dur: 0.3, vol: 0.2, rate: 24, depth: 0.25 }); },
+    foe_net(o) { const out = outFor(o, 80); burst(out, { type: 'bandpass', f: 2600, f2: 500, q: 1.1, dur: 0.24, vol: 0.28, attack: 0.02 }); spring(out, { f: 420, f2: 200, t: 0.08, dur: 0.45, vol: 0.13, rate: 22, depth: 0.28 }); },
+    foe_down(o) { // baudruche qui se vide, puis il s'assied
+      const out = outFor(o, 85), p = pk(o); slide(out, { f: 760 * p, f2: 190 * p, dur: 0.5, vol: 0.15 }); tone(out, { f: 140, f2: 62, t: 0.46, dur: 0.16, vol: 0.32 }); burst(out, { buf: 'brown', type: 'lowpass', f: 600, f2: 160, t: 0.46, dur: 0.16, vol: 0.4 });
+    },
+    foe_snore(o) { // ronflement : grave qui gratte, puis sifflet
+      const out = outFor(o, 32), p = pk(o), t0 = 0.55; for (let i = 0; i < 9; i++) burst(out, { buf: 'brown', type: 'bandpass', f: 210 * p, q: 2.5, t: i * 0.052, dur: 0.05, vol: 0.34 * (0.4 + i / 14), attack: 0.012 });
+      tone(out, { f: 620 * p, f2: 900 * p, t: t0, dur: 0.4, vol: 0.05, attack: 0.1 });
+    },
+    foe_giveup(o) { const out = outFor(o, 85); reed(out, { f: 311, f2: 294, dur: 0.2, vol: 0.15, cut: 1000 }); reed(out, { f: 262, f2: 247, t: 0.22, dur: 0.2, vol: 0.15, cut: 850 }); reed(out, { f: 220, f2: 175, t: 0.44, dur: 0.5, vol: 0.16, cut: 700 }); },
+    splat(o) { const out = outFor(o, 60), p = 0.85 + Math.random() * 0.35; burst(out, { type: 'lowpass', f: 2200 * p, f2: 260, q: 2, dur: 0.12, vol: 0.32 }); tone(out, { f: 330 * p, f2: 110 * p, dur: 0.08, vol: 0.18 }); burst(out, { type: 'bandpass', f: 1700, q: 5, t: 0.05, dur: 0.05, vol: 0.1 }); },
+    player_roll(o) { const out = outFor(o, 40); burst(out, { type: 'bandpass', f: 380, f2: 1250, q: 0.8, dur: 0.16, vol: 0.26, attack: 0.06 }); burst(out, { type: 'bandpass', f: 1250, f2: 320, q: 0.8, t: 0.15, dur: 0.22, vol: 0.24, attack: 0.03 }); burst(out, { buf: 'brown', type: 'lowpass', f: 420, t: 0.2, dur: 0.12, vol: 0.45 }); },
+    metro_tick(o) { const out = outFor(o, 90), p = pk(o); mallet(out, 620 * p, 0, 0.24, 0.07); tone(out, { type: 'triangle', f: 155 * p, dur: 0.06, vol: 0.2, attack: 0.002 }); burst(out, { type: 'bandpass', f: 2400 * p, q: 5, dur: 0.02, vol: 0.2 }); },
+    metro_wave(o) { // onde au sol : tuba qui enfle, à sauter
+      const out = outFor(o, 100), p = pk(o); tone(out, { f: 120 * p, f2: 42 * p, dur: 0.5, vol: 0.46, attack: 0.006 }); reed(out, { f: 98 * p, f2: 62 * p, dur: 0.7, vol: 0.26, cut: 620 }); burst(out, { buf: 'brown', type: 'lowpass', f: 900, f2: 120, dur: 0.6, vol: 0.5 });
+    },
+    metro_open(o) { // le volet s'ouvre : loquet et boîte à musique, le signal « maintenant »
+      const out = outFor(o, 100), p = pk(o); burst(out, { type: 'bandpass', f: 1500, q: 4, dur: 0.04, vol: 0.26 }); tone(out, { type: 'triangle', f: 240 * p, f2: 330 * p, dur: 0.12, vol: 0.18 });
+      [880, 1108.7, 1318.5, 1760].forEach((f, i) => mallet(out, f * p, 0.08 + i * 0.075, 0.13, 0.35));
+    },
+    metro_down(o) { // le ressort est à bout : tics de plus en plus lents, puis la cloche
+      const out = outFor(o, 110); let t = 0; for (let i = 0; i < 7; i++) { mallet(out, 620 * 0.93 ** i, t, 0.2, 0.07); t += 0.07 * 1.32 ** i; }
+      spring(out, { f: 300, f2: 90, t: 0.1, dur: t, vol: 0.13, rate: 16, depth: 0.3 }); tone(out, { f: 95, f2: 40, t, dur: 0.4, vol: 0.46 }); for (const [r, v] of [[1, 0.16], [2.76, 0.07], [5.4, 0.03]]) tone(out, { f: 392 * r, t, dur: 1.3 / r + 0.2, vol: v, attack: 0.003 });
+    },
+    boss_fall(o) { const out = outFor(o, 120); slide(out, { f: 1500, f2: 170, dur: 0.92, vol: 0.2 }); burst(out, { type: 'bandpass', f: 1800, f2: 260, q: 0.9, dur: 0.95, vol: 0.16, attack: 0.3 }); }, // le patron tombe du ciel
+    bouquet(o) { // fusée de fête en papier : « pof » mou, note de célesta, pluie de grelots
+      const out = outFor(o, 130), f = 528 * pk(o); burst(out, { buf: 'brown', type: 'lowpass', f: 700, f2: 150, dur: 0.22, vol: 0.42 }); mallet(out, f, 0.01, 0.17, 0.9); mallet(out, f * 1.5, 0.05, 0.08, 0.7);
+      for (let i = 0; i < 6; i++) mallet(out, f * [4, 5, 6, 8][(i * 3) % 4], 0.12 + i * 0.07 + Math.random() * 0.03, 0.03, 0.25);
+    },
+    gamme(o) { // bulle de musique : célesta ; pitch = degré de la gamme (do = 528 Hz, donc la = 880 Hz)
+      const out = outFor(o, 90), f = 528 * pk(o); mallet(out, f, 0, 0.2, 0.75); mallet(out, f * 2, 0.012, 0.07, 0.5); tone(out, { type: 'triangle', f: f / 2, dur: 0.4, vol: 0.05, attack: 0.004 }); burst(out, { type: 'highpass', f: 4200, dur: 0.05, vol: 0.05 });
+    },
+    gamme_vole(o) { const out = outFor(o, 110); slide(out, { f: 880, f2: 196, dur: 0.55, vol: 0.16 }); burst(out, { type: 'bandpass', f: 3200, f2: 260, q: 1.2, dur: 0.6, vol: 0.2, attack: 0.05 }); tone(out, { f: 150, f2: 70, t: 0.56, dur: 0.16, vol: 0.34 }); }, // aspiré par le pavillon
+    gamme_fin(o) { // la gamme entière : le la, retrouvé, sonne plus fort que les autres ; puis l'accord
+      const out = outFor(o), S = [1, 9 / 8, 5 / 4, 4 / 3, 3 / 2, 5 / 3, 15 / 8, 2]; let t = 0;
+      S.forEach((r, i) => { const la = i === 5; mallet(out, 528 * r, t, la ? 0.24 : 0.14, la ? 1.5 : 0.5); if (la) { mallet(out, 1760, t + 0.01, 0.1, 1.2); burst(out, { type: 'highpass', f: 5000, t, dur: 0.3, vol: 0.05, attack: 0.02 }); } t += la ? 0.42 : 0.125; });
+      for (const r of [0.5, 0.625, 0.75, 5 / 6, 1]) for (const d of [-6, 6]) tone(lowpass(out, 1900), { type: 'sawtooth', f: 528 * r, t: t - 0.05, dur: 1.5, vol: 0.026, attack: 0.12, detune: d });
+      for (let i = 0; i < 6; i++) mallet(out, 1056 * [1, 1.25, 1.5, 5 / 3, 2, 2.5][i], t + 0.1 + i * 0.07, 0.05, 0.5);
+    },
+    sound_back(o) { // le bruit volé rentre chez lui : à chaque voleur calmé, un autre bruit de la ville
+      const out = outFor(o, 110), p = pk(o), k = backN++ % 5;
+      burst(out, { type: 'bandpass', f: 700, f2: 4200, q: 0.8, dur: 0.6, vol: 0.09, attack: 0.3 });
+      if (k === 0) for (let i = 0; i < 5; i++) tone(out, { f: 2700 * p * (i % 2 ? 1.2 : 1), f2: 3500 * p, t: 0.3 + i * 0.1, dur: 0.075, vol: 0.07, attack: 0.01 });      // moineau
+      else if (k === 1) for (let i = 0; i < 6; i++) mallet(out, 2093 * p, 0.3 + i * 0.055, 0.08, i === 5 ? 0.7 : 0.09);                                               // sonnette de vélo
+      else if (k === 2) for (const f of [440, 554.4, 659.3]) for (const d of [-8, 8]) tone(lowpass(out, 2400), { type: 'sawtooth', f: f * p, t: 0.28, dur: 0.75, vol: 0.035, attack: 0.12, detune: d }); // accordéon
+      else if (k === 3) for (const [r, v, d] of [[1, 0.1, 1.5], [1.19, 0.05, 1.1], [2, 0.05, 0.8], [2.74, 0.03, 0.5]]) tone(out, { f: 523.3 * p * r, t: 0.3, dur: d, vol: v, attack: 0.004 });             // clocher
+      else for (let i = 0; i < 4; i++) { tone(out, { f: (3100 + (i * 370) % 900) * p, t: 0.3 + i * 0.13, dur: 0.18, vol: 0.05, attack: 0.001 }); burst(out, { type: 'highpass', f: 5200, t: 0.3 + i * 0.13, dur: 0.02, vol: 0.06 }); } // tasses de café
+    },
+  };
+  Object.assign(SOUNDS, ARMS_SND);
   // opts.t = retard en secondes (calé sur l'horloge audio). Renvoie true si le son a réellement été lancé.
   function play(name, opts) {
     const fn = SOUNDS[name], now = performance.now(), d = Math.max(0, +(opts && opts.t) || 0);
     let ok = false;
     const shut = photoOpen && !PHOTO_OK[name];              // mode photo : le son est perdu (ni joué, ni différé)
+    if (ARMS_GAP[name] && now - (lastAt[name] ?? -1e9) < ARMS_GAP[name]) return false; // rafale : jamais deux fois le même son empilé
     if (fn && !shut && ac && G && ac.state === 'running') {
       tOff = d;
       try { ok = fn(opts || NONE) !== false; } catch (e) { console.warn('[audio]', name, e); }
@@ -766,6 +893,15 @@ export function createAudio(ctx) {
     return best;
   }
 
+  // ---------- missions d'agent : ville étouffée et musique de combat ----------
+  // Les consignes peuvent arriver avant le premier geste (pas encore de graphe) : elles sont gardées et appliquées par update().
+  let cityWant = 0, cityNow = 0, combatWant = 0;
+  function stepCity(veh, t) {
+    const k = veh ? 0 : cityWant;                            // au volant, son propre moteur doit rester net
+    if (k !== cityNow) { cityNow = k; G.cityLP.frequency.setTargetAtTime(CITY_OPEN * (CITY_SHUT / CITY_OPEN) ** k, t, 0.35); G.cityG.gain.setTargetAtTime(1 - 0.35 * k, t, 0.35); }
+    G.combat.set(photoOpen ? 0 : combatWant); G.combat.update();
+  }
+
   const api = {
     get context() { return ac; },
     get ready() { return !!G; },
@@ -788,6 +924,11 @@ export function createAudio(ctx) {
       if (G) G.master.gain.setTargetAtTime(volume, ac.currentTime, 0.05);
     },
     getVolume() { return volume; },
+    /** Étouffe la ville : 0 normal, 1 passe-bas à 350 Hz (ambiance, circulation, pluie, oiseaux). */
+    muffle(k) { cityWant = Math.round(Math.min(1, Math.max(0, +k || 0)) * 50) / 50; },
+    /** Musique de combat : 0 arrêt en 1,5 s, 1 à 3 couches. */
+    combat(level) { combatWant = Math.min(3, Math.max(0, Math.round(+level || 0))); },
+    get armsState() { return { muffle: cityWant, cutoff: G?.cityLP.frequency.value ?? null, combat: combatWant, playing: !!G?.combat.playing }; }, // sonde
     update(dt) {
       // caisse de mission restée en attente : la fanfare n'est pas venue, on encaisse quand même
       if (cashWait && performance.now() - cashWait > 250) { const late = performance.now() - cashWait > 2000; cashWait = 0; if (!late) play('cash'); }
@@ -809,6 +950,7 @@ export function createAudio(ctx) {
       // ambiance
       const night = env?.isNight?.() ? 1 : 0, rain = env?.rain ?? 0;
       const ambLevel = (loggedIn ? 1 : 0.25) * (night ? 0.4 : 0.9) * (veh ? 0.55 : 1);
+      stepCity(veh, t);
       G.amb.gain.setTargetAtTime(ambLevel * 0.5, t, 0.6);
       G.rainG.gain.setTargetAtTime(rain * (veh ? 0.11 : 0.17), t, 0.5);
       swellT -= dt;
@@ -863,7 +1005,7 @@ export function createAudio(ctx) {
         birdT -= dt;
         if (birdT <= 0) {
           const prox = parkProximity(); birdT = (prox > 0.2 ? 1.2 : 5) + Math.random() * (prox > 0.2 ? 4 : 12);
-          if (!night && rain < 0.2 && !veh) play('bird', { volume: 0.35 + 0.65 * prox });
+          if (!night && rain < 0.2 && !veh) play('bird', { volume: (0.35 + 0.65 * prox) * (1 - 0.9 * cityNow) });
         }
         // roucoulement : au plus un par COO_EVERY s, de jour, sans pluie, à pied ou à l'arrêt, près d'un groupe au sol
         cooT -= dt;

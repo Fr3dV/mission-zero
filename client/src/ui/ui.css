@@ -335,6 +335,7 @@
 .mz-end-slim .mz-end-slim-t { flex: none; overflow: visible; font: 400 18px/1 var(--serif); color: #fff; font-variant-numeric: lining-nums tabular-nums; }
 .mz-end-slim-rec { flex: none; font: 600 10px/1 var(--cond); font-style: normal; letter-spacing: .06em; text-transform: uppercase; color: var(--gold); }
 .mz-end-slim-nx, .mz-end-slim-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mz-endcard.is-away { display: none; }
 .mz-endcard.is-slim { padding: 8px 12px; }
 .mz-endcard.is-slim .mz-end-full { display: none; }
 .mz-endcard.is-slim .mz-end-slim { display: flex; }
@@ -1019,6 +1020,189 @@
 }
 
 /* ---------- Animations (sobres) ---------- */
+/* ---------- Missions d'agent (armsui.js) : réticule, menaces, outil en main, mini-boss, radio ---------- */
+.mz-arms { position: absolute; inset: 0; z-index: 4; }
+.mz-arms-cross { position: absolute; left: 50%; top: 50%; width: 180px; height: 180px; margin: -90px 0 0 -90px; overflow: visible; fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 1.5px rgba(0, 0, 0, .95)) drop-shadow(0 1px 2px rgba(0, 0, 0, .5)); }
+.mz-arms-cross .mz-arms-dot { fill: #fff; stroke: none; }
+.mz-arms-corners, .mz-arms-dia, .mz-arms-no { opacity: 0; }
+/* sur un voleur : la croix devient quatre coins cyan qui le cadrent */
+.mz-arms-cross[data-c="foe"] .mz-arms-strokes { opacity: 0; }
+.mz-arms-cross[data-c="foe"] .mz-arms-corners { opacity: 1; stroke: #7df9ff; stroke-width: 3; }
+.mz-arms-cross[data-c="foe"] .mz-arms-dot { fill: #7df9ff; }
+/* sur sa batterie : un losange plein or */
+.mz-arms-cross[data-c="weak"] .mz-arms-dia { opacity: 1; stroke: #ffd166; stroke-width: 3; }
+.mz-arms-cross[data-c="weak"] .mz-arms-strokes { opacity: 0; }
+.mz-arms-cross[data-c="weak"] .mz-arms-dot { fill: #ffd166; }
+/* un passant ou un obstacle dans l'axe : cercle barré, plus de traits */
+.mz-arms-cross[data-c="blocked"] .mz-arms-no { opacity: 1; stroke: #ff9d8f; stroke-width: 2.6; }
+.mz-arms-cross[data-c="blocked"] .mz-arms-strokes, .mz-arms-cross[data-c="blocked"] .mz-arms-dot { opacity: 0; }
+.mz-arms-cross[data-c="none"] :is(.mz-arms-strokes, .mz-arms-dot) { opacity: 0; }
+/* aplomb : arc sous le réticule, seulement quand il en manque */
+.mz-arms-arc { opacity: 0; transition: opacity .35s; }
+.mz-arms-arc.is-on { opacity: 1; transition: none; }
+.mz-arms-arc-t { stroke: rgba(8, 12, 22, .5); stroke-width: 6; }
+.mz-arms-arc-f { stroke: #fff1d0; stroke-width: 3.4; }
+.mz-arms-arc.is-low .mz-arms-arc-f { stroke: #ff6b57; stroke-width: 4.4; }
+/* touche */
+.mz-arms-hit { opacity: 0; stroke-width: 2.8; }
+.mz-arms-hit circle { opacity: 0; }
+.mz-arms-hit.is-on { opacity: 1; }
+.mz-arms-hit[data-k="weak"] { stroke: #ffd166; stroke-width: 4; }
+.mz-arms-hit[data-k="down"] { stroke: #7df9ff; stroke-width: 3.4; }
+.mz-arms-hit[data-k="down"] circle { opacity: 1; }
+/* menaces hors de l'image : la flèche se remplit jusqu'à l'attaque */
+.mz-arms-threat { position: absolute; left: 50%; top: 50%; width: 44px; height: 30px; margin: -15px 0 0 -22px; }
+.mz-arms-threat svg { display: block; width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .8)); }
+.mz-arms-threat .is-b { fill: rgba(var(--ink-rgb), .45); stroke: #ffe1b8; stroke-width: 1.6; stroke-linejoin: round; }
+.mz-arms-threat .is-f { fill: #ff8a4c; opacity: 0; }
+.mz-arms-threat.is-hot .is-b { stroke: #fff; stroke-width: 2.4; }
+.mz-arms-from { position: absolute; left: 50%; top: 50%; width: min(300px, 74vmin); height: min(300px, 74vmin); transform: translate(-50%, -50%); opacity: 0; }
+.mz-arms-from svg { display: block; width: 100%; height: 100%; }
+.mz-arms-from path { fill: #ff6b57; stroke: rgba(var(--ink-rgb), .55); stroke-width: 1.5; }
+.mz-arms-from.is-on { animation: mz-hit .75s ease-in; }
+.mz-arms-edge { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 120px 18px rgba(255, 128, 84, calc(.5 * var(--k, 1))); }
+.mz-arms-edge.is-on { animation: mz-hit .5s ease-out; }
+/* outil en main, à la place du compteur de vitesse */
+.mz-arms-tool { position: absolute; right: 26px; bottom: 26px; display: grid; grid-template-columns: auto auto; align-items: center; gap: 4px 14px; padding: 12px 18px 12px 16px; background: linear-gradient(270deg, rgba(var(--ink-rgb), .86), rgba(var(--ink-rgb), .52)); border-right: 2px solid var(--tool, #fff); }
+.mz-arms-ico, .mz-arms-ico svg { display: block; }
+.mz-arms-t-ico .mz-arms-ico svg { width: 92px; height: 52px; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .55)); }
+.mz-arms-t-col { display: flex; flex-direction: column; gap: 7px; min-width: 122px; }
+.mz-arms-t-name { font: 400 21px/1 var(--serif); color: #fff; }
+.mz-arms-pips { display: flex; gap: 3px; height: 12px; }
+.mz-arms-pips i { position: relative; flex: 1 1 0; max-width: 26px; height: 12px; border-radius: 2px; background: rgba(255, 255, 255, .17); }
+.mz-arms-pips i.is-on { background: var(--tool, #fff); }
+.mz-arms-pips.is-bar i { max-width: none; overflow: hidden; }
+.mz-arms-pips.is-bar i::after { content: ""; position: absolute; inset: 0; background: var(--tool, #fff); transform-origin: left; transform: scaleX(var(--f, 1)); }
+.mz-arms-tool.is-low:not(.is-reload) .mz-arms-pips i:not(.is-on) { background: rgba(255, 138, 76, .45); }
+.mz-arms-t-state { min-height: 11px; font: 600 11px/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; color: #ffd9b0; }
+/* recharge : un trait clair court sous les crans */
+.mz-arms-tool::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #fff1d0; transform-origin: left; transform: scaleX(var(--r, 0)); opacity: 0; }
+.mz-arms-tool.is-reload::after { opacity: 1; }
+.mz-arms-tool.is-swap .mz-arms-t-ico { animation: mz-arms-swap .22s cubic-bezier(.2, .9, .3, 1.3) both; }
+.mz-arms-next { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 7px; border-top: 1px solid var(--line); }
+.mz-arms-next .mz-arms-ico svg { width: 44px; height: 25px; }
+.mz-arms-next kbd { height: 20px; font-size: 10px; }
+/* mini-boss */
+.mz-arms-boss { position: absolute; left: 50%; top: 22px; transform: translateX(-50%); width: min(420px, 38vw); display: flex; flex-direction: column; align-items: center; gap: 8px; text-shadow: var(--shadow); }
+.mz-arms-boss-n { padding: 4px 14px 5px; font: 400 24px/1 var(--serif); color: #fff; white-space: nowrap; background: rgba(var(--ink-rgb), .72); border-radius: 4px; }
+.mz-arms-boss-bar { display: block; width: 100%; height: 9px; padding: 2px; background: rgba(var(--ink-rgb), .72); border: 1px solid rgba(255, 241, 208, .6); border-radius: 5px; }
+.mz-arms-boss-bar i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, #ff5f45, #ffd166); transform-origin: left; transform: scaleX(var(--f, 1)); transition: transform .18s ease-out; }
+.mz-arms-boss.is-big .mz-arms-boss-n { animation: mz-boss-in 2.1s cubic-bezier(.2, 1.3, .4, 1) both; }
+@keyframes mz-boss-in { 0% { transform: translateY(100px) scale(.4); opacity: 0; } 14%, 62% { transform: translateY(82px) scale(2); opacity: 1; } 100% { transform: none; } }
+.mz-arms-boss-cue { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 30px; padding: 0 14px; background: rgba(var(--ink-rgb), .72); border-radius: 15px; }
+.mz-arms-boss-cue b { font: 800 19px/1 var(--sans); color: #fff; white-space: nowrap; }
+.mz-arms-boss-cue b:empty { display: none; }
+.mz-arms-beats, .mz-arms-left { display: none; align-items: center; gap: 11px; }
+.mz-arms-beats i { width: 12px; height: 12px; border-radius: 50%; background: rgba(var(--ink-rgb), .6); border: 2px solid rgba(255, 241, 208, .75); }
+.mz-arms-beats i.is-ring { width: 20px; height: 20px; border-color: #ff8a3c; }
+.mz-arms-beats i.is-on { background: #fff1d0; }
+.mz-arms-beats i.is-ring.is-on { background: #ff7a2c; border-color: #ffe2b0; }
+.mz-arms-boss[data-p="attack"] .mz-arms-beats, .mz-arms-boss[data-p="open"] .mz-arms-left { display: flex; }
+.mz-arms-boss[data-p="open"] .mz-arms-boss-cue b { color: #d4ff4f; }
+.mz-arms-left { width: 92px; height: 9px; background: rgba(var(--ink-rgb), .72); border-radius: 5px; overflow: hidden; }
+.mz-arms-left i { width: 100%; height: 100%; background: #c8ff3a; transform-origin: left; transform: scaleX(var(--f, 1)); }
+.has-boss .mz-toasts { top: 118px; }
+/* radio : la voix de Colette, en bas au centre, sous les conseils */
+.mz-arms-radio { position: absolute; left: 50%; bottom: 88px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 13px; width: max-content; max-width: min(560px, calc(100vw - 660px)); padding: 10px 20px 11px 12px; background: rgba(var(--ink-rgb), .86); border-radius: 26px; animation: mz-pop .22s ease both; }
+.mz-arms-radio-ico { flex: none; display: flex; align-items: center; justify-content: center; gap: 3px; width: 34px; height: 34px; border-radius: 50%; background: #7df9ff; }
+.mz-arms-radio-ico i { width: 3px; height: 8px; border-radius: 2px; background: #0c2230; }
+.mz-arms-radio-ico i:nth-child(2) { height: 17px; }
+.mz-arms-radio-c { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.mz-arms-radio-who { font: 600 10.5px/1 var(--cond); letter-spacing: .16em; text-transform: uppercase; color: #7df9ff; }
+.mz-arms-radio-t { font: 500 15.5px/1.3 var(--sans); color: #fff; }
+@media (max-width: 1100px) { .mz-arms-radio { max-width: min(440px, calc(100vw - 60px)); } .mz:not(.mz-compact) .mz-arms-radio { bottom: 226px; } }
+.mz-arms-radio.is-villain { border-color: rgba(255, 107, 82, .6); }
+.mz-arms-radio.is-villain .mz-arms-radio-ico { background: #ff6b52; }
+.mz-arms-radio.is-villain .mz-arms-radio-who { color: #ff8f7a; }
+/* fin d'une mission d'agent : grande carte à droite : le joueur applaudit à gauche, les endormis derrière lui */
+.mz-agent-end { position: absolute; right: 26px; bottom: 150px; z-index: 7; width: min(570px, 56vw); display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 18px 26px 16px; text-align: center; background: linear-gradient(180deg, rgba(var(--ink-rgb), .93), rgba(var(--ink-rgb), .86)); border-top: 2px solid var(--gold); border-radius: 3px; box-shadow: 0 18px 60px rgba(0, 0, 0, .5); animation: mz-agent-in .5s cubic-bezier(.2, 1.2, .4, 1) both; }
+.mz-agent-end.is-out { opacity: 0; transition: opacity .28s; }
+.mz-agent-end .mz-eyebrow { color: var(--vert); font-size: 12px; }
+.mz-agent-title { font: 400 29px/1.1 var(--serif); color: #fff; }
+.mz-agent-gain { display: flex; align-items: baseline; justify-content: center; flex-wrap: wrap; gap: 4px 14px; font: 500 14.5px/1.2 var(--sans); color: #cfd4e0; }
+.mz-agent-gain b { font: 400 34px/1 var(--serif); color: var(--gold); font-variant-numeric: lining-nums tabular-nums; }
+.mz-agent-medals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; align-self: stretch; margin: 8px 0 4px; }
+.mz-agent-medal { display: flex; flex-direction: column; align-items: center; gap: 3px; font: 500 13px/1.25 var(--sans); color: var(--mute); }
+.mz-agent-medal b { font: 700 15px/1.15 var(--sans); color: #cfd4e0; }
+.mz-agent-medal em { font-style: normal; font-weight: 600; color: #ffb09c; font-variant-numeric: tabular-nums; }
+.mz-agent-medal-i { display: flex; align-items: center; justify-content: center; width: 58px; height: 58px; margin-bottom: 4px; border-radius: 50%; border: 2px dashed rgba(255, 255, 255, .28); color: rgba(255, 255, 255, .34); }
+.mz-agent-medal-i svg { display: block; width: 34px; height: 34px; }
+.mz-agent-medal.is-had .mz-agent-medal-i { border: 2px solid rgba(var(--gold-rgb), .6); color: var(--gold-2); }
+.mz-agent-medal.is-had em { color: var(--gold); }
+.mz-agent-medal.is-got b { color: #fff; }
+.mz-agent-medal.is-got em { color: var(--vert); }
+.mz-agent-medal.is-got .mz-agent-medal-i { border: none; color: #3a2205; background: radial-gradient(circle at 35% 28%, #fff0c4, var(--gold) 45%, var(--gold-2)); box-shadow: 0 3px 12px rgba(0, 0, 0, .5); animation: mz-arms-medal .4s cubic-bezier(.2, .9, .3, 1.4) calc(.5s + var(--i) * .42s) both; }
+.mz-agent-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; align-self: stretch; margin-top: 4px; padding-top: 11px; border-top: 1px solid var(--line); text-align: left; }
+.mz-agent-note { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 13.5px; }
+.mz-agent-note b { font-weight: 600; color: #fff; }
+.mz-agent-note small { font-size: 12.5px; color: var(--mute); }
+.mz .mz-agent-go { flex: none; display: flex; align-items: center; gap: 9px; padding: 9px 18px 9px 10px; font: 600 16px/1 var(--sans); color: #241703; background: var(--gold); border: 0; border-radius: 24px; cursor: pointer; pointer-events: auto; animation: mz-agent-go 1.6s 2s ease-in-out infinite; }
+.mz-agent-go kbd, .mz-agent-go .mz-keychip { color: var(--gold); background: #241703; border-color: #241703; }
+.mz-agent-go span:last-child { font-size: 13px; opacity: .8; }
+@keyframes mz-agent-in { from { opacity: 0; transform: translateX(70px) scale(.96); } }
+@keyframes mz-agent-go { 50% { box-shadow: 0 0 0 7px rgba(var(--gold-rgb), .22); } }
+/* aide des commandes : clavier ou souris, puis la manette */
+.mz-keys--arms { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)) !important; }
+.mz-keys--arms .mz-keyrow { grid-template-columns: 178px 1fr; }
+.mz-keypair { display: flex; flex-wrap: wrap; gap: 5px; }
+.mz-keypair kbd.is-pad { color: var(--gold); border-color: rgba(var(--gold-rgb), .45); border-radius: 12px; }
+.mz-mis-tip.is-gauge .mz-mis-tipbar i { background: #7df9ff; }
+
+/* compact paysage : l'outil tient sur une ligne à droite de la manette virtuelle, comme le compteur de vitesse */
+.mz-compact .mz-arms-tool { right: auto; left: 180px; bottom: 8px; gap: 9px; padding: 5px 11px 5px 9px; background: rgba(var(--ink-rgb), .72); border-right-width: 0; border-radius: 6px; }
+.mz-compact .mz-arms-t-ico .mz-arms-ico svg { width: 46px; height: 26px; }
+.mz-compact .mz-arms-t-col { min-width: 84px; gap: 4px; }
+.mz-compact .mz-arms-t-name { font-size: 13px; }
+.mz-compact .mz-arms-pips, .mz-compact .mz-arms-pips i { height: 7px; }
+.mz-compact .mz-arms-pips { gap: 2px; }
+.mz-compact .mz-arms-t-state, .mz-compact .mz-arms-next { display: none; }
+.mz-compact .mz-arms-boss { top: 10px; left: calc(126px + min(270px, 34vw) + 12px); transform: none; width: min(200px, 22vw); gap: 5px; }
+.mz-compact .mz-arms-boss-n { font-size: 15px; }
+.mz-compact .mz-arms-boss-cue { gap: 8px; min-height: 20px; padding: 0 9px; }
+.mz-compact .mz-arms-boss-cue b { font-size: 12.5px; }
+.mz-compact .mz-arms-beats { gap: 8px; }
+.mz-compact .mz-arms-beats i { width: 8px; height: 8px; border-width: 1.5px; }
+.mz-compact .mz-arms-beats i.is-ring { width: 14px; height: 14px; }
+.mz-compact .mz-arms-left { width: 48px; height: 7px; }
+.mz-compact .mz-arms-boss-bar { height: 7px; padding: 1px; }
+.mz-compact .has-boss .mz-toasts { top: 122px; }
+.mz-compact .mz-arms-radio { bottom: 94px; max-width: calc(100vw - 480px); gap: 9px; padding: 6px 14px 7px 8px; }
+.mz-compact .mz-arms-radio-ico { width: 26px; height: 26px; }
+.mz-compact .mz-arms-radio-who { font-size: 9px; }
+.mz-compact .mz-arms-radio-t { font-size: 12.5px; }
+.mz-compact .mz-arms-threat { width: 34px; height: 23px; margin: -11px 0 0 -17px; }
+/* (38 px : la bande du menu gamzu, au bas de l'écran, reste libre) */
+.mz-compact .mz-agent-end { right: 8px; bottom: 38px; width: min(440px, 60vw); gap: 3px; padding: 9px 16px 9px; }
+.mz-compact .mz-agent-end .mz-eyebrow { font-size: 9px; }
+.mz-compact .mz-agent-title { font-size: 19px; }
+.mz-compact .mz-agent-gain { font-size: 12px; } .mz-compact .mz-agent-gain b { font-size: 22px; }
+.mz-compact .mz-agent-medals { margin: 3px 0 1px; gap: 6px; }
+.mz-compact .mz-agent-medal { font-size: 11px; gap: 1px; } .mz-compact .mz-agent-medal b { font-size: 12.5px; }
+.mz-compact .mz-agent-medal-i { width: 38px; height: 38px; margin-bottom: 2px; } .mz-compact .mz-agent-medal-i svg { width: 23px; height: 23px; }
+.mz-compact .mz-agent-foot { margin-top: 1px; padding-top: 6px; } .mz-compact .mz-agent-note { font-size: 12px; } .mz-compact .mz-agent-note small { display: none; }
+@media (min-width: 560px) { .mz-compact .mz-hud:has(.mz-agent-end) .mz-arms-radio { left: 128px; top: 72px; bottom: auto; transform: none; max-width: 250px; } }
+.mz-compact .mz-agent-go { min-height: 42px; font-size: 14px; }
+.mz-compact .mz-keys--arms .mz-keyrow { grid-template-columns: 150px 1fr; }
+@media (max-width: 559px) {
+  .mz-compact .mz-arms-tool { left: 14px; bottom: 186px; }
+  .mz-compact .mz-arms-boss { left: 50%; top: 244px; transform: translateX(-50%); width: min(260px, 70vw); }
+  .mz-compact .has-boss .mz-toasts { top: 312px; }
+  .mz-compact:not(.is-panel) .has-arms .mz-banner { top: 27%; } /* le réticule reste dégagé */
+  .mz-compact .mz-arms-radio { top: 244px; bottom: auto; max-width: calc(100vw - 24px); }
+  .mz-compact .mz-agent-end { right: 12px; bottom: 210px; width: calc(100vw - 24px); }
+  .mz-compact .mz-agent-foot { flex-direction: column; align-items: center; text-align: center; gap: 8px; }
+}
+/* téléphone en paysage, outil sorti : bandeau plus fin au-dessus du réticule, messages en dessous */
+@media (min-width: 560px) and (max-height: 520px) {
+  .mz-compact:not(.is-panel) .mz-hud.has-arms .mz-banner { top: 108px; padding: 5px 0 6px; }
+  .mz-compact:not(.is-panel) .mz-hud.has-arms .mz-banner strong { font-size: 21px; }
+  .mz-compact:not(.is-panel) .mz-hud.has-arms .mz-banner .mz-eyebrow { font-size: 8.5px; }
+  .mz-compact:not(.is-panel) .mz-hud.has-arms .mz-banner small { display: none; }
+  .mz-compact:not(.is-panel) .mz-hud.has-arms .mz-toasts { top: auto; bottom: 98px; } /* au-dessus du conseil d'action */
+}
+@keyframes mz-arms-swap { from { opacity: 0; transform: translateY(16px) rotate(-14deg); } }
+@keyframes mz-arms-medal { from { opacity: 0; transform: scale(1.9) rotate(-20deg); } }
+
 @keyframes mz-fade { from { opacity: 0; } }
 @keyframes mz-busy { from { transform: translateX(-100%); } to { transform: translateX(265%); } }
 @keyframes mz-rise { from { opacity: 0; transform: translateY(10px); } }

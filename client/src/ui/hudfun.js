@@ -297,6 +297,15 @@ export function createHudFun(ctx, env) {
       }
     } catch { /* indisponible */ }
   }
+  // Missions d'agent (gameplay/arms.js) : tir, touche, coup reçu. Garde à part, plus courte (60 ms) : la cadence d'un outil
+  // ne doit pas être avalée par celle des chocs de voiture, ni l'inverse.
+  let armsT = 0;
+  bus.on('arms:rumble', (e) => {
+    const t = performance.now();
+    if (!e || t - armsT < 60) return;
+    armsT = t; rumbleT = 0;
+    rumble(Number(e.ms) || 20, clamp(Number(e.strong) || 0.3, 0, 1));
+  });
   bus.on('vehicle:crash', (e) => { if (mine(e) && e.impact > 4) rumble(40 + e.impact * 8, e.impact / 18); });
   bus.on('vehicle:landed', (e) => { if (mine(e)) rumble(30 + (Number(e.landV) || 0) * 6, 0.4); });
   bus.on('player:knocked', () => rumble(180, 1));

@@ -15,7 +15,7 @@ const USED_BRAND = 'Lutèce Taxis';       // le coin des occasions (Garage ▸ O
 const STOCK_PAINT_PRICE = 500; // repeindre dans une teinte du catalogue du modèle (les teintes du nuancier portent leur prix)
 const AWAY_NIGHT_H = 12, AWAY_RATIO = 0.5; // relevé du matin : 50 % du loyer, 12 h au plus par absence (règle serveur)
 const DARE_STAKES = [0, 500, 2000], DARE_JOIN_M = 80;
-const TYPE_LABEL = { delivery: 'Livraison', taxi: 'Taxi', race: 'Course', chase: 'Poursuite', vip: 'Chauffeur VIP', heist: 'Coup', tour: 'Visite', timetrial: 'Contre-la-montre', collect: 'Collecte', courier: 'Coursier', escort: 'Escorte', stunt: 'Cascade', photo: 'Photo', valet: 'Voiturier' };
+const TYPE_LABEL = { agent: 'Agent', delivery: 'Livraison', taxi: 'Taxi', race: 'Course', chase: 'Poursuite', vip: 'Chauffeur VIP', heist: 'Coup', tour: 'Visite', timetrial: 'Contre-la-montre', collect: 'Collecte', courier: 'Coursier', escort: 'Escorte', stunt: 'Cascade', photo: 'Photo', valet: 'Voiturier' };
 const KIND_LABEL = { studio: 'Studio', appartement: 'Appartement', penthouse: 'Penthouse', loft: 'Loft', hotel: 'Hôtel particulier', commerce: 'Commerce', boutique: 'Boutique', garage: 'Garage', bureau: 'Bureaux', cafe: 'Café', restaurant: 'Restaurant', maison: 'Maison', villa: 'Villa', immeuble: 'Immeuble', peniche: 'Péniche', club: 'Club', galerie: 'Galerie' };
 // Statistiques du profil : clé -> [libellé, format, toujours affichée ?]. L'ordre de la table est celui de l'affichage ;
 // les statistiques de la boucle fun (taxi, style, képis, Chiche) n'apparaissent qu'une fois non nulles.
@@ -62,6 +62,12 @@ export const CONTROLS = [
   ['N', 'Tracer une course', 'track'], ['P', 'Mode photo', 'photo'],
   ['C', 'Changer de caméra'], ['M', 'Carte'], ['T', 'Chat'], ['Tab', 'Téléphone'],
 ];
+// En mission d'agent, une fois l'outil sorti : [clavier et souris, manette, action]
+const ARMS_CONTROLS = [
+  ['Clic droit · J', 'LT', 'Viser'], ['Clic gauche · K', 'RT', 'Tirer'], ['Molette', '◄ ►', 'Changer d’outil'], ['R', 'Croix ▼', 'Recharger'],
+  ['X', 'Manche droit', 'Se baisser'], ['Espace', 'A', 'En visant : roulade'], ['C', 'LB', 'Changer d’épaule'],
+];
+const ARMS_TOUCH = [['swipe', 'TIRER : maintenir, et glisser pour suivre la cible'], ['locate', 'VISER : un appui pour viser, un autre pour relâcher'], ['drop', 'OUTIL : passer au suivant'], ['down', 'ABRI : se baisser'], ['route', 'ROULER : rien ne vous touche']];
 /**
  * Aide des commandes. `has` : prédicat de capacité du serveur (les lignes « Chiche » et « bulles » disparaissent quand elle
  * manque) ; absent = toutes les lignes (écran d'accueil, avant la connexion). `touch` : légende des boutons à l'écran.
@@ -70,6 +76,11 @@ export function controlsGrid(has, touch) {
   const ok = (c) => !c || !has || has(c);
   if (touch) return h('div', { class: 'mz-keys mz-keys--touch' }, TOUCH_CONTROLS.filter((c) => ok(c[2])).map(([ic, t]) => h('div', { class: 'mz-keyrow' }, h('span', { class: 'mz-keyico' }, icon(ic, 16)), h('span', { text: t }))));
   return h('div', { class: 'mz-keys' }, CONTROLS.filter((c) => ok(c[2])).map(([k, t]) => h('div', { class: 'mz-keyrow' }, h('kbd', { text: k }), h('span', { text: t }))));
+}
+/** Commandes des missions d'agent (réglages) : les mêmes touches changent de rôle une fois l'outil sorti. */
+function armsGrid(touch) {
+  if (touch) return h('div', { class: 'mz-keys mz-keys--touch' }, ARMS_TOUCH.map(([ic, t]) => h('div', { class: 'mz-keyrow' }, h('span', { class: 'mz-keyico' }, icon(ic, 16)), h('span', { text: t }))));
+  return h('div', { class: 'mz-keys mz-keys--arms' }, ARMS_CONTROLS.map(([k, g, t]) => h('div', { class: 'mz-keyrow' }, h('span', { class: 'mz-keypair' }, k.split(' · ').map((x) => h('kbd', { text: x })), h('kbd', { class: 'is-pad', title: 'À la manette', text: g })), h('span', { text: t }))));
 }
 // Écran tactile : la légende des boutons à l'écran, jamais de touche du clavier. [icône, action, capacité requise ou null]
 const TOUCH_CONTROLS = [
@@ -754,6 +765,8 @@ export function createPanels(ctx, api) {
         h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Effets' }), h('p', { class: 'mz-dim', text: 'Traits de vitesse, liseré de combo, secousses de caméra et vibrations.' })), pref('fx', [['full', 'Complets'], ['soft', 'Discrets'], ['off', 'Coupés']])),
         h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Prochain objectif' }), h('p', { class: 'mz-dim', text: 'L’encart en haut à gauche et la jauge de niveau sous le portefeuille.' })), pref('hideObjective', [[false, 'Affichés'], [true, 'Masqués']])),
         !Array.isArray(store.feat) || has('voices') ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Répliques des passants' }), h('p', { class: 'mz-dim', text: 'Les petites phrases des piétons quand vous passez près d’eux.' })), pref('voices', [[true, 'Oui'], [false, 'Non']])) : null,
+        h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Aide à la visée' }), h('p', { class: 'mz-dim', text: 'En mission d’agent, au doigt et à la manette : la visée accompagne le voleur visé.' })), pref('aimAssist', [[true, 'Oui'], [false, 'Non']])),
+        !api.touch ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Viser au clic droit' }), h('p', { class: 'mz-dim', text: 'En mission d’agent : garder le clic enfoncé, ou un clic pour viser et un autre pour relâcher.' })), pref('aimToggle', [[false, 'Maintenir'], [true, 'Basculer']])) : null,
         social ? h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Mode tranquille' }), h('p', { class: 'mz-dim', text: has('dare') ? 'Coupe les klaxons et les bulles des autres joueurs et masque les invitations « Chiche ! ».' : 'Coupe les klaxons et les bulles des autres joueurs.' })), pref('quiet', [[false, 'Non'], [true, 'Oui']])) : null,
       ] : null,
       h('div', { class: 'mz-setting' }, h('div', null, h('h3', { text: 'Coincé ?' }), h('p', { class: 'mz-dim', text: 'Vous replace sur la chaussée la plus proche ou devant votre bien.' })),
@@ -763,6 +776,7 @@ export function createPanels(ctx, api) {
         h('div', { class: 'mz-row' }, others.map((c) => confirmButton(`Aller à ${c.name}`, `Quitter ${cityName} ?`, () => api.switchCity?.(c.id), 'mz-btn')))) : null,
       // capacités inconnues (pas encore de S.WELCOME) : toutes les lignes ; sinon seules celles que le serveur sait servir
       h('h4', { class: 'mz-h4', text: 'Commandes' }), controlsGrid(Array.isArray(store.feat) ? has : null, !!api.touch),
+      h('h4', { class: 'mz-h4', text: 'En mission d’agent' }), armsGrid(!!api.touch),
       h('p', { class: 'mz-credits' }, h('b', { text: `Données cartographiques de ${cityName}` }), ` ${api.maps.sources || ''}`,
         (api.maps.sourceDetails || []).map((t) => h('small', { text: t }))),
     ];

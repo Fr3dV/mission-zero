@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <title>Mission Zéro — adversaires des missions d'agent</title>
+  <style>html,body{margin:0;height:100%;overflow:hidden;background:#1b2330;font-family:system-ui,sans-serif;color:#fff}canvas{display:block}#info{position:fixed;left:12px;top:8px;font-size:13px;white-space:pre;text-shadow:0 1px 2px #000}</style>
+  <script type="importmap">
+  { "imports": { "three": "/vendor/three/build/three.module.js", "three/addons/": "/vendor/three/examples/jsm/", "@shared/": "/shared/" } }
+  </script>
+</head>
+<body>
+<div id="info"></div>
+<script type="module">
+// Banc d'essai des adversaires, sans ville : joueur simulé, effets minimaux, `hurt` qui compte.
+//   ?view=line (défaut) : un de chaque, posés ; &rot=degrés &dist=m &pose=idle|aim|cover|down|open|giveup|net|blind &role=nom (gros plan)
+//   ?view=fight&mission=bbp_la&step=2 : un vrai combat ; &bot=1 le joueur simulé tire et bouge ; &quality=low|medium|high
+//   window.__stand : { foes, arena, target, hurts, step(dt) }
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { collision } from '/src/core/collision.js';
+import { createFoes } from '/src/gameplay/foes.js';
+import { createArena } from '/src/gameplay/arena.js';
+import { SCENES } from '@shared/foes.js';
+
+const Q = new URLSearchParams(location.search), num = (k, d) => (Q.has(k) ? +Q.get(k) : d);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 0.9;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x9fb9d4);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0.55;
+const camera = new THREE.PerspectiveCamera(num('fov', 40), innerWidth / innerHeight, 0.05, 500);
+const sun = new THREE.DirectionalLight(0xfff1dd, 2.4); sun.position.set(6, 12, -9); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.normalBias = 0.03;
+Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 70 }); scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({ color: 0xb9ab8f, roughness: 0.95 })); ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+const bus = { emit(n, d) { (window.__bus ||= []).push([n, d]); }, on() {} };
+const player = { pos: { x: 0, y: 0, z: 0 }, eyeY: 1.55, rollSafe: false, camera: { shake() {} } };
+const ctx = { THREE, scene, camera, renderer, collision, bus, player, quality: Q.get('quality') || 'high', heightAt: () => 0, vehicles: { list: [] }, world: { isWater: () => false, inBuilding: () => false }, audio: { play(n) { (window.__sounds ||= {})[n] = (window.__sounds[n] || 0) + 1; } }, traffic: { density: 1, setDensity() {}, calm() {} } };
+const g = { ctx }, hurts = [];
+const fx = {}; try { const m = await import('/src/gameplay/armsfx.js'); Object.assign(fx, m.createArmsFx(g)); } catch { /* effets du lot B absents */ }
+const target = { x: 0, y: 0, z: 0, eyeY: 1.55, vx: 0, vz: 0, safe: false, yawCam: 0 };
+const arena = createArena(g), foes = createFoes(g, { fx, target: () => target, hurt: (h) => { hurts.push({ ...h, from: h.from.role }); return 'hit'; } });
+window.__stand = { foes, arena, target, hurts, ctx, camera, THREE };
+
+const view = Q.get('view') || 'line';
+let bot = 0, cd = 0, shots = 0, tm = 0; const out = {};
+function step(dt) {
+  tm += dt; ctx.time = tm;
+  if (view === 'fight') {
+    if (Q.get('bot') && foes.total) { // joueur simulé : marche en travers et tire sur le plus proche
+      const px = target.x, pz = target.z, a = tm * 0.25; target.x = arena.cp.x + Math.sin(a) * 5; target.z = arena.cp.z + Math.cos(a * 1.7) * 4; target.vx = (target.x - px) / dt; target.vz = (target.z - pz) / dt;
+      cd -= dt; if (cd <= 0) { cd = 0.45; let b = null, bd = 1e9; for (const f of foes.list) if (f.up) { const d = Math.hypot(f.pos.x - target.x, f.pos.z - target.z); if (d < bd) { bd = d; b = f; } }
+        if (b) { const p = b.weak.on && b.kind === 'robot' ? b.weak : b.chest, dx = p.x - target.x, dy = p.y - 1.4, dz = p.z - target.z, l = Math.hypot(dx, dy, dz); shots++;
+          const wall = collision.ray(target.x, 1.4, target.z, dx / l, dy / l, dz / l, l, out) ? out.t : 1e9; const o = {}; if (foes.raycast(target.x, 1.4, target.z, dx / l, dy / l, dz / l, Math.min(60, wall), o)) { foes.hit(o.foe, { dmg: o.part === 'weak' ? 36 : 18, part: o.part, dirX: dx / l, dirZ: dz / l }); fx.tracer?.(target.x, 1.3, target.z, p.x, p.y, p.z, '#7df9ff'); } } }
+    }
+    arena.update(dt); if (arena.ready && !foes.total) foes.begin(SCENES[Q.get('mission') || 'bbp_la'][num('step', 2)], arena);
+  }
+  foes.update(dt); fx.update?.(dt);
+}
+window.__stand.step = step;
+if (view === 'fight') {
+  const sc = SCENES[Q.get('mission') || 'bbp_la'][num('step', 2)], R = num('radius', 30);
+  sc.cp = [0, R * 0.85]; arena.prepare(Q.get('mission') || 'bbp_la', num('step', 2), { x: 0, z: 0, radius: R });
+  target.z = R * 0.85; camera.position.set(num('cx', 0), num('cy', 9), num('cz', R + 8)); camera.lookAt(num('lx', 0), num('ly', 0.5), num('lz', 0));
+} else { // planche : chacun à sa place, figé dans l'état demandé
+  const roles = Q.get('role') ? [Q.get('role')] : ['sourdine', 'pantoufle', 'cornet', 'metronome', 'grand'], pose = Q.get('pose') || 'idle', rot = (num('rot', 0) * Math.PI) / 180, xs = roles.length > 1 ? [-4.2, -2.6, -0.9, 1.0, 4.2] : [0];
+  arena.x = 0; arena.z = 0; arena.radius = 40; arena.spots.push({ x: 0, y: 0, z: 0 }); arena.grid = { free: () => true, near: () => 0, path: () => 0 }; arena.horn = null;
+  target.z = 20; foes.begin({ w: [{ at: 'start' }], covers: 0, cast: Q.get('cast') || '' }, arena);
+  foes._debug.waves.advance(0);
+  roles.forEach((r, i) => { const f = foes._debug.spawn(r); f.pos.x = xs[i]; f.pos.z = 0; f.pos.y = r === 'cornet' ? 1.6 : 0; f.hy = 0; f.pop = 1; f.zz = 1; });
+  const fix = () => { for (const f of foes.list) { const r = f.role; f.hy = 0; if (f.up) { f.yaw = Math.PI + rot; f.state = { idle: 'pose', aim: 'aim', cover: 'cover', open: 'vent', net: 'net', blind: 'blind' }[pose] || 'pose'; f.warn = pose === 'aim' ? 0.8 : 0; if (pose === 'aim') f.t = 0.3; if (pose === 'cover') f.cover = 0; if (pose === 'net') f.netT = 3; if (pose === 'blind') f.blindT = 3; if (pose === 'open') { f.hatch = 1; f.tilt = r === 'grand' ? 0.4 : 0.3; } } else f.yaw = Math.PI + rot; } };
+  // les comportements sont neutralisés : seules les poses comptent ici
+  const upd = foes.update; foes.update = (dt) => { fix(); const save = foes.list.map((f) => [f.pos.x, f.pos.z, f.up]); upd(dt); foes.list.forEach((f, i) => { if (save[i] && f.up) { f.pos.x = save[i][0]; f.pos.z = save[i][1]; if (f.role === 'cornet') f.pos.y = 1.6; } }); };
+  if (pose === 'down' || pose === 'giveup') for (const f of foes.list.slice()) foes._debug.down(f, 0.2, 1, pose === 'giveup');
+  if (pose === 'net') for (const f of foes.list.slice()) if (f.role !== 'grand' && f.role !== 'cornet') foes.net(f);
+  const D = num('dist', roles.length > 1 ? 13 : 5); camera.position.set(num('cx', 0), num('cy', 1.7), D); camera.lookAt(num('lx', 0), num('ly', roles.length > 1 ? 1.6 : 1), 0);
+}
+const pre = num('t', view === 'fight' ? 0 : 2); for (let i = 0; i < pre * 60; i++) step(1 / 60);
+let last = performance.now(), n = 0, acc = 0, ms = 0;
+renderer.setAnimationLoop((now) => {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; const t0 = performance.now(); if (!window.__stop) step(dt); ms += (performance.now() - t0 - ms) * 0.05;
+  renderer.render(scene, camera); n++; acc += dt;
+  if (acc > 0.5) { window.__stats = { calls: renderer.info.render.calls, tris: renderer.info.render.triangles, ms: +ms.toFixed(2), fps: Math.round(n / acc), left: foes.remaining, hurts: hurts.length, shots }; document.getElementById('info').textContent = JSON.stringify(window.__stats); acc = 0; n = 0; }
+});
+</script>
+</body>
+</html>

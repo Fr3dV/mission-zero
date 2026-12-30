@@ -84,8 +84,8 @@ test('protocole v6 : constantes C et S du contrat, version 1, capacités', () =>
 });
 
 test('protocole v6 : ANIMS étendu EN FIN de tableau, chutes transmises, index inconnu décodé en idle', () => {
-  assert.deepEqual(ANIMS, ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide']);
-  for (const [anim, i] of [['lying', 8], ['getup', 9], ['stumble', 10]]) {
+  assert.deepEqual(ANIMS, ['idle', 'walk', 'run', 'sit', 'jump', 'fall', 'swim', 'drive', 'lying', 'getup', 'stumble', 'glide', 'aim', 'aimwalk']);
+  for (const [anim, i] of [['lying', 8], ['getup', 9], ['stumble', 10], ['aim', PROTO.AIM], ['aimwalk', PROTO.AIMWALK]]) {
     const a = PROTO.encodeState({ x: 1, y: 0, z: 2, yaw: 0, speed: 0, mode: 'foot', anim });
     assert.equal(a[6], i);
     assert.equal(PROTO.decodeState(a).anim, anim);

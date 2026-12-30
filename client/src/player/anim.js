@@ -382,6 +382,110 @@ Object.assign(POSES, {
   },
 });
 
+// ------------------------------------------------------------------------------------------------ missions d'agent
+/** Jambe d'appui fixe : cheville à la hauteur ya, à f m devant la hanche ; talon levé de lift (rad). */
+function plant(P, T, S, F, hipY, f, ya, pitch, yaw, roll, lift = 0) {
+  const dy = hipY - ya, d = Math.min(REACH, Math.hypot(f, dy));
+  const th = Math.atan2(f, dy) + Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))));
+  const k = Math.PI - Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2))));
+  set(P, T, th - pitch, yaw, roll); set(P, S, -k); set(P, F, -(th - k) - lift);
+}
+/** Bras de visée de repli (sans setAim) : droit tendu, gauche en soutien. La couche de visée de character.js les remplace. */
+function aimArms(P) {
+  set(P, AR, 1.42, 0, -0.16); set(P, FR, 0.2); set(P, HR, 0);
+  set(P, AL, 1.25, 0, 0.42); set(P, FL, 0.55, 0, 0.1); set(P, HL, 0);
+}
+
+Object.assign(POSES, {
+  /** Debout, prêt à tirer : pieds écartés, pied gauche devant, genoux souples. */
+  aim(P, t, g) {
+    const br = Math.sin(t * 1.7 + g.phase), hipY = 0.85 + 0.003 * br, pitch = -0.05;
+    P.fill(0);
+    set(P, H, pitch, -0.18, 0); set(P, SP, -0.05 + 0.01 * br, 0.08, 0); set(P, CH, -0.04 + 0.018 * br, 0.06, 0); set(P, NK, 0.06, 0.02, 0); set(P, HD, 0.05 - 0.01 * br, 0.02, 0);
+    aimArms(P);
+    plant(P, TL, SL, FTL, hipY, 0.17, ANKLE_Y, pitch, 0.22, -0.11); plant(P, TR, SR, FTR, hipY, -0.15, ANKLE_Y, pitch, -0.42, 0.12);
+    P[DY] = hipY - HIP_Y;
+  },
+
+  /** Marche en visant : jambes de 'walk', buste stable (le balancement est amorti), bras en visée. */
+  aimwalk(P, t, g, phi, v) {
+    POSES.walk(P, t, g, phi, v);
+    for (const b of [SP, CH, NK, HD]) { P[b * 3 + 1] *= 0.3; P[b * 3 + 2] *= 0.5; }
+    P[H * 3 + 1] *= 0.6; P[SP * 3] = -0.06; P[CH * 3] = -0.05; P[NK * 3] = 0.08; P[HD * 3] = 0.05;
+    aimArms(P);
+  },
+
+  /** Accroupi, pied gauche devant, genou droit près du sol. st.rise 0..1 : le buste se relève pour viser par-dessus un abri. */
+  crouch(P, t, g, phi, v, st) {
+    const r = st.rise || 0, br = Math.sin(t * 1.9 + g.phase), hipY = 0.37 + 0.23 * r + 0.004 * br, pitch = -0.34 + 0.2 * r;
+    P.fill(0);
+    set(P, H, pitch, -0.1, 0); set(P, SP, -0.42 + 0.34 * r + 0.012 * br, 0.05, 0); set(P, CH, -0.3 + 0.24 * r + 0.02 * br, 0.05, 0);
+    set(P, NK, 0.48 - 0.36 * r, 0, 0); set(P, HD, 0.44 - 0.3 * r, 0.06 * Math.sin(t * 0.6 + g.phase), 0);
+    set(P, AL, 1.0, 0, 0.16); set(P, AR, 0.85, 0, -0.1); set(P, FL, 0.75, 0, 0.2); set(P, FR, 0.95, 0, -0.2);
+    plant(P, TL, SL, FTL, hipY, 0.24, ANKLE_Y, pitch, 0.2, -0.16); plant(P, TR, SR, FTR, hipY, -0.2, ANKLE_Y + 0.11, pitch, -0.2, 0.16, 0.75);
+    P[DY] = hipY - HIP_Y; P[DZ] = 0.02;
+  },
+
+  /** Marche accroupie : pas courts, bassin bas, dos rond. */
+  crouchwalk(P, t, g, phi, v, st) {
+    const r = st.rise || 0;
+    const stride = (0.68 + 0.44 * v) / g.cadence, beta = Math.min(0.6, 0.72 / stride), Sh = beta * stride;
+    const pL = fr(phi / TAU), pR = fr(pL + 0.5), lat = Math.cos(TAU * (pL - beta / 2)), c = Math.cos(TAU * pL);
+    const hipY = 0.53 + 0.12 * r + 0.012 * Math.cos(TAU * 2 * (pL - beta / 2)), pitch = -0.4 + 0.2 * r;
+    P.fill(0);
+    set(P, H, pitch, -0.07 * c, -0.03 * lat); set(P, SP, -0.32 + 0.22 * r, 0.04 * c, 0.02 * lat); set(P, CH, -0.22 + 0.16 * r, 0.05 * c, 0.01 * lat);
+    set(P, NK, 0.42 - 0.26 * r, 0, 0); set(P, HD, 0.4 - 0.24 * r, 0, 0);
+    const sw = 0.22 * Math.cos(TAU * pL - 0.25);
+    set(P, AL, 0.75 - sw, 0, -0.1); set(P, AR, 0.75 + sw, 0, 0.1); set(P, FL, 0.95, 0, 0.12); set(P, FR, 0.95, 0, -0.12);
+    set(P, TL, 0, 0.1, -0.07); set(P, TR, 0, -0.1, 0.07);
+    leg(P, TL, SL, FTL, pL, beta, Sh, 0.07, hipY, pitch, false); leg(P, TR, SR, FTR, pR, beta, Sh, 0.07, hipY, pitch, false);
+    P[DX] = -0.015 * lat; P[DY] = hipY - HIP_Y; P[DZ] = 0;
+  },
+
+  /** Roulade : corps en boule (la rotation complète est appliquée au corps entier par character.js). st.rl : 0..1 */
+  roll(P, t, g, phi, v, st) {
+    const u = st.rl || 0, k = sm(u / 0.18) * (1 - sm((u - 0.68) / 0.32)); // 0 = accroupi, 1 = boule serrée
+    POSES.crouch(_A, t, g, phi, v, st);
+    const T = _B; T.fill(0);
+    set(T, H, -0.35); set(T, SP, -0.62); set(T, CH, -0.5); set(T, NK, -0.6); set(T, HD, -0.5);
+    set(T, AL, 1.25, 0, -0.06); set(T, AR, 1.2, 0, 0.06); set(T, FL, 1.3, 0, 0.35); set(T, FR, 1.35, 0, -0.35);
+    set(T, TL, 2.3, 0, -0.1); set(T, TR, 2.2, 0, 0.1); set(T, SL, -2.35); set(T, SR, -2.3); set(T, FTL, -0.4); set(T, FTR, -0.4);
+    T[DY] = 0.36 - HIP_Y; T[DZ] = 0.06;
+    lerpP(P, _A, T, k);
+  },
+
+  /** Se rend : à genoux, bras levés qui tremblent un peu, tête basse. */
+  surrender(P, t, g) {
+    const tr = Math.sin(t * 17 + g.phase) * 0.02, br = Math.sin(t * 2.6 + g.phase), sw = Math.sin(t * 1.4 + g.phase) * 0.06;
+    P.fill(0);
+    set(P, H, 0.04, 0, 0); set(P, SP, -0.05 + 0.02 * br, 0, 0.02 * sw); set(P, CH, 0.02 + 0.02 * br, 0, 0); set(P, NK, -0.08, 0.1 * sw, 0); set(P, HD, -0.12, 0.2 * sw, 0);
+    set(P, AL, 2.55 + tr, 0, -0.42 + sw); set(P, AR, 2.55 - tr, 0, 0.42 + sw); set(P, FL, 0.55 + tr, 0, 0.1); set(P, FR, 0.55 - tr, 0, -0.1); set(P, HL, -0.35); set(P, HR, -0.35);
+    set(P, TL, 0.02, 0.1, -0.13); set(P, TR, 0.02, -0.1, 0.13); set(P, SL, -1.5); set(P, SR, -1.5); set(P, FTL, -0.95); set(P, FTR, -0.95);
+    P[DY] = 0.5 - HIP_Y; P[DZ] = -0.1;
+  },
+
+  /** Assis par terre, endormi : jambes ouvertes, dos rond, menton sur la poitrine ; grande respiration lente. */
+  snore(P, t, g) {
+    const w = Math.sin(t * 1.25 + g.phase), br = w * w * w * 0.4 + w * 0.6, tilt = (g.phase % 2 < 1 ? 1 : -1) * 0.16;
+    P.fill(0);
+    set(P, H, -0.02, 0, 0); set(P, SP, -0.34 + 0.05 * br, 0, 0.3 * tilt); set(P, CH, -0.3 + 0.09 * br, 0, 0.3 * tilt);
+    set(P, NK, -0.3 + 0.03 * br, 0.1 * tilt, 0.6 * tilt); set(P, HD, -0.24 - 0.05 * br, 0.4 * tilt, 0.6 * tilt);
+    set(P, AL, 0.92 - 0.05 * br, 0, -0.16); set(P, AR, 0.88 - 0.05 * br, 0, 0.16); set(P, FL, 0.72, 0, 0.1); set(P, FR, 0.76, 0, -0.1); set(P, HL, -0.1); set(P, HR, -0.1);
+    set(P, TL, 1.86, 0.25, -0.34); set(P, TR, 1.96, -0.3, 0.38); set(P, SL, -0.58); set(P, SR, -0.78); set(P, FTL, -0.2, 0.3, 0); set(P, FTR, -0.15, -0.35, 0);
+    P[DY] = 0.135 - HIP_Y; P[DZ] = 0.05;
+  },
+
+  /** S'essuie les yeux (peinture) : buste penché, avant-bras devant le visage, petits pas sur place. */
+  wipe(P, t, g) {
+    POSES.idle(P, t, g);
+    const s = Math.sin(t * 11 + g.phase), w = Math.sin(t * 3.1 + g.phase);
+    P[H * 3] -= 0.06; P[SP * 3] -= 0.12; P[CH * 3] -= 0.1; P[CH * 3 + 2] += 0.08 * w; P[NK * 3] -= 0.1; P[HD * 3] = -0.12 + 0.05 * s; P[HD * 3 + 1] = 0.18 * w;
+    set(P, AL, 1.3 + 0.08 * s, 0, 0.12 + 0.05 * s); set(P, AR, 1.3 - 0.08 * s, 0, -0.12 + 0.05 * s);
+    set(P, FL, 2.0 + 0.1 * s, 0, 0.62); set(P, FR, 2.0 - 0.1 * s, 0, -0.62); set(P, HL, 0.2); set(P, HR, 0.2);
+    P[TL * 3] += 0.12 * pos(w); P[SL * 3] -= 0.3 * pos(w); P[TR * 3] += 0.12 * pos(-w); P[SR * 3] -= 0.3 * pos(-w);
+  },
+});
+
 export const ANIMS = Object.keys(POSES);
 
 /** Vitesse de phase (rad/s) pour une vitesse v (m/s, à l'échelle du squelette de référence). */

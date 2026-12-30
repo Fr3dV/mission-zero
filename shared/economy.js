@@ -32,7 +32,10 @@ const own = (table, id) => (typeof id === 'string' && table && Object.hasOwn(tab
 const MISSIONS_ALL = M.ALL_MISSION_BY_ID || M.MISSION_BY_ID || {};
 const PROPERTIES_ALL = P.ALL_PROPERTY_BY_ID || P.PROPERTY_BY_ID || {};
 const vehicleById = (id) => own(VEHICLE_BY_ID, id);
-const missionById = (id) => own(MISSIONS_ALL, id);
+/** Mission du catalogue (toutes villes), ou undefined. Exportée pour server/game.js (type de la mission en cours). */
+export const missionById = (id) => own(MISSIONS_ALL, id);
+/** Types sans record de temps : la photo se compose, et une mission d'agent dure ce que durent ses adversaires. */
+const UNTIMED = new Set(['photo', 'agent']);
 const propertyById = (id) => own(PROPERTIES_ALL, id);
 
 function cityIndex(byCity) {
@@ -315,12 +318,31 @@ export function missionStart(p, session, id, now, city = DEFAULT_CITY) {
   if (wrong) return wrong;
   const need = Math.floor(+m.level || 1), level = levelOf(p);
   if (need > level) return fail('locked', `Mission verrouillée : niveau ${need} requis (vous êtes niveau ${level}).`);
-  const wait = cooldownLeft(p, id, now);
-  if (wait > 0) return fail('cooldown', `Mission disponible dans ${Math.ceil(wait)} s.`);
+  const wait = cooldownLeft(p, id, now), agent = m.type === 'agent';
+  if (wait > 0 && !agent) return fail('cooldown', `Mission disponible dans ${Math.ceil(wait)} s.`); // (une mission d'agent se rejoue aussitôt, à gain réduit : voir ENCORE_PAY)
   session.job = null; // une mission annule la course de taxi en cours
   // remplace une éventuelle mission en cours (abandon implicite) ; moved = chemin mesuré par le serveur (null = inconnu)
   session.mission = { id, startedAt: now, sport: false, moved: 0 };
+  session.visit = agent ? { id, leg: 0, stay: 0, seenAt: 0 } : null; // étapes franchies d'une mission d'agent, voir missionVisit
   return { ok: true, id };
+}
+
+/** Part du gain versée quand une mission d'agent est rejouée pendant son délai (sans prime, sans compter pour le niveau). */
+export const ENCORE_PAY = 0.25;
+const VISIT_SLACK_M = 14, VISIT_GAP_SEC = 8, VISIT_HOLD = 0.85;
+/**
+ * Mission d'agent en cours : note le passage du joueur (position reçue par le serveur, ou lue hors ligne) dans la zone de
+ * chaque étape, DANS L'ORDRE, et le temps qu'il y reste (holdSec, à 15 % près). Sans effet pour les autres missions.
+ */
+export function missionVisit(session, x, z, now) {
+  const cur = session?.visit;
+  if (!cur || session.mission?.id !== cur.id || !Number.isFinite(x) || !Number.isFinite(z)) return;
+  const s = missionById(cur.id)?.steps?.[cur.leg];
+  if (!s) return;
+  if (Math.hypot(x - s.x, z - s.z) > (+s.radius || 0) + VISIT_SLACK_M) { cur.seenAt = 0; return; }
+  if (cur.seenAt) cur.stay += Math.min(VISIT_GAP_SEC, Math.max(0, (now - cur.seenAt) / 1000));
+  cur.seenAt = now;
+  if (cur.stay >= (+s.holdSec || 0) * VISIT_HOLD) { cur.leg++; cur.stay = 0; cur.seenAt = 0; missionVisit(session, x, z, now); }
 }
 
 export function missionAbort(session) { session.mission = null; return { ok: true }; }
@@ -331,8 +353,8 @@ export function cooldownLeft(p, id, now) {
   return Math.max(0, (last + (m.cooldownSec || 0) * 1000 - now) / 1000);
 }
 
-/** Les records (personnels et de salle) ne concernent pas les missions photo. */
-export const missionTimed = (id) => { const m = missionById(id); return !!m && m.type !== 'photo'; };
+/** Les records (personnels et de salle) ne concernent ni les missions photo ni les missions d'agent. */
+export const missionTimed = (id) => { const m = missionById(id); return !!m && !UNTIMED.has(m.type); };
 
 /** Position plausible à l'arrivée : à moins de rayon + 250 m + snapTo.max de la dernière étape (d'une étape quelconque si anyOrder). */
 function finishOkAt(m, pos) {
@@ -405,9 +427,19 @@ export function missionComplete(p, session, id, now, city = DEFAULT_CITY, ctx = 
     session.mission = null;
     return fail('too_fast', 'Mission terminée trop vite : gain refusé.');
   }
+  const agent = m.type === 'agent';
+  if (agent) {
+    if (ctx?.pos) missionVisit(session, ctx.pos.x, ctx.pos.z, now);
+    if (!(session.visit?.id === id && session.visit.leg >= m.steps.length)) { session.mission = null; return fail('not_visited', 'Toutes les étapes n’ont pas été parcourues : gain refusé.'); }
+  }
   const wait = cooldownLeft(p, id, now);
-  if (wait > 0) { session.mission = null; return fail('cooldown', `Mission disponible dans ${Math.ceil(wait)} s.`); }
+  if (wait > 0 && !agent) { session.mission = null; return fail('cooldown', `Mission disponible dans ${Math.ceil(wait)} s.`); }
   session.mission = null;
+  if (wait > 0) { // rejouée pendant son délai : un quart du gain, ni prime, ni niveau, ni défi du jour ; le délai court toujours
+    const delta = credit(p, Math.floor(Math.max(0, +m.reward || 0) * ENCORE_PAY)), level = levelOf(p), stars = starsOf(p);
+    return { ok: true, id, encore: true, reward: delta, base: delta, first: 0, star: 0, sec: Math.max(0.1, Math.round(elapsed * 10) / 10), cls: 'v', best: null, pb: false, finishOk: true, timed: false,
+      done: p.stats.missionsDone, level, levelUp: false, stars, starUp: false, title: m.title || id, delta, reason: 'mission' };
+  }
   J.rollDay(p, now, ctx?.dayKey);
   const day = p.journal.day;
   const sec = Math.max(0.1, Math.round(elapsed * 10) / 10);
@@ -420,7 +452,7 @@ export function missionComplete(p, session, id, now, city = DEFAULT_CITY, ctx = 
   const air = !!(ctx?.air || cur.air);
   const posOk = finishOkAt(m, ctx?.pos);
   const finishOk = posOk && feasible;
-  const timed = m.type !== 'photo';
+  const timed = !UNTIMED.has(m.type);
   const base = Math.max(0, Math.floor(+m.reward || 0));
   // prime de première réussite : aucune clé dans cooldowns = mission jamais réussie
   const first = (finishOk || (air && posOk)) && !Object.hasOwn(p.cooldowns, id) ? Math.floor(base * FIRST_BONUS) : 0;

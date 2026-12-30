@@ -5,6 +5,17 @@
 // au tactile, bouton klaxon (appui court = klaxon, appui long = roue des quatre bulles).
 // Camions pilotables : R = gyrophare et sirène ('siren'), croix directionnelle bas à la manette ; au tactile, bouton
 // sirène affiché seulement au volant d'un véhicule à gyrophare (spec.beacon).
+//
+// Missions d'agent (lot A) : setArmed(true) = l'outil est SORTI, à pied. Tant que c'est vrai :
+//   state.fire (clic gauche, K, RT, bouton TIRER) et state.aim (clic droit, J en bascule, LT, bouton VISER en bascule) ;
+//   actions 'reload' (R, croix bas), 'toolNext' / 'toolPrev' (molette, croix gauche/droite, bouton OUTIL), 'crouch' (X, clic du
+//   manche droit, bouton S'ABRITER), 'shoulder' (C, LB), 'roll' (Espace ou A en visant ou accroupi ; bouton ROULADE toujours).
+//   Elles REMPLACENT 'siren', 'camera' et, au doigt, 'vehicle' / 'interact' ; la molette ne règle plus la distance.
+//   Au volant, en plané ou en photo, l'état « sorti » est suspendu de lui-même (commandes normales, fire et aim à false).
+//   Un clic, une touche ou une gâchette déjà enfoncés à la sortie de l'outil ne tirent pas : il faut un nouvel appui.
+//   Au doigt : tirer fait viser (et 0,6 s après), glisser sur le bouton TIRER oriente la vue ; le bouton ne court plus.
+// Le clic qui demande la capture de la souris ne tire jamais. Capture refusée deux fois : on tire sans capture, vue au glisser,
+// et la capture est redemandée à chaque clic.
 
 const EDGE_KEYS = {
   KeyF: 'vehicle', KeyE: 'interact', KeyC: 'camera', KeyM: 'map', KeyT: 'chat', Tab: 'menu', Space: 'jump',
@@ -14,6 +25,10 @@ const EDGE_KEYS = {
 };
 /** Textes des bulles express (k = 1..4), dans l'ordre du message réseau EMOTE. */
 export const EMOTE_LABELS = ['Chiche ?', 'Bravo !', 'Oups…', 'Suis-moi'];
+/** Actions remplacées quand l'outil est sorti (clavier et manette). */
+const ARMED_ACTION = { siren: 'reload', camera: 'shoulder' };
+const AIM_AFTER_FIRE = 0.6; // s : au doigt, la visée tient encore un peu après le tir
+const WHEEL_GAP = 0.14;     // s entre deux changements d'outil à la molette (pavés tactiles)
 const HORN_HOLD_MS = 350; // appui long sur le bouton klaxon tactile : roue des bulles
 const GAME_KEYS = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const DEAD = 0.16;
@@ -38,6 +53,8 @@ export function createInput(ctx) {
     // contrat v7 : piqué de l'Aile = commande DÉDIÉE (Maj, B ou clic du manche gauche, bouton accélérateur tactile) —
     // jamais l'inclinaison du manche, qui met `sprint` à vrai au tactile ; pinch = écart de deux doigts (px, mode photo seul)
     dive: false, pinch: 0,
+    // missions d'agent : tir et visée maintenus, toujours faux tant que l'outil n'est pas sorti
+    fire: false, aim: false,
   };
   const keys = new Set();
   const listeners = new Map();
@@ -47,13 +64,26 @@ export function createInput(ctx) {
   let activity = 0; // compteur de gestes volontaires (touche, bouton, doigt, clic) : sert à interrompre un plan de caméra
   const forceTouch = ctx.params?.get?.('touch') === '1';
   const isTouch = forceTouch || (typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0) && matchMedia('(pointer: coarse)').matches);
-  const touch = { mx: 0, my: 0, gas: false, brake: false, jump: false };
+  const touch = { mx: 0, my: 0, gas: false, brake: false, jump: false, fire: false };
   const padPrev = [];
   // Périphérique réellement utilisé en dernier ('kbd' | 'pad' | 'touch'), publié par input.device : il suit le dernier geste
   // (touche du clavier, bouton ou manche de la manette, doigt sur une commande ou sur l'écran), pas le matériel présent.
   let device = isTouch ? 'touch' : 'kbd';
   const padSeen = [];
   let padStick = false;
+
+  // missions d'agent : armed = consigne de setArmed ; armedNow() = réellement utilisable (à pied, ni plané ni photo)
+  let armed = false, live = false, mFire = false, mAim = false, kbAim = false, tAim = false, tap = false, lockFails = 0, lastTouchAt = -1e9, wheelAt = -10, fireEnd = -10;
+  const pad = { fire: false, aim: false, fireOk: false, aimOk: false };
+  const armedNow = () => armed && !ctx.player?.vehicle && !ctx.player?.gliding && !ctx.player?.photo?.on;
+  let leap = false; // face au Grand Métronome : saut toujours, jamais roulade (voir setLeap)
+  const canRoll = () => !leap && (state.aim || !!ctx.player?.crouch);
+  /** Relâche tir et visée, sur tous les périphériques. */
+  function releaseArms() {
+    mFire = mAim = kbAim = tAim = tap = false; touch.fire = false; fireEnd = -10;
+    pad.fire = pad.aim = pad.fireOk = pad.aimOk = false; // une gâchette tenue doit d'abord être relâchée
+    keys.delete('KeyK'); state.fire = state.aim = false;
+  }
 
   const enabled = () => ctx.player?.enabled !== false && !ctx.ui?.isOpen?.();
   function fire(action) {
@@ -73,13 +103,19 @@ export function createInput(ctx) {
       keys.add(e.code);
       device = 'kbd';
       if (on) activity++;
-      const action = EDGE_KEYS[e.code];
+      let action = EDGE_KEYS[e.code];
+      if (armedNow()) {
+        if (e.code === 'KeyX') action = 'crouch';
+        else if (e.code === 'KeyJ') { if (on) kbAim = !kbAim; } else if (e.code === 'KeyK') tap = on;
+        else if (action === 'jump' && canRoll()) action = 'roll';
+        else action = ARMED_ACTION[action] || action;
+      }
       // M / T / Tab : simple notification, l'interface écoute elle-même le clavier
       if (action && on) fire(action);
     }
   }
   function onKeyUp(e) { keys.delete(e.code); }
-  function clearKeys() { keys.clear(); dragging = false; }
+  function clearKeys() { keys.clear(); dragging = false; releaseArms(); }
   addEventListener('keydown', onKeyDown);
   addEventListener('keyup', onKeyUp);
   addEventListener('blur', clearKeys);
@@ -90,19 +126,45 @@ export function createInput(ctx) {
   function onMouseDown(e) {
     if (isTouch && e.pointerType === 'touch') return;
     if (!enabled()) return;
-    dragging = true; activity++;
-    if (!locked() && canvas.requestPointerLock) {
-      try { const p = canvas.requestPointerLock(); if (p?.catch) p.catch(() => {}); } catch { /* refusé : on garde le glisser */ }
+    if (performance.now() - lastTouchAt < 900) return; // clic fabriqué par le navigateur après un appui du doigt
+    const wasLocked = locked(), free = armed && lockFails >= 2; // free : outil sorti et capture refusée, on tire quand même
+    if (!armed || e.button === 0 || !wasLocked) dragging = true;
+    activity++;
+    if (armedNow()) {
+      device = 'kbd';
+      if (e.button === 2) mAim = ctx.ui?.prefs?.aimToggle === true ? !mAim : true;
+      else if (e.button === 0 && (wasLocked || free)) mFire = tap = true; // jamais le clic qui demande la capture
+      if (e.button === 1) e.preventDefault();
+    }
+    if (!wasLocked && canvas.requestPointerLock) { // redemandée à CHAQUE clic, quoi qu'il soit arrivé avant (un refus après Échap est passager)
+      try { const p = canvas.requestPointerLock(); if (p?.catch) p.catch(lockFailed); } catch { lockFailed(); /* refusé : on garde le glisser */ }
     }
   }
+  // un seul échec par clic (la promesse refusée ET l'événement pointerlockerror peuvent arriver pour la même demande)
+  let failAt = -1e9;
+  function lockFailed() { const t = performance.now(); if (t - failAt > 200) { failAt = t; lockFails++; } }
+  function onMouseUp(e) {
+    if (!e || e.button === 0) { mFire = false; dragging = false; }
+    if (e && e.button === 2 && ctx.ui?.prefs?.aimToggle !== true) mAim = false;
+    if (e && e.button !== 0 && !armed) dragging = false;
+  }
+  function onLockChange() { if (locked()) lockFails = 0; else { mFire = false; mAim = false; dragging = false; } }
+  document.addEventListener('pointerlockerror', lockFailed);
+  document.addEventListener('pointerlockchange', onLockChange);
   function onMouseMove(e) {
     if (!(locked() || dragging) || !enabled()) return;
     lookX += e.movementX || 0; lookY += e.movementY || 0;
   }
   canvas?.addEventListener('mousedown', onMouseDown);
-  addEventListener('mouseup', () => { dragging = false; });
+  addEventListener('mouseup', onMouseUp);
   addEventListener('mousemove', onMouseMove);
-  canvas?.addEventListener('wheel', (e) => { if (enabled()) wheel += Math.sign(e.deltaY); }, { passive: true });
+  canvas?.addEventListener('wheel', (e) => {
+    if (!enabled()) return;
+    if (!armedNow()) { wheel += Math.sign(e.deltaY); return; }
+    const t = ctx.time || 0;
+    if (!e.deltaY || t - wheelAt < WHEEL_GAP) return;
+    wheelAt = t; fire(e.deltaY > 0 ? 'toolNext' : 'toolPrev');
+  }, { passive: true });
   canvas?.addEventListener('contextmenu', (e) => e.preventDefault());
 
   // ------------------------------------------------------------------ tactile
@@ -111,7 +173,8 @@ export function createInput(ctx) {
   if (isTouch && ctx.uiRoot) touchUI = buildTouchUI();
   if (canvas) {
     // glisser sur l'écran (hors commandes) = orienter la caméra
-    canvas.addEventListener('touchstart', (e) => { device = 'touch'; for (const t of e.changedTouches) lookTouches.set(t.identifier, { x: t.clientX, y: t.clientY }); }, { passive: true });
+    if (canvas.style) canvas.style.touchAction = 'none'; // sinon un grand glissement du regard lance le défilement du navigateur, qui annule TOUS les doigts (joystick lâché)
+    canvas.addEventListener('touchstart', (e) => { device = 'touch'; lastTouchAt = performance.now(); for (const t of e.changedTouches) lookTouches.set(t.identifier, { x: t.clientX, y: t.clientY }); }, { passive: true });
     canvas.addEventListener('touchmove', (e) => {
       // mode photo, deux doigts sur l'image : pincement = distance de la caméra (le regard est alors suspendu)
       const two = lookTouches.size >= 2 && !!ctx.player?.photo?.on;
@@ -127,7 +190,7 @@ export function createInput(ctx) {
       } else pinchD = 0;
       e.preventDefault();
     }, { passive: false });
-    const end = (e) => { for (const t of e.changedTouches) lookTouches.delete(t.identifier); pinchD = 0; };
+    const end = (e) => { lastTouchAt = performance.now(); for (const t of e.changedTouches) lookTouches.delete(t.identifier); pinchD = 0; };
     canvas.addEventListener('touchend', end); canvas.addEventListener('touchcancel', end);
   }
 
@@ -160,6 +223,15 @@ export function createInput(ctx) {
 .mzp-siren.vis{display:flex}
 .mzp-siren.lit{background:rgba(220,40,60,.72);box-shadow:0 0 14px rgba(80,140,255,.8)}
 .mzp-siren svg{width:56%;height:56%}
+.mzp-cap{display:none;position:absolute;left:50%;bottom:11%;transform:translateX(-50%);font-size:9.5px;line-height:1;font-weight:800;letter-spacing:.03em;white-space:nowrap}
+.mzp-armed .mzp-cap{display:block}
+.mzp-armed .mzp-swap svg{width:44%;height:44%;margin-bottom:22%}
+.mzp-armed .mzp-gas{background:rgba(255,122,60,.66);border-color:rgba(255,232,190,.85)}
+.mzp-armed .mzp-gas .mzp-cap{font-size:12px;bottom:14%}
+.mzp-armed .mzp-brake,.mzp-armed .mzp-jump,.mzp-armed .mzp-act{background:rgba(18,30,48,.62)}
+.mzp-armed .mzp-veh{background:rgba(24,120,150,.62)}
+.mzp-armed .mzp-lit{background:rgba(125,249,255,.86);border-color:#fff;color:#08222b;text-shadow:none}
+.mzp-armed .mzp-lit svg{stroke:#08222b}
 .mzp-wheel{position:absolute;left:0;top:0;width:0;height:0;display:none}
 .mzp-wheel.on{display:block;animation:mzp-pop .12s ease-out}
 @keyframes mzp-pop{from{opacity:0}to{opacity:1}}
@@ -209,6 +281,12 @@ export function createInput(ctx) {
       veh: '<svg viewBox="0 0 24 24"><path d="M3 16v-3l2.5-5.5h13L21 13v3M3 16h18M7 16v2M17 16v2M6 12h12"/></svg>',
       act: '<svg viewBox="0 0 24 24"><path d="M8 12V6a1.6 1.6 0 013.2 0v5M11.2 10V4.6a1.6 1.6 0 013.2 0V11M14.4 7a1.6 1.6 0 013.2 0v8a6 6 0 01-11 3.2L4 14.5a1.6 1.6 0 012.6-1.8L8 14"/></svg>',
       horn: '<svg viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10H4zM16 9.5a3.5 3.5 0 010 5M18.5 7a7 7 0 010 10"/></svg>',
+      // outil sorti : mêmes boutons, autres rôles
+      fire: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3.6M12 17.9v3.6M2.5 12h3.6M17.9 12h3.6M5.3 5.3l2.4 2.4M16.3 16.3l2.4 2.4M18.7 5.3l-2.4 2.4M7.7 16.3l-2.4 2.4"/></svg>',
+      aim: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v6M12 15.5v6M2.5 12h6M15.5 12h6"/></svg>',
+      tool: '<svg viewBox="0 0 24 24"><path d="M4 9h13l-3.5-3.5M20 15H7l3.5 3.5"/></svg>',
+      crouch: '<svg viewBox="0 0 24 24"><path d="M4 13h16M6 13v7M18 13v7M12 3v6M9 6.5l3 3 3-3"/></svg>',
+      roll: '<svg viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 11-2.6-5.7M17.5 2.5v4.3h-4.3"/></svg>',
       siren: '<svg viewBox="0 0 24 24"><path d="M7 18v-6a5 5 0 0110 0v6M5 18h14M12 3v2M4.5 6l1.4 1.4M19.5 6l-1.4 1.4"/></svg>',
     };
     const mk = (cls, label, title, down, up) => {
@@ -218,11 +296,39 @@ export function createInput(ctx) {
       b.addEventListener('pointerup', rel); b.addEventListener('pointercancel', rel);
       btns.appendChild(b); return b;
     };
-    mk('mzp-gas', ICON.gas, 'Accélérer / courir', () => { touch.gas = true; activity++; }, () => { touch.gas = false; });
-    mk('mzp-brake', ICON.brake, 'Freiner / reculer', () => { touch.brake = true; activity++; }, () => { touch.brake = false; });
-    mk('mzp-jump', ICON.jump, 'Saut / frein à main', () => { touch.jump = true; if (enabled()) fire('jump'); }, () => { touch.jump = false; });
-    mk('mzp-veh', ICON.veh, 'Monter / descendre', () => { if (enabled()) fire('vehicle'); });
-    mk('mzp-act', ICON.act, 'Interagir', () => { if (enabled()) fire('interact'); });
+    let fireId = null, fx = 0, fy = 0;
+    const gasBtn = mk('mzp-gas mzp-swap', ICON.gas, 'Accélérer / courir', (e) => {
+      activity++;
+      if (!live) { touch.gas = true; return; }
+      touch.fire = true; tap = true; fireId = e.pointerId; fx = e.clientX; fy = e.clientY;
+    }, () => { touch.gas = false; if (touch.fire) fireEnd = ctx.time || 0; touch.fire = false; fireId = null; });
+    // glisser sur TIRER oriente la vue, au même rythme que l'écran : on suit sa cible sans lâcher le tir
+    gasBtn.addEventListener('pointermove', (e) => {
+      if (!touch.fire || e.pointerId !== fireId || !enabled()) return;
+      lookX += (e.clientX - fx) * 1.6; lookY += (e.clientY - fy) * 1.6; fx = e.clientX; fy = e.clientY;
+    });
+    const brakeBtn = mk('mzp-brake mzp-swap', ICON.brake, 'Freiner / reculer', () => { activity++; if (live) { if (enabled()) fire('crouch'); } else touch.brake = true; }, () => { touch.brake = false; });
+    const jumpBtn = mk('mzp-jump mzp-swap', ICON.jump, 'Saut / frein à main', () => { if (live) { if (enabled()) fire(leap ? 'jump' : 'roll'); return; } touch.jump = true; if (enabled()) fire('jump'); }, () => { touch.jump = false; });
+    const vehBtn = mk('mzp-veh mzp-swap', ICON.veh, 'Monter / descendre', () => { if (!enabled()) return; if (live) { tAim = !tAim; activity++; } else fire('vehicle'); });
+    const actBtn = mk('mzp-act mzp-swap', ICON.act, 'Interagir', () => { if (enabled()) fire(live ? 'toolNext' : 'interact'); });
+    /** Étiquettes : outil sorti ou commandes normales. Aucun bouton n'est ajouté. */
+    const ROLES = [[gasBtn, 'gas', 'Accélérer / courir', 'fire', 'Tirer', 'TIRER'], [brakeBtn, 'brake', 'Freiner / reculer', 'crouch', 'S\'abriter', 'ABRI'], [jumpBtn, 'jump', 'Saut / frein à main', 'roll', 'Roulade', 'ROULER'],
+      [vehBtn, 'veh', 'Monter / descendre', 'aim', 'Viser', 'VISER'], [actBtn, 'act', 'Interagir', 'tool', 'Changer d\'outil', 'OUTIL']];
+    root.setArmed = (on) => {
+      root.classList.toggle('mzp-armed', on);
+      for (const [b, ic, ti, ic2, ti2, cap] of ROLES) {
+        b.innerHTML = on ? ICON[ic2] + '<span class="mzp-cap">' + cap + '</span>' : ICON[ic];
+        b.title = on ? ti2 : ti; b.setAttribute('aria-label', b.title); b.classList.remove('on', 'mzp-lit');
+      }
+      touch.gas = touch.brake = touch.jump = touch.fire = false; litAim = litCrouch = false;
+    };
+    root.setLeap = (on) => { if (!live) return; jumpBtn.innerHTML = ICON[on ? 'jump' : 'roll'] + '<span class="mzp-cap">' + (on ? 'SAUTER' : 'ROULER') + '</span>'; jumpBtn.title = on ? 'Sauter' : 'Roulade'; jumpBtn.setAttribute('aria-label', jumpBtn.title); jumpBtn.classList.toggle('mzp-lit', on); };
+    let litAim = false, litCrouch = false;
+    /** Visée et accroupi : boutons allumés tant que ça dure. */
+    root.lit = (a, c) => {
+      if (a !== litAim) { litAim = a; vehBtn.classList.toggle('mzp-lit', a); }
+      if (c !== litCrouch) { litCrouch = c; brakeBtn.classList.toggle('mzp-lit', c); }
+    };
     // gyrophare et sirène : visible seulement au volant d'un véhicule à gyrophare (voir update)
     sirenBtn = mk('mzp-siren', ICON.siren, 'Gyrophare et sirène', () => { if (enabled()) fire('siren'); });
     // klaxon : appui court = klaxon ; appui long (350 ms) = roue des quatre bulles, on relâche sur une bulle pour l'envoyer
@@ -293,10 +399,15 @@ export function createInput(ctx) {
     const edge = (i, action) => { const d = b(i) > 0.5; if (d && !padPrev[i] && enabled()) fire(action); padPrev[i] = d; };
     edge(3, 'vehicle');   // Y / triangle
     edge(2, 'interact');  // X / carré
-    edge(4, 'camera');    // LB
-    edge(0, 'jump');      // A / croix
+    const arm = armedNow();
+    edge(4, arm ? 'shoulder' : 'camera');    // LB
+    edge(0, arm && canRoll() ? 'roll' : 'jump'); // A / croix
     edge(12, 'horn');     // croix directionnelle, haut : klaxon
-    edge(13, 'siren');    // croix directionnelle, bas : gyrophare et sirène (véhicule de service)
+    edge(13, arm ? 'reload' : 'siren');    // croix directionnelle, bas : gyrophare et sirène (véhicule de service)
+    if (arm) { edge(14, 'toolPrev'); edge(15, 'toolNext'); edge(11, 'crouch'); } else { padPrev[14] = b(14) > 0.5; padPrev[15] = b(15) > 0.5; padPrev[11] = b(11) > 0.5; }
+    // gâchettes : LT viser, RT tirer ; une gâchette déjà tenue à la sortie de l'outil doit d'abord être relâchée
+    if (b(7) < 0.2) pad.fireOk = true; if (b(6) < 0.2) pad.aimOk = true;
+    pad.fire = arm && pad.fireOk && b(7) > (pad.fire ? 0.25 : 0.4); pad.aim = arm && pad.aimOk && b(6) > (pad.aim ? 0.25 : 0.4);
     return {
       mx: dz(gp.axes[0] || 0), my: -dz(gp.axes[1] || 0),
       lx: dz(gp.axes[2] || 0), ly: dz(gp.axes[3] || 0),
@@ -306,6 +417,14 @@ export function createInput(ctx) {
   }
 
   const k = (...codes) => codes.some((c) => keys.has(c));
+
+  /** Commandes tactiles et tir suivis quand l'outil devient (in)utilisable : véhicule, plané, photo, rangement. */
+  function syncArmed() {
+    const on = armedNow();
+    if (on === live) return;
+    live = on; releaseArms(); dragging = false;
+    touchUI?.setArmed?.(on); if (on && leap) touchUI?.setLeap?.(true);
+  }
 
   const input = {
     state, keys, isTouch,
@@ -319,6 +438,16 @@ export function createInput(ctx) {
     /** true si l'action a été déclenchée pendant cette frame */
     pressed: (action) => pressed.has(action),
     isDown: (code) => keys.has(code),
+    /** Outil sorti (true) ou rangé (false) : voir l'en-tête. Sans effet si l'état ne change pas. */
+    setArmed(on) {
+      on = !!on;
+      if (on === armed) return;
+      armed = on; if (!on) lockFails = 0; releaseArms(); syncArmed();
+    },
+    /** Combat à ondes : la commande de saut saute toujours, même en visant ; au doigt, ROULER devient SAUTER. */
+    setLeap(on) { on = !!on; if (on === leap) return; leap = on; touchUI?.setLeap?.(on); },
+    /** true si l'outil est sorti et utilisable (à pied, ni plané ni photo) */
+    get armed() { return armedNow(); },
     on(action, fn) { if (!listeners.has(action)) listeners.set(action, new Set()); listeners.get(action).add(fn); return () => listeners.get(action).delete(fn); },
     /** Simule une action (tests, interface tactile externe). */
     trigger: fire,
@@ -332,11 +461,13 @@ export function createInput(ctx) {
         // menu ouvert : tout est relâché (la direction revient doucement au centre)
         steerKb += (0 - steerKb) * Math.min(1, dt * 6);
         Object.assign(state, { moveX: 0, moveY: 0, lookDX: 0, lookDY: 0, zoom: 0, throttle: 0, brake: 0, steer: steerKb, handbrake: false, sprint: false, jump: false, lookBack: false, dive: false, pinch: 0 });
+        releaseArms();
         lookX = lookY = wheel = pinch = 0;
         if (touchUI && !touchHidden) { touchHidden = true; touchUI.style.display = 'none'; touchUI.cancel?.(); }
         pollGamepad();
         return;
       }
+      syncArmed();
       // mode photo : les commandes tactiles mzp-* sont masquées (l'image doit être nue)
       if (touchUI) { const hide = !!ctx.player?.photo?.on; if (hide !== touchHidden) { touchHidden = hide; touchUI.style.display = hide ? 'none' : ''; if (hide) touchUI.cancel?.(); } }
       if (sirenBtn) {
@@ -364,7 +495,9 @@ export function createInput(ctx) {
         if (Math.abs(gp.mx) > Math.abs(steer)) steer = gp.mx * Math.abs(gp.mx); // courbe douce
         throttle = Math.max(throttle, gp.throttle); brake = Math.max(brake, gp.brake);
         handbrake = handbrake || gp.handbrake; sprint = sprint || gp.sprint; dive = dive || gp.dive; jump = jump || gp.jump; lookBack = lookBack || gp.lookBack;
-        lx += gp.lx * 900 * dt; ly += gp.ly * 600 * dt;
+        // outil sorti : réponse progressive (petits gestes fins, pleine vitesse au bord du manche)
+        const gx = live ? Math.abs(gp.lx) * 0.7 + 0.3 : 1, gy = live ? Math.abs(gp.ly) * 0.7 + 0.3 : 1;
+        lx += gp.lx * gx * 900 * dt; ly += gp.ly * gy * 600 * dt;
       }
       // --- tactile
       if (isTouch) {
@@ -375,6 +508,16 @@ export function createInput(ctx) {
         if (Math.hypot(touch.mx, touch.my) > 0.92) sprint = true;
         handbrake = handbrake || touch.jump; jump = jump || touch.jump;
       }
+      if (live) {
+        // à pied : ni gaz ni frein ; le saut devient roulade en visant ou accroupi
+        throttle = brake = 0; dive = false; handbrake = false;
+        const nowT = ctx.time || 0;
+        state.fire = mFire || pad.fire || touch.fire || k('KeyK') || tap; // tap : appui plus court qu'une image
+        tap = false;
+        state.aim = mAim || kbAim || pad.aim || tAim || touch.fire || nowT - fireEnd < AIM_AFTER_FIRE;
+        if (canRoll()) jump = false;
+        touchUI?.lit?.(tAim, !!ctx.player?.crouch);
+      } else state.fire = state.aim = false;
       if (lx || ly) lastLookTime = ctx.time || 0;
       state.moveX = clamp(mx, -1, 1); state.moveY = clamp(my, -1, 1);
       state.lookDX = lx; state.lookDY = ly; state.zoom = wheel;
@@ -385,7 +528,8 @@ export function createInput(ctx) {
     },
     destroy() {
       removeEventListener('keydown', onKeyDown); removeEventListener('keyup', onKeyUp); removeEventListener('blur', clearKeys);
-      removeEventListener('mousemove', onMouseMove); canvas?.removeEventListener('mousedown', onMouseDown);
+      removeEventListener('mousemove', onMouseMove); removeEventListener('mouseup', onMouseUp);
+      document.removeEventListener('pointerlockerror', lockFailed); document.removeEventListener('pointerlockchange', onLockChange); canvas?.removeEventListener('mousedown', onMouseDown);
       touchUI?.remove();
     },
   };

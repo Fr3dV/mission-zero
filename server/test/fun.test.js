@@ -156,7 +156,7 @@ test('welcome v6 : capacités, journal, records, gazette, apparence des joueurs 
 
 // ---------------------------------------------------------------- poids et écritures
 
-test('poids : document de salle le plus lourd (60 membres, 40 faits, 36 missions × 2 catégories × 3 records) < 40 ko, conservé par le serveur', async () => {
+test('poids : document de salle le plus lourd (60 membres, 40 faits, 38 missions × 2 catégories × 3 records) < 40 ko, conservé par le serveur', async () => {
   const store = new MemoryStore();
   const rich = seedPlayer(store, { name: 'Pseudo-De-16-Car', money: 5_000_000_000 }); // plus riche que les 60 membres mémorisés
   const hex = (i) => 'pfade' + i.toString(16).padStart(12, '0'), name = (i) => `Joueur-Long-${String(i).padStart(4, '0')}`;
@@ -169,7 +169,7 @@ test('poids : document de salle le plus lourd (60 membres, 40 faits, 36 missions
   for (let i = 0; i < 40; i++) feed.push({ t: T0 - (40 - i) * 60000, k: 'record', id: hex(1 + (i % 9)), n: name(1 + (i % 9)), d: 123.4, m: TOULOUSE[i % TOULOUSE.length].id, c: 's', p: hex(10 + (i % 9)), pn: name(10 + (i % 9)) });
   for (const [i, pr] of PROPERTIES_BY_CITY.toulouse.entries()) owners[pr.id] = { id: hex(1 + (i % 60)), name: name(1 + (i % 60)) };
   const worst = { code: 'toulouse:poids', createdAt: T0 - DAY, city: 'toulouse', room: 'poids', owners, members, records, feed, cavale: { id: hex(1), name: name(1), sec: 12.3, at: T0 - 100 }, styleDay: { k: J.dayKey(T0), id: hex(2), name: name(2), pts: 59999 } };
-  assert.equal(Object.keys(records).length, 36);
+  assert.equal(Object.keys(records).length, 38);
   const bytes = (o) => Buffer.byteLength(JSON.stringify(o));
   assert.ok(bytes(worst) < 40000, `document le plus lourd : ${bytes(worst)} octets`);
   store.putRoom(worst);
@@ -189,7 +189,7 @@ test('poids : document de salle le plus lourd (60 membres, 40 faits, 36 missions
     const saved = await store.getRoom('toulouse:poids');
     assert.ok(bytes(saved) < 40000, `document resauvegardé : ${bytes(saved)} octets`);
     if (process.env.MZ_VERBOSE) console.log(`# poids du document de salle : ${bytes(worst)} octets (pire cas), ${bytes(saved)} après passage par le serveur`);
-    const timed = TOULOUSE.filter((x) => x.type !== 'photo');
+    const timed = TOULOUSE.filter((x) => x.type !== 'photo' && x.type !== 'agent');
     assert.equal(Object.keys(saved.records).length, timed.length, 'les records des missions chronométrées sont tous conservés');
     for (const x of timed) assert.deepEqual([saved.records[x.id].v.length, saved.records[x.id].s.length], [3, 3], x.id);
     assert.deepEqual(Object.keys(saved.records[m.id].v[0]), ['id', 'name', 'sec', 'at']);
@@ -239,11 +239,13 @@ test('missions : sec = durée de l’horloge serveur, done = missionsDone, prime
   try {
     const a = await join(app, { name: 'Alice' });
     const first = Math.floor(M1.reward * 0.25);
+    // M1 peut être la vedette de ce jour-là (le tirage dépend du nombre de missions) : elle est alors payée double, une seule fois
+    const star = J.starFor('2026-01-15', 'paris', 1) === M1.id ? M1.reward : 0;
     let r = await play(app, a, M1, { sec: 73.4 });
-    assert.deepEqual([r.ok, r.sec, r.cls, r.best, r.pb, r.first, r.star, r.done], [true, 73.4, 'v', null, true, first, 0, 1]);
-    assert.equal(r.reward, M1.reward + first, 'reward = total crédité');
+    assert.deepEqual([r.ok, r.sec, r.cls, r.best, r.pb, r.first, r.star, r.done], [true, 73.4, 'v', null, true, first, star, 1]);
+    assert.equal(r.reward, M1.reward + first + star, 'reward = total crédité');
     let prof = await a.next('profile');
-    assert.deepEqual([prof.delta, prof.reason, prof.me.money, prof.me.stats.missionsDone], [M1.reward + first, 'mission', STARTING_MONEY + M1.reward + first, 1]);
+    assert.deepEqual([prof.delta, prof.reason, prof.me.money, prof.me.stats.missionsDone], [M1.reward + first + star, 'mission', STARTING_MONEY + M1.reward + first + star, 1]);
     assert.equal(prof.me.best, undefined, 'les records personnels ne voyagent pas dans S.PROFILE');
     assert.equal((await a.next('journal')).j.day, '2026-01-15');
     app.advance(M1.cooldownSec + 1);

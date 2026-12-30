@@ -15,7 +15,7 @@ import { geoFor } from '../../shared/cities.js';
 const { BOUNDS } = geoFor('paris'); // les tests de ce fichier jouent à Paris (ville par défaut du protocole)
 
 // la plus longue des missions de niveau 1 (un compte neuf ne peut pas en démarrer d'autre : verrou de niveau) : marge nette pour le test « trop rapide »
-const M = MISSIONS_BY_CITY.paris.filter((m) => m.level === 1).sort((a, b) => b.minDurationSec - a.minDurationSec)[0];
+const M = MISSIONS_BY_CITY.paris.filter((m) => m.level === 1 && m.type !== 'agent').sort((a, b) => b.minDurationSec - a.minDurationSec)[0]; // (les missions d'agent ont leurs propres règles : agent-mission.test.js)
 const PROP = [...PROPERTIES_BY_CITY.paris].sort((a, b) => a.price - b.price)[0];
 const CAR = VEHICLES.filter((v) => v.price > STARTING_MONEY).sort((a, b) => a.price - b.price)[0];
 

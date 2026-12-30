@@ -15,6 +15,10 @@
 //                 (voir secours.js) ; sondes : ?secours=now|<typeId>|0, ?dispatch=<typeId>, window.__mz.secours(typeId?),
 //                 window.__mz.dispatch(typeId, x?, z?, eventId?), window.__mz.police(level)
 //   giveWay(x, y, z, fx, fz, range, sec) : les voitures IA devant ce point se rangent (sirène du joueur, camions pilotables)
+//   density     : densité demandée (0..1, celle de setDensity ou de ?traffic=) — à relire avant de la changer, pour la rétablir
+//   alarm(x, z, power, noWatch, y) : les passants à moins de 14 m s'enfuient (missions d'agent : premier tir) ; aucun ne tombe
+//   calm(x, z, r) / calm(null) : zone calme (combat des missions d'agent) : plus aucun passant n'y reste. Ceux qu'on ne voit pas
+//                 repartent ailleurs, ceux qu'on voit s'en vont en courant, vers l'extérieur
 //   stats       : { cars, peds, parked, trams, police, ms, msMax, buildMs, graphBytes, carDens, pedDens, carTarget, pedTarget }
 // Événements : écoute `env:time`, `vehicle:hit`, `vehicle:crash`, `player:horn` ; émet `traffic:honk {x, y, z, vehicle}`,
 //   `pedestrian:hit {x, y, z, speed, vehicle, severity: 'bump'|'knockdown', pedestrian}`,
@@ -71,7 +75,7 @@ export function createTraffic(ctx) {
   const base = BASE[ctx.quality] || BASE.high;
   const G = buildGraph(ctx.worldData || {});
   const stats = { cars: 0, peds: 0, parked: 0, trams: 0, police: 0, ms: 0, msMax: 0, buildMs: G.buildMs, graphBytes: G.bytes, carDens: 0, pedDens: 0, carTarget: 0, pedTarget: 0 };
-  if (!G.edgeCount) return { update() {}, setDensity() {}, ejectDriver() { return false; }, cars: [], pedestrians: [], parked: [], stats, graph: G };
+  if (!G.edgeCount) return { update() {}, setDensity() {}, density: 1, alarm() {}, calm() {}, ejectDriver() { return false; }, cars: [], pedestrians: [], parked: [], stats, graph: G };
 
   const tA = performance.now();
   const areas = buildAreas(ctx.worldData || {});
@@ -159,6 +163,26 @@ export function createTraffic(ctx) {
   } catch (e) { /* env pas prêt */ }
   applyTargets();
 
+  // Zone calme : balayée 4 fois par seconde. Un passant hors champ est envoyé hors du rayon des piétons (il est recyclé à
+  // l'image suivante) ; un passant visible reçoit une alerte placée entre le centre et lui : il fuit donc vers l'extérieur.
+  let calmX = 0, calmZ = 0, calmR = 0, calmT = 0;
+  function keepCalm(dt) {
+    if (!(calmR > 0) || !peds || (calmT -= dt) > 0) return;
+    calmT = 0.25;
+    let told = false;
+    for (let i = 0; i < peds.list.length; i++) {
+      const p = peds.list[i];
+      if (!p.active || p.mode === 1 || p.mode === 2) continue;
+      const dx = p.x - calmX, dz = p.z - calmZ, d = Math.sqrt(dx * dx + dz * dz);
+      if (d > calmR) continue;
+      if (!inView(p.x, p.z, p.y)) { p.x += 1e5; continue; }
+      if (told || p.mode === 3) continue;
+      told = true; // (les passants limitent eux-mêmes les alertes : une à la fois)
+      const k = d > 0.5 ? 2.5 / d : 0;
+      peds.alarm(p.x - dx * k, p.z - dz * k - (k ? 0 : 1), 1, true, p.y);
+    }
+  }
+
   function update(dt) {
     const t0 = performance.now();
     T.now += dt;
@@ -201,6 +225,7 @@ export function createTraffic(ctx) {
     }
 
     if (cars) cars.update(dt, burst);
+    keepCalm(dt);
     if (peds) peds.update(dt, burst);
     if (trams) trams.update(dt);
     if (near) near.update(dt);
@@ -224,6 +249,11 @@ export function createTraffic(ctx) {
     /** Sirène (secours, gyrophare du joueur) : les voitures IA devant (x, z), dans le sens (fx, fz), se rangent `sec` s. */
     giveWay(x, y, z, fx, fz, range, sec) { if (cars) cars.giveWay(x, y, z, fx, fz, range, sec); },
     setDensity(d) { density = Math.max(0, Math.min(1, +d || 0)); applyTargets(); },
+    get density() { return density; },
+    /** Les passants proches de (x, z) s'enfuient ; noWatch : aucun badaud ne s'arrête pour regarder. */
+    alarm(x, z, power, noWatch, y) { if (peds) peds.alarm(x, z, power, noWatch, y); },
+    /** Zone calme : voir l'en-tête. Une seule à la fois ; calm(null) la retire. */
+    calm(x, z, r) { if (isFinite(x) && isFinite(z) && x !== null && r > 0) { calmX = x; calmZ = z; calmR = r; calmT = 0; } else calmR = 0; },
     cars: cars ? cars.active : [],
     pedestrians: peds ? peds.list : [],
     parked: cars ? cars.parked : [],

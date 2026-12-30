@@ -533,12 +533,12 @@ function buildBag(mb, M, look, q, G) {
 }
 
 // ------------------------------------------------------------------------------------------------ assemblage
-const cache = new Map();
+const cache = new Map(), CACHE_MAX = 150; // les plus anciennes apparences sont oubliées (les maillages encore en scène gardent leurs tableaux)
 /** Géométrie de base (tableaux typés partagés) pour une apparence ; q = 1 complet, 0 = simplifié. */
 export function buildBody(look, lod) {
   const key = shapeKey(look, lod);
   let base = cache.get(key);
-  if (base) return base;
+  if (base) { cache.delete(key); cache.set(key, base); return base; }
   const M = morph(look), q = lod ? 0 : 1;
   const mb = new MeshBuilder();
   buildHead(mb, M, look, q);
@@ -551,5 +551,6 @@ export function buildBody(look, lod) {
   base.bonePos = bonePositions(look);
   base.key = key;
   cache.set(key, base);
+  if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return base;
 }

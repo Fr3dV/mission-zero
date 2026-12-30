@@ -6,7 +6,7 @@ import * as jobs from '../../shared/jobs.js';
 import { STARTING_MONEY } from '../../shared/catalog.js';
 import { MISSIONS_BY_CITY } from '../../shared/missions.js';
 import { LANDMARKS_BY_CITY } from '../../shared/landmarks.js';
-import { ANIMS, GLIDE, decodeState } from '../../shared/protocol.js';
+import { ANIMS, GLIDE, AIM, AIMWALK, decodeState } from '../../shared/protocol.js';
 
 const T0 = Date.UTC(2026, 0, 15, 11, 0, 0);
 const PARIS = MISSIONS_BY_CITY.paris;
@@ -24,10 +24,40 @@ const saved = (app, c) => app.store.getPlayer(c.welcome.id);
 test('protocole : ANIMS[11] = glide ; un pair plus ancien (table de 11 entrées) décode l’index 11 en idle', () => {
   assert.equal(ANIMS[11], 'glide');
   assert.equal(GLIDE, 11);
-  assert.equal(ANIMS.length, 12);
+  assert.equal(ANIMS.length, 14);
+  assert.deepEqual([ANIMS[AIM], ANIMS[AIMWALK], AIM, AIMWALK], ['aim', 'aimwalk', 12, 13]);
   const old = ANIMS.slice(0, 11);
   assert.equal(old[GLIDE] || 'idle', 'idle');
   assert.equal(decodeState([0, 0, 0, 0, 0, 0, GLIDE]).anim, 'glide');
+});
+
+test('visée : relayée à pied pendant une mission d’agent seulement ; ailleurs idle ou walk ; au volant jamais', async () => {
+  const app = await boot({ at: T0 });
+  try {
+    const a = await joinKnown(app, { name: 'Alice' });
+    const anims = async (car = null) => {
+      const out = [];
+      for (const anim of ['aim', 'aimwalk']) { sendState(a, 5, 0, { car, anim }); out.push((await serverState(app, a))[7]); }
+      return out;
+    };
+    await place(app, a, 0, 0);
+    assert.deepEqual(await anims(), [0, 1], 'hors mission');
+    // mission ordinaire : toujours pas d’outil visible
+    await place(app, a, M1.start.x, M1.start.z);
+    a.send('mission_start', { id: M1.id }); await a.sync();
+    sendState(a, M1.start.x, M1.start.z, { anim: 'aim' });
+    assert.equal((await serverState(app, a))[7], 0, 'mission ordinaire');
+    a.send('mission_abort', { id: M1.id }); await a.sync();
+    const agent = PARIS.find((m) => m.type === 'agent' && m.level === 1);
+    if (!agent) return; // données des missions d’agent pas encore livrées
+    await place(app, a, agent.start.x, agent.start.z);
+    a.send('mission_start', { id: agent.id }); await a.sync();
+    const at = async (o) => { sendState(a, agent.start.x, agent.start.z, o); return (await serverState(app, a))[7]; };
+    assert.deepEqual([await at({ anim: 'aim' }), await at({ anim: 'aimwalk' })], [AIM, AIMWALK], 'mission d’agent, à pied');
+    assert.equal(await at({ anim: 'aim', car: 'citadine' }), 0, 'au volant');
+    a.send('mission_abort', { id: agent.id }); await a.sync();
+    assert.equal(await at({ anim: 'aim' }), 0, 'après la mission');
+  } finally { await app.close(); }
 });
 
 test('plané : diffusé tel quel à pied, ramené à idle au volant ; le chemin plané ne compte ni dans la distance ni dans les kilomètres du jour', async () => {

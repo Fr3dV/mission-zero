@@ -5,9 +5,13 @@
 // 'stumble', bulles express et onde de klaxon sur net:emote, étoiles de Légende « pseudo ★n » refaites sur net:look.
 // Camions pilotables : un joueur au volant d'un véhicule de service (police_*, pompier_*) est vu avec ce modèle et son
 // gyrophare (état `beacon`, allumé/éteint) ; sa sirène porte la tonalité du service (v.siren, lue par le module audio).
+// Missions d'agent (lot A) : anims 'aim' / 'aimwalk' = couche de visée (les jambes suivent le déplacement réel) et une
+// Pichenette en main (gameplay/armsmodels.js, chargé à la demande ; la pose seule s'il manque). info.seen : au moins un état
+// reçu de ce joueur ; info.shown : avatar affiché en ce moment — un joueur jamais vu ou parti n'est pas un fantôme à (0, 0, 0).
 import * as playerModule from '../player/index.js';
 import { sirenKind } from '../traffic/fleet.js';
 import { createBubble } from '../player/bubbles.js';
+import { BONE, PALM } from '../player/character.js';
 import { INTERP_DELAY_MS, decodeState } from '@shared/protocol.js';
 
 const MAX_EXTRAPOLATION_MS = 220;
@@ -93,10 +97,48 @@ export function createRemotes(ctx, players) {
     return e.char;
   }
   function dropCharacter(e) {
+    dropTool(e);
     if (!e.char) return;
     try { e.char.dispose?.(); } catch { /* module joueur en cours de réécriture */ }
     e.char.group?.removeFromParent();
     e.char = null; e.anim = null;
+  }
+
+  // ------------------------------------------------------------------ outil en main (missions d'agent)
+  let armsModels = null; // null : pas demandé ; false : absent ; sinon le module
+  function ensureTool(e) {
+    if (e.tool || !e.char?.bones) return;
+    if (armsModels === null) { armsModels = false; import('../gameplay/armsmodels.js').then((m) => { armsModels = m?.createTool ? m : false; }).catch(() => { /* la pose seule */ }); }
+    if (!armsModels) return;
+    try { e.tool = armsModels.createTool('pichenette', { lod: 1 }) || null; } catch { armsModels = false; e.tool = null; }
+    if (!e.tool?.group) { e.tool = null; return; }
+    e.tool.group.position.set(0, -PALM, 0);
+    e.char.bones[BONE.HR].add(e.tool.group);
+  }
+  function dropTool(e) {
+    if (!e.tool) return;
+    e.tool.group.removeFromParent();
+    try { e.tool.dispose?.(); } catch { /* module en cours de réécriture */ }
+    e.tool = null;
+  }
+  const qHand = new THREE.Quaternion(), qAim = new THREE.Quaternion(), YUP = new THREE.Vector3(0, 1, 0);
+  /** L'outil pointe devant l'avatar, quelle que soit la pose exacte de la main. */
+  function pointTool(e, yaw) {
+    const hand = e.char.bones[BONE.HR];
+    hand.updateWorldMatrix(true, false);
+    hand.getWorldQuaternion(qHand);
+    e.tool.group.quaternion.copy(qHand.invert()).multiply(qAim.setFromAxisAngle(YUP, yaw));
+  }
+  const mvArg = { fwd: 1, side: 0 }, aimArg = { w: 1, pitch: 0, two: true, move: null };
+  /** Déplacement réel (deux derniers échantillons) dans le repère du corps : pas de côté et marche arrière visibles chez l'ami. */
+  function moveOf(e, s) {
+    const n = e.buf.length, b = n > 1 ? e.buf[n - 1] : null, a = b ? e.buf[n - 2] : null;
+    if (!a) return null;
+    const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+    if (d < 0.04 || d > TELEPORT_DIST) return null;
+    const c = Math.cos(s.yaw), sn = Math.sin(s.yaw);
+    mvArg.fwd = (-sn * dx - c * dz) / d; mvArg.side = (c * dx - sn * dz) / d;
+    return mvArg;
   }
 
   // ------------------------------------------------------------------ voiture
@@ -178,6 +220,7 @@ export function createRemotes(ctx, players) {
     const prev = e.anim;
     e.anim = anim;
     if (anim === 'lying') {
+      if (e.tool) { dropTool(e); ch.setAim?.(null); }
       if (prev === 'lying') return;      // déjà renversé : la chute puis la pose au sol se déroulent seules
       if (prev !== null && ch.knock) {   // PASSAGE à 'lying' : renversé une seule fois
         const d = fallDir(e, s);
@@ -187,6 +230,9 @@ export function createRemotes(ctx, players) {
     }
     // 'stumble' se joue une fois par passage (l'animation revient seule à 'idle' : on ne la relance pas tant que l'état dure)
     if (anim === 'stumble' && prev === 'stumble') return;
+    const aiming = anim === 'aim' || anim === 'aimwalk';
+    if (aiming) { aimArg.move = anim === 'aimwalk' ? moveOf(e, s) : null; ch.setAim?.(aimArg); ensureTool(e); }
+    else if (prev === 'aim' || prev === 'aimwalk' || e.tool) { ch.setAim?.(null); dropTool(e); }
     animArg.anim = anim; animArg.speed = speed;
     ch.setState?.(animArg);              // 'getup' est ignoré tant que la chute n'est pas terminée, puis appliqué
   }
@@ -246,6 +292,7 @@ export function createRemotes(ctx, players) {
       const st = starsOf(info);
       if (st !== e.st) { e.st = st; disposeLabel(e); }
       const s = local - e.lastRx > STALE_MS ? null : sample(e, t);
+      info.shown = !!s; if (s) info.seen = true;
       if (!s) {
         dropVehicle(e);
         if (e.char) e.char.group.visible = false;
@@ -271,7 +318,7 @@ export function createRemotes(ctx, players) {
         ch.group.visible = true;
         ch.group.position.set(s.x, s.y, s.z);
         ch.group.rotation.y = s.yaw;
-        try { applyAnim(e, ch, inCar ? 'sit' : s.anim, Math.abs(s.speed), s); ch.update?.(dt); } catch { /* idem */ }
+        try { applyAnim(e, ch, inCar ? 'sit' : s.anim, Math.abs(s.speed), s); ch.update?.(dt); if (e.tool) pointTool(e, s.yaw); } catch { /* idem */ }
         top -= 1.15 * (ch.down || 0); // renversé : l'étiquette descend avec lui
         if (s.anim === 'glide') top = 4.45; // plané : au-dessus de la voile
       }

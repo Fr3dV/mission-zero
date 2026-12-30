@@ -26,7 +26,8 @@ export function createBanners(ctx, env) {
   // =====================================================================
   // File de bandeaux
   // =====================================================================
-  const waiting = [];
+  const waiting = [], held = [];
+  let holdT = 0; // fin de mission d'agent : les bandeaux arrivés pendant ce temps-là passent après sa carte
   let cur = null, el = null, timer = 0, outTimer = 0;
   const stats = { shown: 0, dropped: 0, maxWaitMs: 0 };
 
@@ -36,12 +37,18 @@ export function createBanners(ctx, env) {
     const kind = KINDS[p.kind] ? p.kind : 'info';
     const ms = Math.min(8000, Math.max(HARD_MS, Number(p.ms) || DEFAULT_MS[kind]));
     const b = { kind, eyebrow: p.eyebrow || '', title: p.title || '', sub: p.sub || '', sound: p.sound || null, ms, tq: now(), t0: 0, tag: p.tag || null };
+    if (holdT) { held.push(b); while (held.length > QUEUE_MAX) held.splice(Math.max(0, held.findIndex((w) => w.kind === 'info')), 1); return true; }
     if (!cur) { show(b); return true; }
     waiting.push(b);
     while (waiting.length > QUEUE_MAX) drop(Math.max(0, waiting.findIndex((w) => w.kind === 'info')));
     plan();
     return true;
   }
+  function hold(ms) {
+    clearTimeout(holdT);
+    holdT = setTimeout(() => { holdT = 0; for (const b of held.splice(0)) { b.tq = now(); if (!cur) show(b); else { waiting.push(b); plan(); } } }, ms);
+  }
+  bus.on('arms:finale', (e) => hold((Number(e?.sec) || 4) * 1000 + 10000)); // (mission:end le raccourcit ou le prolonge : voir showAgentCard)
   function drop(i) { waiting.splice(i, 1); stats.dropped++; }
   /** Durée accordée au bandeau affiché pour que chaque suivant parte avant WAIT_MAX, à parts égales. */
   function slot() {
@@ -213,10 +220,56 @@ export function createBanners(ctx, env) {
     env.onCard?.(true);
   }
 
+  // Missions d'agent : médailles (gagnée à l'instant, déjà au palmarès, ou à décrocher) et nombre de bruits rendus.
+  const MEDAL_SVG = {
+    calm: '<path d="M12 19s-6-3.6-6-8.2A3.3 3.3 0 0 1 12 8.8a3.3 3.3 0 0 1 6 2C18 15.4 12 19 12 19z"/>',
+    eye: '<path d="M4.5 12s2.7-4.8 7.5-4.8S19.5 12 19.5 12s-2.7 4.8-7.5 4.8S4.5 12 4.5 12z"/><circle cx="12" cy="12" r="2.2"/>',
+    stunt: '<path d="M12 4.6l2.2 4.6 5 .7-3.6 3.5.9 5L12 16l-4.5 2.4.9-5L4.8 9.9l5-.7z"/>',
+  };
+  /**
+   * Fin d'une mission d'agent réussie : une grande carte à droite, pour elle seule. Le gain, puis les trois médailles qui
+   * tombent une à une, chacune avec ce qu'elle demande et ce que le joueur a fait, et « Rejouer » sur la touche E.
+   */
+  function showAgentCard(e) {
+    const a = e.arms, L = Array.isArray(a?.medals) ? a.medals.slice(0, 3) : [], n = Number(a?.foes) || 0, got = L.filter((m) => m.got).length;
+    const medals = h('div', { class: 'mz-agent-medals' }, L.map((m, i) => {
+      const had = !m.got && !!a.best?.[m.id], ic = h('span', { class: 'mz-agent-medal-i' });
+      ic.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${MEDAL_SVG[m.id] || ''}</svg>`;
+      return h('div', { class: 'mz-agent-medal' + (m.got ? ' is-got' : had ? ' is-had' : ''), style: `--i:${i}` }, ic, h('b', { text: m.label }), h('span', { text: m.ask }), h('em', { text: m.got || !had ? m.mine : `${m.mine} · déjà gagnée` }));
+    }));
+    const all = a?.best && a.best.calm && a.best.eye && a.best.stunt, left = 3 - ['calm', 'eye', 'stunt'].filter((k) => a?.best?.[k]).length;
+    const best = [a?.best?.acc > 0 ? `meilleure visée ${a.best.acc} %` : '', a?.best?.sec > 0 && isFinite(a.best.sec) ? `meilleur temps ${fmtTime(a.best.sec)}` : ''].filter(Boolean).join(' · ');
+    const primes = [e.first > 0 ? `Première réussite +${zc(e.first)}` : '', e.star > 0 ? `Mission vedette ×2 +${zc(e.star)}` : '', e.encore ? 'Rejouée : gain réduit' : ''].filter(Boolean);
+    const go = h('button', { class: 'mz-agent-go', type: 'button' }, keyChip('E', env.touch), h('b', { text: 'Rejouer' }), e.again > 0 ? h('span', { text: `+${zc(e.again)}` }) : null);
+    go.addEventListener('click', () => bus.emit('player:interact', {}));
+    big = h('div', { class: 'mz-agent-end' + (got === 3 ? ' is-full' : ''), role: 'status' },
+      h('span', { class: 'mz-eyebrow', text: 'Mission réussie' }), h('strong', { class: 'mz-agent-title', text: e.title || 'Mission' }),
+      h('div', { class: 'mz-agent-gain' }, h('b', { text: `+${zc(e.reward)}` }), n > 0 ? h('span', { text: n > 1 ? `${n} bruits rendus à la ville` : '1 bruit rendu à la ville' }) : null),
+      primes.length ? h('div', { class: 'mz-end-primes' }, primes.map((p) => h('span', { text: p }))) : null,
+      medals,
+      h('div', { class: 'mz-agent-foot' }, h('span', { class: 'mz-agent-note' }, h('b', { text: all ? 'Palmarès complet !' : left === 1 ? 'Plus qu’une médaille pour les chaussons-lapins' : `Encore ${left} médailles pour les chaussons-lapins` }), best ? h('small', { text: `Votre ${best}` }) : null), go));
+    env.hud.appendChild(big);
+    if (e.level) env.setLevel?.(e.level);
+    L.forEach((m, i) => { if (m.got) medalT.push(setTimeout(() => { try { ctx.audio?.play?.('sound_back', { pitch: 0.95 + i * 0.2, volume: 0.8 }); } catch { /* sans son */ } }, 520 + i * 420)); });
+    card.replaceChildren(); card.className = 'mz-endcard is-away';
+    C.on = true; C.left = 11; C.t0 = now(); C.slim = false; C.id = e.id ?? null;
+    hold(30000); // (levé dès que la carte se replie : dropBig)
+    env.onCard?.(true);
+  }
+  let big = null; const medalT = [];
+  function dropBig(quick) {
+    if (!big) return;
+    for (const t of medalT.splice(0)) clearTimeout(t);
+    bus.emit('agent:card', { on: false }); hold(quick ? 60 : 450);
+    const el2 = big; big = null; el2.classList.add('is-out'); setTimeout(() => el2.remove(), quick ? 120 : 320);
+  }
+
   function showCard(e) {
     if (!e) return;
     if (e.type === 'track') { showTrackCard(e); return; }
     const ok = e.outcome === 'success';
+    dropBig(true);
+    if (ok && e.arms) { showAgentCard(e); return; }
     const def = MIS.MISSION_BY_ID?.[e.id];
     const title = e.title || def?.title || 'Mission';
     const key = () => keyChip('E', env.touch);
@@ -278,12 +331,12 @@ export function createBanners(ctx, env) {
   }
   function closeCard() {
     if (!C.on) return;
-    C.on = false; clearTimeout(C.lvlT);
+    C.on = false; clearTimeout(C.lvlT); dropBig(false);
     env.onCard?.(false);
   }
   bus.on('mission:end', showCard);
   // E ferme la carte (le gameplay, lui, suit l'objectif « Suivante / Recommencer » sur le même player:interact).
-  bus.on('player:interact', () => { if (C.on && now() - C.t0 > 350) closeCard(); });
+  bus.on('player:interact', () => { if (C.on && now() - C.t0 > (big ? 700 : 350)) closeCard(); });
 
   return {
     push,
@@ -299,7 +352,7 @@ export function createBanners(ctx, env) {
         if (!C.on) return;
         C.left -= dt;
         if (C.left <= 0) { closeCard(); return; }
-        if (!C.slim && speed > 5 && now() - C.t0 > FOLD_MS) { C.slim = true; card.classList.add('is-slim'); }
+        if (!C.slim && !big && speed > 5 && now() - C.t0 > FOLD_MS) { C.slim = true; card.classList.add('is-slim'); }
       },
     },
   };

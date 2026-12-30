@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as M from './missions.js';
 import * as P from './properties.js';
-import { LEVELS as BASE_LEVELS, MISSION_TYPES, STEP_KINDS, PROPERTY_KINDS, SELL_BACK_RATIO, LEGEND_STAR_EVERY, starsFor, levelForMissionsDone, missionPathLength, missionRouteLength, missionMinDuration, missionHasMeasuredRoute } from './content-core.js';
+import { LEVELS as BASE_LEVELS, MISSION_TYPES, STEP_KINDS, PROPERTY_KINDS, SELL_BACK_RATIO, LEGEND_STAR_EVERY, AGENT_LEG_M, starsFor, levelForMissionsDone, missionPathLength, missionRouteLength, missionMinDuration, missionHasMeasuredRoute } from './content-core.js';
 import { CITIES, CITY_ID, CITY_IDS, geoFor } from './cities.js';
 import { LANDMARKS_BY_CITY } from './landmarks.js';
 import { VEHICLES, VEHICLE_BY_ID, STARTING_MONEY, PAINTS, PAINT_BY_COLOR, HORNS, HORN_BY_ID } from './catalog.js';
@@ -37,8 +37,8 @@ const EXPECT = {
     historic: ['tls_chocolatines_capitole', 'tls_taxi_matabiau', 'tls_photo_ville_rose', 'tls_violettes_wilson', 'tls_saucisse_saint_pierre', 'tls_clm_boulevards', 'tls_coursier_marches', 'tls_taxi_purpan', 'tls_tour_ponts', 'tls_voiturier_capitole', 'tls_supporters_stadium', 'tls_navette_mirail', 'tls_navette_paul_sabatier', 'tls_canal_ecluses', 'tls_photo_garonne', 'tls_cassoulet_balma', 'tls_supporters_wallon', 'tls_coursier_violettes', 'tls_montee_pech_david', 'tls_taxi_aeroport', 'tls_convoi_tesla', 'tls_photo_espace', 'tls_poursuite_ballon', 'tls_gp_garonne', 'tls_taxi_star_zenith', 'tls_convoi_pieces_avion', 'tls_convoi_porsche', 'tls_photo_fusee_avion', 'tls_grand_tour', 'tls_coursier_ouest', 'tls_tour_rocade', 'tls_convoi_aventador', 'tls_cortege_spatial'],
   },
 };
-/** Plafond de missions par ville : le budget de S.PROFILE (3 300 octets, une entrée de cooldown par mission) le suppose. */
-const MAX_MISSIONS_PER_CITY = 36;
+/** Plafond de missions par ville : le budget de S.PROFILE (3 500 octets, une entrée de cooldown par mission) le suppose. */
+const MAX_MISSIONS_PER_CITY = 39;
 /** Niveau 1 : distance maximale PAR LA ROUTE (m) entre une arrivée et le départ de niveau 1 le plus proche. */
 const NEXT_START_ROAD_MAX = 700;
 /** Niveau 1 : au-delà de L1_DETOUR_FREE_M mètres de route, un parcours ne dépasse pas L1_DETOUR_MAX × son vol d'oiseau. */
@@ -50,6 +50,8 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const MAX_SPEED = Math.max(...VEHICLES.map((v) => v.maxSpeed));
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const inBounds = (b, p) => p.x >= b.minX && p.x <= b.maxX && p.z >= b.minZ && p.z <= b.maxZ;
+/** Tronçon d'une mission d'agent guidé en ligne directe, à pied, comme dans le jeu (gameplay/index.js, reroute) : il ne passe pas par la chaussée. */
+const directLeg = (m, a, b) => m.type === 'agent' && dist(a, b) < AGENT_LEG_M;
 const holdsOf = (m) => m.steps.reduce((t, s) => t + (s.holdSec || 0), 0);
 /** Voiture de référence pour juger un chrono : la voiture fournie, sinon la citadine (niveaux 1-2) ou une première Fulgur. */
 const refCar = (m) => (m.vehicle?.provided ? VEHICLE_BY_ID[m.vehicle.typeId] : m.level <= 2 ? VEHICLE_BY_ID.citadine : VEHICLE_BY_ID.tesla_model3);
@@ -286,7 +288,7 @@ for (const city of CITY_IDS) {
     const early = byLevel(1).concat(byLevel(2), byLevel(3));
     const n = (VEHICLE_BY_ID.tesla_model3.price - STARTING_MONEY) / (early.reduce((t, m) => t + m.reward, 0) / early.length);
     assert.ok(n >= 8 && n <= 25, `Fulgur en ${n.toFixed(1)} missions de début`);
-    // les 7 types sont représentés
+    // tous les types sont représentés
     for (const t of Object.keys(MISSION_TYPES)) assert.ok(MISSIONS.some((m) => m.type === t), `aucun ${t}`);
     // les cooldowns suivent la grille : plus on gagne, plus on attend
     for (const m of MISSIONS) {
@@ -468,6 +470,7 @@ for (const city of CITY_IDS) {
       let prev = m.start, real = 0;
       for (const s of m.steps) {
         const q = snapStepToRoad(roads, s);
+        if (directLeg(m, prev, q)) { real += dist(prev, q); prev = q; continue; }
         const r = router.route(prev.x, prev.z, q.x, q.z, { metric, fromEle: prev.ele, toEle: q.ele, budgetMs: 1000 });
         // (un tronçon de moins de 30 m — départ et prise en charge au même endroit — n'est pas routé)
         assert.ok(!r.partial && (r.routed || Math.hypot(prev.x - q.x, prev.z - q.z) < 30), `mission ${m.id}: étape « ${s.label} » injoignable par le graphe routier`);
@@ -549,7 +552,7 @@ for (const city of CITY_IDS) {
       for (const m of l1) {
         if (m.anyOrder) continue;
         let prev = m.start, real = 0;
-        for (const s of m.steps) { const q = snapStepToRoad(roads, s); real += router.route(prev.x, prev.z, q.x, q.z, { metric, fromEle: prev.ele, toEle: q.ele, budgetMs: 1000 }).length; prev = q; }
+        for (const s of m.steps) { const q = snapStepToRoad(roads, s); real += directLeg(m, prev, q) ? dist(prev, q) : router.route(prev.x, prev.z, q.x, q.z, { metric, fromEle: prev.ele, toEle: q.ele, budgetMs: 1000 }).length; prev = q; }
         const air = missionPathLength(m);
         assert.ok(real <= L1_DETOUR_FREE_M || real <= air * L1_DETOUR_MAX, `mission ${m.id}: ${real.toFixed(0)} m par la route pour ${air.toFixed(0)} m à vol d'oiseau (détour × ${(real / air).toFixed(1)})`);
       }
@@ -564,6 +567,57 @@ for (const city of CITY_IDS) {
     assert.ok(best < 60, `itinéraire de ${(r.length / 1000).toFixed(1)} km calculé en ${best.toFixed(1)} ms (visé < 30 ms)`);
   });
 }
+
+// ---- Missions d'agent (Bureau des Bruits perdus) ---------------------------------------------------
+for (const city of CITY_IDS) {
+  test(`${city} — missions d'agent : deux par ville, la première ouverte à un compte neuf, à pied, sans chrono, vocabulaire familial`, () => {
+    const all = M.MISSIONS_BY_CITY[city], ag = all.filter((m) => m.type === 'agent');
+    assert.equal(ag.length, 2);
+    assert.deepEqual(ag, all.slice(-2), 'ajoutées à la fin du tableau (rangs figés)');
+    assert.deepEqual(ag.map((m) => m.level), [1, 3]);
+    const spawn = PLACES[city].SPAWN;
+    assert.ok(dist(ag[0].start, spawn) < 250, `première mission d'agent à ${dist(ag[0].start, spawn).toFixed(0)} m du point d'apparition`);
+    for (const m of ag) {
+      const where = `mission ${m.id}`;
+      assert.equal(m.arms, m.id, `${where}: arsenal`);
+      assert.ok(!m.vehicle && !m.requireVehicle && !m.timeLimitSec && !m.legTimeSec && !m.maxDamage && !m.passenger && !m.intro, `${where}: ni véhicule ni chrono`);
+      assert.deepEqual(m.steps.map((s) => s.kind), ['combat', 'goto', 'combat'], where);
+      let prev = m.start;
+      for (const [i, s] of m.steps.entries()) {
+        const at = `${where}, étape ${i}`;
+        assert.equal(s.snap, false, `${at}: snap`);
+        // tout se fait à pied, avec un ruban direct (critique A9 et A10)
+        assert.ok(dist(prev, s) < AGENT_LEG_M, `${at}: ${dist(prev, s).toFixed(0)} m à pied`);
+        prev = s;
+        assert.ok(Array.isArray(s.radio) && s.radio.length >= 1 && s.radio.length <= 3, `${at}: radio`);
+        for (const t of s.radio) assert.ok(typeof t === 'string' && t.length >= 8 && t.length <= 60, `${at}: « ${t} »`);
+        if (s.kind !== 'combat') continue;
+        assert.ok(s.radius >= 30 && s.radius <= 45 && s.holdSec >= 15 && s.holdSec <= 45, `${at}: rayon ou durée`);
+        // point de reprise dans la zone : sinon le joueur se relève désarmé, avec « Revenez dans la zone »
+        assert.ok(Array.isArray(s.cp) && s.cp.length === 2 && s.cp.every(isNum), `${at}: cp`);
+        const d = Math.hypot(s.cp[0] - s.x, s.cp[1] - s.z);
+        assert.ok(d <= s.radius - 2 && d >= 12, `${at}: point de reprise à ${d.toFixed(1)} m du centre pour un rayon de ${s.radius}`);
+      }
+      // les deux arènes ne se touchent pas
+      assert.ok(dist(m.steps[0], m.steps[2]) > m.steps[0].radius + m.steps[2].radius, `${where}: arènes superposées`);
+      const texts = JSON.stringify([m.title, m.description, m.steps.map((s) => [s.label, s.radio])]).toLowerCase();
+      for (const bad of ['tuer', 'tué', 'mort', 'munition', 'ennemi', 'arme', 'sang', 'tête']) assert.ok(!new RegExp(`(^|[^a-zà-ÿ])${bad}`).test(texts), `${where}: « ${bad} »`);
+    }
+  });
+}
+
+test("missions d'agent : arsenal et vagues existent, mêmes points de reprise que les adversaires", async () => {
+  const A = await import('./arms.js'), F = await import('./foes.js');
+  for (const m of M.ALL_MISSIONS.filter((x) => x.type === 'agent')) {
+    assert.ok(A.LOADOUTS[m.arms]?.length, `${m.id}: arsenal`);
+    for (const [i, s] of m.steps.entries()) {
+      const sc = F.SCENES[m.arms]?.[i];
+      if (s.kind !== 'combat') { assert.ok(!sc, `${m.id}: vagues sur une étape de trajet`); continue; }
+      assert.ok(sc?.w?.length, `${m.id}, étape ${i}: vagues`);
+      if (sc.cp) assert.deepEqual(sc.cp, s.cp, `${m.id}, étape ${i}: point de reprise différent dans shared/foes.js`);
+    }
+  }
+});
 
 test('toulouse — couleur locale : on dit chocolatine, et la ville est moins chère que Paris', () => {
   const texts = JSON.stringify([M.MISSIONS_BY_CITY.toulouse, P.PROPERTIES_BY_CITY.toulouse]).toLowerCase();

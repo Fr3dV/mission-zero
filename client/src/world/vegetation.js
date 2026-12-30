@@ -7,6 +7,7 @@ import { TILE, tileKeyI, mulberry32, hash2, bucketByTile } from './util.js';
 import { C_GRASS, C_FOREST, C_GARDEN, C_FIELD, C_PITCH } from './masks.js';
 import { createLeafTextures } from './textures.js';
 import { Y_WALK } from './streets.js';
+import { nearFade } from '../core/nearfade.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Enveloppe du houppier (géométrie ci-dessous, échelle 1) : sommet ≈ 15,5 m (LOD lointain : cy + 2,4 + 2,9 × 1,15),
@@ -103,13 +104,19 @@ export function createVegetation(ctx, net, masks, river, bld, Q, profile, extraT
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, map: leaf.map, roughness: 0.82, metalness: 0 });
   mat.onBeforeCompile = (sh) => {
     // normales du feuillage redressées vers le ciel : lumière plus douce, dessous moins noirs
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nvarying vec3 vTN;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nvarying vec3 vTN;\nvarying float vTD;')
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
 vTP = position; vTN = normal;
+#ifdef USE_INSTANCING
+vTD = distance((modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xz, cameraPosition.xz);
+#else
+vTD = 99.0;
+#endif
 #ifdef USE_COLOR_ALPHA
 if (color.a > 0.5) objectNormal = normalize(objectNormal + vec3(0.0, 0.6, 0.0));
 #endif`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nvarying vec3 vTN;')
+    sh.uniforms.uNearFade = nearFade;
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vTP;\nvarying vec3 vTN;\nvarying float vTD;\nuniform float uNearFade;')
       .replace('#include <map_fragment>', `
 // feuillage : texture projetée sur 3 axes (pas d'étirement), découpe en dentelle sur la silhouette
 vec3 tw = pow(abs(normalize(vTN)), vec3(3.0)); tw /= (tw.x + tw.y + tw.z);
@@ -125,12 +132,14 @@ vec4 leafB = texture2D(map, vTP.zy * 0.083 + 0.3) * tw.x + texture2D(map, vTP.xz
     if (ndv < 0.38 && leafT.a < (0.38 - ndv) * 2.4 * (1.0 - smoothstep(0.25, 0.8, lw))) discard;
     diffuseColor.rgb *= leafT.rgb * (0.55 + 0.9 * leafB.g) * 1.45;
   } else {
+    // tronc entre la caméra d'épaule et le joueur : il s'efface en entier (missions d'agent seulement, core/nearfade.js)
+    if (uNearFade > 0.0 && 1.0 - uNearFade * (1.0 - smoothstep(2.3, 3.1, vTD)) < fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) + 0.001) discard;
     diffuseColor.rgb = vec3(0.2, 0.175, 0.135) * (0.45 + 0.9 * leafB.g) * (0.75 + 0.4 * leafT.g);
   }
 }
 #endif`);
   };
-  mat.customProgramCacheKey = () => 'mz-tree';
+  mat.customProgramCacheKey = () => 'mz-tree2';
   const geoNear = [treeGeometry(THREE, 0, 11), treeGeometry(THREE, 0, 29)], geoFar = [treeGeometry(THREE, 1, 11), treeGeometry(THREE, 1, 29)];
   const tint = profile.treeTint || [0.115, 0.185, 0.06];
   const nearLandmark = (x, z, pad) => { for (const l of LANDMARKS) if ((x - l.x) ** 2 + (z - l.z) ** 2 < (l.radius + pad) ** 2) return true; return false; };

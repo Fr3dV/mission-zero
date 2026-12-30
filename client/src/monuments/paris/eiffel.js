@@ -192,7 +192,7 @@ export function buildEiffel(m) {
     const on = st.night > 0.5;
     beacon.visible = on;
     if (on) { bm.opacity = 0.13 * st.night; beacon.rotation.y = st.time * 0.55; }
-    const tw = on && st.sparkle;
+    const tw = (on && st.sparkle) || st.party;
     sparkle.visible = tw;
     if (tw) { sm.uniforms.uTime.value = st.time; sm.uniforms.uScale.value = st.pxScale; }
   });

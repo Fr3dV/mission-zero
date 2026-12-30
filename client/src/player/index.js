@@ -1,8 +1,19 @@
 // Module « joueur » : entrées, personnage animé, contrôleur à pied, montée/descente de véhicule, caméra 3e personne.
 // Contrat : voir docs/ARCHITECTURE.md (ctx.player + export createCharacter).
+//
+// Missions d'agent (lot A). Sans outil sorti (p.armed.on faux), rien ne change par rapport aux commandes ordinaires.
+//   p.armed   { on, aim, fireAt, two, tool, reload } : écrit par gameplay/arms.js, lu ici. tool = id ou objet { id } ; reload 0..1
+//             pendant la recharge, −1 sinon (facultatif : à défaut ctx.arms.hud.reload). Changer fireAt fait reculer les bras.
+//   p.crouch, p.rolling, p.rollSafe, p.eyeY (lissée : 1,55 debout, 1,05 accroupi, 1,45 accroupi en visant, 0,7 en roulade)
+//   p.stun({ dirX, dirZ, speed }) -> bool : tombe sans véhicule (vitesse relevée à 3 m/s au moins) et RESTE au sol jusqu'à
+//             p.revive (garde-fou 8 s) ; ignoré si un K.-O. est en cours, au volant. player:knocked { by: null, speed }.
+//   p.revive(x, z, yaw, y) : debout en une image, au point donné (sur place sans argument) ; player:recovered si un K.-O. courait.
+//   p.roll() -> bool : roulade (aussi sur l'action 'roll') ; attente de 0,9 s d'un départ à l'autre, appui mémorisé 0,2 s.
+//   L'action 'shoulder' (C, LB) change d'épaule ICI (rig.swapShoulder) : arms.js n'a pas à l'écouter.
+//   Bus : player:character { character } après chaque recréation du personnage (l'outil en main est à raccrocher).
 import { STARTER_VEHICLE } from '@shared/catalog.js';
 import { STEP_UP } from '@shared/terrain.js';
-import { createCharacter, SIT_ROOT_Y, KNOCK_SPEED } from './character.js';
+import { createCharacter, SIT_ROOT_Y, KNOCK_SPEED, ROLL_SEC } from './character.js';
 import { createInput } from './input.js';
 import { createCameraRig, CAMERA_VIEWS } from './camera.js';
 import { createBubble, createSpriteRoot } from './bubbles.js';
@@ -26,6 +37,12 @@ const LEVEL_GAP = 2.5;   // écart vertical au-delà duquel un véhicule est sur
 const FALL_START = 0.4;  // le sol se dérobe de plus que ça : chute par gravité
 const STUMBLE_DROP = 3;  // hauteur de chute (m) au-delà de laquelle la réception fait tituber
 const AIR_CATCH = 0.3;   // en l'air, une surface jusqu'à 30 cm au-dessus des pieds (marche, bordure) rattrape encore le joueur
+// missions d'agent
+const AIM_SPEED = 2.4, HIP_SPEED = 3, CROUCH_SPEED = 1.7; // m/s : en visant, en tirant à la hanche, accroupi
+const FACE_AFTER_FIRE = 0.5;                              // s : le corps reste face au réticule après un tir
+const ROLL_DIST = 4.05, ROLL_WAIT = 0.9, ROLL_SAFE0 = 0.08, ROLL_SAFE1 = 0.38, ROLL_BUFFER = 0.2, ROLL_DROP = 1;
+const STUN_MIN_SPEED = 3, STUN_HOLD = 8;
+const LONG_TOOLS = { epuisette: 1, barbouilleur: 1 };     // outils longs : tenus contre l'épaule
 const HORN_PER_SEC = 2;  // klaxons émis au plus par seconde glissante (contrat v6)
 const EXIT_HINT_SEC = 5; // l'invite « F — Descendre » s'efface après ce temps d'arrêt
 // accords des invites : « le Taxi Parisien », « le Fulgur Monolithe », « le Falkner Piment », « le Muggini Bisonte » ;
@@ -79,6 +96,10 @@ export function createPlayer(ctx) {
     wing: null,
     /** contrat v7 — mode photo : { on, enter() -> bool, exit(), set({ dist, fov, yaw, pitch }), get() } (photocam.js) */
     photo: null,
+    /** missions d'agent : voir l'en-tête */
+    armed: { on: false, aim: false, fireAt: -9, two: true, tool: null, reload: -1 },
+    crouch: false, rolling: false, rollSafe: false, eyeY: 1.55,
+    stun, revive, roll,
     teleport, enterVehicle, exitVehicle, getNetState, update, setAppearance,
   };
   const cam = createCameraRig(ctx, p, input);
@@ -109,6 +130,11 @@ export function createPlayer(ctx) {
   // renversé par une voiture : K = état de la chute (null sinon)
   let J = null; // vol de voiture en cours
   let K = null, immuneUntil = 0, hitBy = null, hitClosing = 0, hitNx = 0, hitNz = 0, hitVx = 0, hitVz = 0, hitSide = 1, hitRx = 1, hitRz = 0;
+  // roulade : R.t < 0 = aucune ; facing = le corps suit la caméra ; aimArg : consigne réutilisée (aucune allocation par image)
+  const R = { t: -1, x: 0, z: 0, back: false, stop: false, step: 0, px: 0, pz: 0, at: -9, want: -9 };
+  let facing = false, shooting = false, lastFireAt = -9;
+  const moveArg = { fwd: 0, side: 0 }, aimArg = { w: 0, hold: 0, pitch: 0, two: true, long: 0, reload: -1, move: null };
+  const footArg = { anim: 'idle', speed: 0, rise: 0 };
   let promptText = null, promptTimer = 0, lastExitToast = -10;
   let stopT = 0, promptV = null, promptSteal = false, promptStr = null;
 
@@ -278,7 +304,7 @@ export function createPlayer(ctx) {
   function enterVehicle(v) {
     if (!v || p.vehicle === v) return false;
     if (p.vehicle) exitVehicle(true);
-    wing.cancel(); safety.reset(); p.alt = 0;
+    wing.cancel(); safety.reset(); p.alt = 0; calm();
     p.vehicle = v; v.driver = 'local'; p.mode = 'vehicle'; p.anim = 'sit'; moved = true;
     vx = vz = vy = 0; p.grounded = true;
     if (v.group) seatCharacter(v); else character.group.visible = false;
@@ -353,7 +379,7 @@ export function createPlayer(ctx) {
   }
 
   function toggleVehicle() {
-    if (K || p.gliding || p.photo.on) return;
+    if (K || p.gliding || p.photo.on || p.rolling) return;
     if (J) return;
     if (p.vehicle) return exitVehicle();
     const t = vehicleTarget();
@@ -368,7 +394,7 @@ export function createPlayer(ctx) {
     if (!Number.isFinite(yaw)) yaw = p.yaw;
     const gy = levelAt(x, z, y);
     moved = true;
-    wing.cancel(); safety.reset();
+    wing.cancel(); safety.reset(); endRoll();
     if (p.vehicle) p.vehicle.setTransform?.(x, z, yaw, 0, gy);
     p.pos.x = x; p.pos.z = z; p.pos.y = gy; p.yaw = yaw; p.speed = 0;
     vx = vz = vy = 0; p.grounded = true; fallTop = gy;
@@ -381,7 +407,10 @@ export function createPlayer(ctx) {
     // anim limitée aux valeurs du contrat (les sauts sont transmis comme « run »/« idle »)
     // anim : valeurs du contrat + 'lying' / 'getup' quand le joueur est renversé (les sauts sont transmis comme « run »/« idle »)
     // contrat v7 : 'glide' tant que le joueur plane (p.speed = vitesse horizontale)
-    const anim = v ? 'sit' : p.gliding ? 'glide' : p.anim === 'jump' || p.anim === 'fall' ? (p.speed > 3.6 ? 'run' : 'idle') : p.anim;
+    // missions d'agent : 'aim' / 'aimwalk' tant que le corps suit le réticule ; accroupi et roulade transmis comme 'idle' / 'walk'
+    const anim = v ? 'sit' : p.gliding ? 'glide' : p.anim === 'jump' || p.anim === 'fall' ? (p.speed > 3.6 ? 'run' : 'idle')
+      : shooting && p.armed.on && !p.knocked && !p.rolling ? (p.speed < 0.3 ? 'aim' : 'aimwalk')
+      : p.anim === 'crouch' || p.anim === 'aim' ? 'idle' : p.anim === 'crouchwalk' || p.anim === 'aimwalk' || p.anim === 'roll' ? 'walk' : p.anim;
     return {
       x: p.pos.x, y: p.pos.y, z: p.pos.z, yaw: p.yaw, speed: p.speed, mode: p.mode, anim,
       vehicleType: v?.typeId || null, vehicleColor: v?.color || null,
@@ -404,6 +433,7 @@ export function createPlayer(ctx) {
     old.dispose();
     p.character = character;
     if (p.vehicle?.group) seatCharacter(p.vehicle);
+    bus.emit('player:character', { character });
   }
 
   // ------------------------------------------------------------------ événements
@@ -418,6 +448,10 @@ export function createPlayer(ctx) {
     if (p.vehicle) bus.emit('toast', { text: VIEW_LABEL[name] || name, kind: 'info' });
     else cam.footDist = [3.2, 4.6, 6.5][cam.view];
   });
+  // missions d'agent : actions émises seulement quand l'outil est sorti (input.js)
+  input.on('shoulder', () => { if (!p.photo.on) cam.swapShoulder(); });
+  input.on('crouch', () => { if (p.armed.on && !K && !J && !p.photo.on && p.grounded) p.crouch = !p.crouch; });
+  input.on('roll', () => { R.want = ctx.time || 0; });
   bus.on('vehicle:crash', (e) => { if (e?.vehicle && e.vehicle === p.vehicle) cam.shake(clamp((e.impact || 5) / 25, 0.15, 0.9)); });
   // klaxon (H), bulles express (1 à 4), « Chiche ! » (G) : contrat v6. Les entrées sont déjà muettes quand un menu est ouvert
   // ou qu'un champ a le focus (input.js) ; le klaxon est en plus borné à 2 par seconde glissante, en voiture comme à pied.
@@ -456,6 +490,63 @@ export function createPlayer(ctx) {
     if (me?.name && character.group.name !== 'personnage:' + me.name) setAppearance({ name: me.name, color: me.color, skin: me.skin, lod: false });
   });
 
+  // ------------------------------------------------------------------ missions d'agent : roulade, accroupi, visée
+  function endRoll() { R.t = -1; R.want = -9; p.rolling = p.rollSafe = false; }
+  /** Véhicule, plané, photo, chute, outil rangé : plus d'accroupi ni de roulade, bras relâchés. */
+  function calm() {
+    endRoll(); p.crouch = false; facing = shooting = false;
+    character.setAim(null);
+  }
+  /** Roulade dans la direction du manche (en arrière si aucun). */
+  function roll() {
+    const now = ctx.time || 0;
+    if (!p.armed.on || p.vehicle || p.gliding || p.photo.on || K || J || !p.grounded || R.t >= 0 || now - R.at < ROLL_WAIT) return false;
+    const st = input.state, fx = -Math.sin(cam.yaw), fz = -Math.cos(cam.yaw), rx = -fz, rz = fx;
+    let x = fx * st.moveY + rx * st.moveX, z = fz * st.moveY + rz * st.moveX, l = Math.hypot(x, z);
+    if (l < 0.2) { x = -fx; z = -fz; l = 1; }
+    R.x = x / l; R.z = z / l; R.t = 0; R.stop = false; R.step = 0; R.at = now; R.want = -9;
+    R.back = R.x * fx + R.z * fz < -0.35; // vers l'arrière : on garde les yeux sur la cible
+    p.rolling = true; p.rollSafe = false;
+    character.setState({ anim: 'roll', speed: 0, back: R.back });
+    try { ctx.audio?.play?.('player_roll', { x: p.pos.x, z: p.pos.z }); } catch { /* son absent */ }
+    return true;
+  }
+  /** Vitesse de la roulade à cette image : départ vif, fin plus lente ; arrêt net devant l'eau, un vide ou un obstacle de face. */
+  function rollStep(dt) {
+    const u = Math.min(1, R.t / ROLL_SEC);
+    // arrêtée net par un mur ou un tronc : la roulade finit sur place, sans contourner l'obstacle
+    if (R.step > 0.02 && (p.pos.x - R.px) * R.x + (p.pos.z - R.pz) * R.z < 0.35 * R.step) R.stop = true;
+    let v = (ROLL_DIST / ROLL_SEC) * (1.35 - 0.7 * u);
+    if (!R.stop) {
+      const ax = p.pos.x + R.x * (v * dt + 0.35), az = p.pos.z + R.z * (v * dt + 0.35);
+      if (ctx.world?.isWater?.(ax, az) || p.pos.y - groundAt(ax, az) > ROLL_DROP) R.stop = true;
+    }
+    if (R.stop) v = 0;
+    vx = R.x * v; vz = R.z * v;
+    R.px = p.pos.x; R.pz = p.pos.z; R.step = v * dt;
+    R.t += dt;
+    p.rollSafe = R.t >= ROLL_SAFE0 && R.t <= ROLL_SAFE1;
+    if (R.t >= ROLL_SEC) { vx *= 0.25; vz *= 0.25; endRoll(); }
+  }
+  /** Couche de visée du personnage et hauteur des yeux ; appelée à la fin de chaque image à pied. */
+  function poseArmed(dt) {
+    const a = p.armed, on = a.on && !p.vehicle && !p.gliding && !K && !J && !p.photo.on;
+    const eye = !on ? 1.55 : p.rolling ? 0.7 : p.crouch ? (shooting ? 1.45 : 1.05) : 1.55;
+    p.eyeY += (eye - p.eyeY) * (1 - Math.exp(-(p.rolling ? 22 : 14) * dt)); if (Math.abs(eye - p.eyeY) < 0.004) p.eyeY = eye;
+    if (!on) return character.setAim(null);
+    const id = typeof a.tool === 'string' ? a.tool : a.tool?.id;
+    aimArg.w = shooting && !p.rolling ? 1 : 0; aimArg.hold = p.rolling || a.tool == null && !facing ? 0 : 1;
+    aimArg.pitch = -cam.pitch; aimArg.two = a.two !== false; aimArg.long = LONG_TOOLS[id] || 0;
+    const rl = Number.isFinite(a.reload) && a.reload >= 0 ? a.reload : ctx.arms?.hud?.reload;
+    aimArg.reload = Number.isFinite(rl) ? rl : -1;
+    if (facing && !p.rolling && p.speed > 0.2) {
+      const c = Math.cos(p.yaw), s = Math.sin(p.yaw), l = p.speed;
+      moveArg.fwd = (-s * vx - c * vz) / l; moveArg.side = (c * vx - s * vz) / l; aimArg.move = moveArg;
+    } else aimArg.move = null;
+    character.setAim(aimArg);
+    if (a.fireAt !== lastFireAt) { lastFireAt = a.fireAt; if ((ctx.time || 0) - a.fireAt < 0.2) character.recoil(aimArg.long ? 0.8 : 0.6); }
+  }
+
   // ------------------------------------------------------------------ boucle
   function updateFoot(dt) {
     const st = input.state;
@@ -464,15 +555,27 @@ export function createPlayer(ctx) {
     let mx = -Math.sin(cy) * st.moveY + Math.cos(cy) * st.moveX;
     let mz = -Math.cos(cy) * st.moveY - Math.sin(cy) * st.moveX;
     const mag = Math.min(1, Math.hypot(mx, mz));
-    const top = (st.sprint ? RUN_SPEED : WALK_SPEED) * mag;
+    const armed = p.armed.on, now = ctx.time || 0;
+    if (!armed && (p.crouch || p.rolling)) calm();
+    shooting = armed && (!!p.armed.aim || now - p.armed.fireAt < FACE_AFTER_FIRE);
+    // en plein combat, le buste reste tourné vers le réticule même sans viser : le corps ne cache plus la cible (courir le libère)
+    facing = armed && !p.photo.on && (shooting || (!!p.armed.fight && !st.sprint));
+    if (armed && now - R.want < ROLL_BUFFER) roll();
+    // courir relève (au doigt, le manche poussé à fond vaut « courir » : on reste alors à l'abri)
+    if (p.crouch && st.sprint && mag > 0.1 && !p.armed.aim && input.device !== 'touch') p.crouch = false;
+    const top = (p.crouch ? CROUCH_SPEED : facing ? (p.armed.aim ? AIM_SPEED : HIP_SPEED) : st.sprint ? RUN_SPEED : WALK_SPEED) * mag;
     if (mag > 0.01) { const l = Math.hypot(mx, mz); mx = (mx / l) * top; mz = (mz / l) * top; } else { mx = 0; mz = 0; }
     // accélération / décélération douces (moins de contrôle en l'air)
-    const rate = (mag > 0.01 ? 9 : 11) * (p.grounded ? 1 : 0.25);
+    const rate = (mag > 0.01 ? (facing ? 13 : 9) : facing ? 15 : 11) * (p.grounded ? 1 : 0.25);
     const k = 1 - Math.exp(-rate * dt);
-    vx += (mx - vx) * k; vz += (mz - vz) * k;
-    const sp = Math.hypot(vx, vz);
+    if (p.rolling) rollStep(dt); else { vx += (mx - vx) * k; vz += (mz - vz) * k; }
+    const sp = Math.hypot(vx, vz), rolling = p.rolling;
     // le corps se tourne vers la direction du mouvement
-    if (mag > 0.05 && sp > 0.15) {
+    if (rolling) { // face à la roulade (de dos quand on recule)
+      const want = Math.atan2(R.back ? R.x : -R.x, R.back ? R.z : -R.z);
+      p.yaw = wrap(p.yaw + wrap(want - p.yaw) * (1 - Math.exp(-30 * dt)));
+    } else if (facing) p.yaw = wrap(p.yaw + wrap(cam.yaw - p.yaw) * (1 - Math.exp(-14 * dt)));
+    else if (mag > 0.05 && sp > 0.15) {
       const want = Math.atan2(-vx, -vz);
       p.yaw = wrap(p.yaw + wrap(want - p.yaw) * (1 - Math.exp(-11 * dt)));
     }
@@ -518,8 +621,10 @@ export function createPlayer(ctx) {
       } else { p.pos.x = Number.isFinite(nx) ? nx : p.pos.x; p.pos.z = Number.isFinite(nz) ? nz : p.pos.z; return knockDown(o, hitClosing); }
     }
     if (collision?.resolveCircle) {
-      const r = collision.resolveCircle(nx, nz, RADIUS, p.pos.y + 0.9);
-      if (r.hit) { // glisse le long du mur : on retire la composante de vitesse vers l'obstacle
+      // outil sorti : testée à hauteur d'homme même en sautant, sinon on retombe DANS une caisse d'abri (1,15 m)
+      const r = collision.resolveCircle(nx, nz, RADIUS, (armed && !p.grounded ? Math.min(p.pos.y, groundAt(nx, nz)) : p.pos.y) + 0.9);
+      if (r.hit) {
+        if (rolling && -(R.x * r.nx + R.z * r.nz) > 0.8) R.stop = true; // glisse le long du mur : on retire la composante de vitesse vers l'obstacle
         const d = vx * r.nx + vz * r.nz;
         if (d < 0) { vx -= d * r.nx; vz -= d * r.nz; }
       }
@@ -556,8 +661,13 @@ export function createPlayer(ctx) {
     }
     p.speed = Math.hypot(vx, vz);
     p.anim = !p.grounded ? (vy > 0.5 ? 'jump' : 'fall') : p.speed > 3.9 ? 'run' : p.speed > 0.25 ? 'walk' : 'idle';
+    if (p.rolling) p.anim = 'roll';
+    else if (p.grounded && p.crouch) p.anim = p.speed > 0.25 ? 'crouchwalk' : 'crouch';
+    else if (p.grounded && facing) p.anim = p.speed > 0.25 ? 'aimwalk' : 'aim';
+    else if (p.cheer && p.anim === 'idle') p.anim = 'clap'; // fin d'une mission d'agent (gameplay/arms.js)
+    footArg.anim = p.anim; footArg.speed = p.speed; footArg.rise = p.crouch && shooting ? 1 : 0;
     if (character.anim === 'stumble' && p.grounded) { character.setState({ speed: p.speed }); p.anim = 'stumble'; }
-    else character.setState({ anim: p.anim, speed: p.speed });
+    else character.setState(footArg);
     character.group.position.set(p.pos.x, p.pos.y, p.pos.z);
     character.group.rotation.y = p.yaw;
   }
@@ -575,6 +685,35 @@ export function createPlayer(ctx) {
     try { by.applyImpulse?.(-hitNx * 75 * closing * 0.5, -hitNz * 75 * closing * 0.5, p.pos.x, p.pos.z); } catch { /* module véhicules sans applyImpulse */ }
     setPrompt(null);
     bus.emit('player:knocked', { by, speed: closing });
+  }
+  /** Sonné sans véhicule (missions d'agent) : même chute que knockDown, mais le joueur reste au sol jusqu'à p.revive. */
+  function stun({ dirX = 0, dirZ = 0, speed = 4 } = {}) {
+    if (K || p.vehicle) return false;
+    if (J) cancelCarjack();
+    if (p.gliding) wing.cancel();
+    calm();
+    let l = Math.hypot(dirX, dirZ);
+    if (!(l > 1e-4)) { dirX = Math.sin(p.yaw); dirZ = Math.cos(p.yaw); l = 1; } // par défaut : en arrière
+    const sp = clamp(Number.isFinite(speed) ? speed : 4, STUN_MIN_SPEED, 9);
+    hitSide = 1;
+    K = { by: null, speed: sp, vx: (dirX / l) * sp * 0.8, vz: (dirZ / l) * sp * 0.8, vy: 0, falling: false, lie: 0, up: false, t: 0, hold: true };
+    vx = vz = vy = 0; p.grounded = true; p.knocked = true; p.anim = 'lying'; fallTop = p.pos.y;
+    character.group.position.set(p.pos.x, p.pos.y, p.pos.z); character.group.rotation.y = p.yaw;
+    character.knock({ dirX, dirZ, speed: sp });
+    cam.shake(0.4);
+    setPrompt(null);
+    bus.emit('player:knocked', { by: null, speed: sp });
+    return true;
+  }
+  /** Debout en une image, au point donné (sur place si x ou z manque). Sert aussi à relever le joueur en fin de mission. */
+  function revive(x = p.pos.x, z = p.pos.z, yaw = p.yaw, y = p.pos.y) {
+    const was = !!K;
+    K = null; p.knocked = false; p.anim = 'idle'; p.speed = 0; hitBy = null;
+    if (!p.vehicle) character.stand();
+    teleport(x, z, yaw, y);
+    immuneUntil = (ctx.time || 0) + 2;
+    if (was) bus.emit('player:recovered', {});
+    return true;
   }
   function updateKnocked(dt) {
     const rg = character.ragdoll;
@@ -617,11 +756,13 @@ export function createPlayer(ctx) {
     }
     p.speed = Math.hypot(K.vx, K.vz);
     character.group.position.set(p.pos.x, p.pos.y, p.pos.z);
-    if (!K.up) {
+    if (K.hold && K.t > STUN_HOLD) K.hold = false; // garde-fou : jamais bloqué au sol
+    if (K.hold) p.anim = 'lying';
+    else if (!K.up) {
       p.anim = 'lying';
       // début du relevé : p.anim passe à 'getup' tout de suite (getNetState transmet 'lying' puis 'getup' aux autres joueurs)
       if (rg.settled && p.speed < 0.3 && !K.falling) { K.lie += dt; if (K.lie > 0.9 + Math.min(1.8, K.speed / 9)) { K.up = true; p.anim = 'getup'; character.setState({ anim: 'getup' }); } }
-      else if (K.t > 9) { K.up = true; p.anim = 'getup'; character.snap(); character.setState({ anim: 'getup' }); } // garde-fou
+      else if (K.t > 9 + (K.by ? 0 : 3)) { K.up = true; p.anim = 'getup'; character.snap(); character.setState({ anim: 'getup' }); } // garde-fou
     } else {
       p.anim = 'getup';
       if (character.anim !== 'getup' && character.down <= 0) {
@@ -683,6 +824,8 @@ export function createPlayer(ctx) {
     if (K) { if (J) cancelCarjack(); updateKnocked(dt); } else if (J) updateCarjack(dt); else if (p.vehicle) { p.alt = 0; updateVehicle(dt); }
     else if (wing.poll(dt)) wing.update(dt); // aiguillage du plané (wing.js)
     else footStep(dt);
+    if (p.photo.on || p.gliding || p.vehicle || K || J) { if (p.crouch || p.rolling || facing) calm(); }
+    poseArmed(dt);
     // bord du monde (même borne que la voiture, vehicles/physics.js) : à pied, à terre ou en plané
     const W = !p.vehicle && worldBox(ctx);
     if (W) {
@@ -694,6 +837,7 @@ export function createPlayer(ctx) {
     if (p.photo.on) character.group.visible = !p.vehicle || p.showDriver; // mode photo : le personnage reste visible
     else if (p.vehicle) character.group.visible = p.showDriver && cam.viewName !== 'capot';
     else character.group.visible = !cam.tooClose || !!K;
+    character.setFade(p.photo.on || p.vehicle ? 1 : cam.fade);
     character.update(dt);
     if (myBubble?.active) {
       // au-dessus de la tête (ou du toit), taille apparente constante comme les pseudos des autres joueurs

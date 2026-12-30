@@ -3,6 +3,16 @@
 // par sommet. Deux niveaux de détail (complet / simplifié) partagent le même squelette ; le passage est automatique
 // selon la distance à la caméra (ctx.camera) sauf si { lod: true | false } est imposé.
 // Utilisé pour le joueur local, les joueurs distants (net) et les piétons (traffic).
+//
+// Missions d'agent (lot A) — couche de visée, posée PAR-DESSUS l'animation en cours, quelle qu'elle soit :
+//   setAim({ w, pitch, twist, two, move: {fwd, side}, hold, long, reload })
+//     w 0..1 bras en visée ; pitch rad, POSITIF = VERS LE HAUT (donc −rig.pitch) ; twist rad ; two = deux mains ;
+//     move = direction de marche dans le repère du corps (les jambes tournent, on recule phase inversée) ; null = marche normale ;
+//     hold 0..1 outil tenu à la taille quand w = 0 (absent : égal à w) ; long 0..1 outil long, tenu contre l'épaule ;
+//     reload 0..1 geste de recharge en cours, −1 = aucun. Champs absents : inchangés. Lissages faits ici.
+//   recoil(k) recul des bras ; flinch(lx, lz, k) sursaut ; stand() debout tout de suite ; setFade(k) fondu tramé (caméra proche).
+//   aimWeight : poids lissé 0..1. L'OBJET EN MAIN s'attache à bones[BONE.HR] ; le creux de la paume est en (0, −PALM, 0) de cet os.
+//   Poses : aim, aimwalk, crouch, crouchwalk (rise 0..1 : buste relevé), roll (back: true = en arrière), surrender, snore, wipe.
 import * as THREE from 'three';
 import { makeLook } from './look.js';
 import { buildBody, BONE, NB, BONE_PARENT, SHOULDER_Y, ELBOW_Y, WRIST_Y } from './body.js';
@@ -19,18 +29,28 @@ const LOD_FAR = 34, LOD_NEAR = 28;
 export const KNOCK_SPEED = 2.2; // m (hystérésis)
 const PAL = ['skin', 'top', 'bottom', 'shoes', 'hair', 'bag', 'inner', null, 'sole', null, 'scarf', 'legs', 'hat', 'belt', null, null, null, null];
 
+/** Distance (m, squelette de référence) du poignet au creux de la paume : point de tenue d'un outil dans bones[BONE.HR]. */
+export const PALM = 0.075;
+/** Durée (s) de la pose 'roll' : une rotation complète. */
+export const ROLL_SEC = 0.55;
+
 let material = null;
-function getMaterial() {
-  if (material) return material;
+const SOLID = { value: 1 };
+function getMaterial() { return material || (material = buildMaterial(SOLID)); }
+/** fade = { value } : 1 opaque, moins = trame à claire-voie. Même programme GPU pour tous les personnages. */
+function buildMaterial(fade) {
   const a = getAtlas();
-  material = new THREE.MeshStandardMaterial({
+  const material = new THREE.MeshStandardMaterial({
     map: a.map, normalMap: a.normalMap, roughnessMap: a.roughnessMap, normalScale: new THREE.Vector2(0.9, 0.9),
     vertexColors: true, roughness: 1, metalness: 0, side: THREE.DoubleSide, shadowSide: THREE.BackSide, alphaTest: 0.5,
   });
   material.name = 'personnages';
   // peau : teinte chaude ajoutée à la lumière diffuse reçue (diffusion sous-cutanée très simplifiée) ; masque = canal bleu de la rugosité
   material.onBeforeCompile = (sh) => {
+    sh.uniforms.mzFade = fade;
     sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float mzFade;')
+      .replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\n\tif ( mzFade < 0.995 && fract( 52.9829189 * fract( dot( floor( gl_FragCoord.xy ), vec2( 0.06711056, 0.00583715 ) ) ) ) > mzFade ) discard;')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\tfloat mzSkin = 0.0;\n\t#ifdef USE_ROUGHNESSMAP\n\t\tmzSkin = texture2D( roughnessMap, vRoughnessMapUv ).b;\n\t#endif')
       .replace('#include <opaque_fragment>', 'outgoingLight += mzSkin * vec3( 0.2, 0.05, 0.025 ) * ( reflectedLight.indirectDiffuse + reflectedLight.directDiffuse );\n\t#include <opaque_fragment>');
   };
@@ -77,7 +97,14 @@ const _tmp = new Float32Array(PN);
 const _S = new THREE.Vector3(), _T = new THREE.Vector3(), _d = new THREE.Vector3(), _pole = new THREE.Vector3(), _E = new THREE.Vector3(), _u1 = new THREE.Vector3(), _u2 = new THREE.Vector3();
 const _qU = new THREE.Quaternion(), _qF = new THREE.Quaternion(), _qi = new THREE.Quaternion(), DOWN = new THREE.Vector3(0, -1, 0), XAXIS = new THREE.Vector3(1, 0, 0);
 const L_UP = SHOULDER_Y - ELBOW_Y, L_FORE = ELBOW_Y - WRIST_Y + 0.075;
-const { H, SP, CH, HD, AL, FL, AR, FR, LID } = BONE;
+const { H, SP, CH, NK, HD, AL, FL, HL, AR, FR, HR, TL, TR, LID } = BONE;
+// roulade : hauteur (m) à ajouter tout au long du tour pour que le corps reste posé au sol (mesurée sur le maillage déformé)
+const LIFT_FWD = [0.01, 0.131, 0.112, 0.061, -0.022, -0.071, -0.121, -0.168, -0.181, -0.153, 0.056, 0.012];
+const LIFT_BACK = [0.01, 0.05, -0.139, -0.18, -0.168, -0.121, -0.071, -0.022, 0.087, 0.114, 0.124, 0.012];
+const YAXIS = new THREE.Vector3(0, 1, 0);
+const _qH = new THREE.Quaternion(), _qC = new THREE.Quaternion(), _qA = new THREE.Quaternion(), _pC = new THREE.Vector3(), _nb = new THREE.Vector3(), _tg = new THREE.Vector3();
+const smooth01 = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+const wrapPi = (a) => { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; };
 let counter = 0;
 
 /**
@@ -146,7 +173,7 @@ export function createCharacter(ctx, opts = {}) {
   const weights = {}; for (const a of ANIMS) weights[a] = a === 'idle' ? 1 : 0;
   const P = new Float32Array(PN);
   // état partagé avec les poses : assis (recline, steer), déséquilibre (stS, stX, stZ), au sol (lie, lieT, face), relevé (gu)
-  const g = look.gait, st = { recline: 0.3, steer: 0, stS: 0, stX: 0, stZ: -1, lie: null, lieT: 0, face: 'back', gu: 0, grT: 0 };
+  const g = look.gait, st = { recline: 0.3, steer: 0, stS: 0, stX: 0, stZ: -1, lie: null, lieT: 0, face: 'back', gu: 0, grT: 0, rise: 0, rl: 1 };
   let anim = 'idle', after = null, speed = 0, vSmooth = 0, phi = g.phase, t = g.phase * 3, acc = 0, frame = id, first = true;
   let wheel = null, steer = 0;
   // plané (contrat v7) : voile créée à la demande (premier 'glide'), inclinaison latérale st.bank lissée
@@ -158,6 +185,12 @@ export function createCharacter(ctx, opts = {}) {
     sail.mesh.visible = false;
     group.add(sail.mesh);
   }
+  // couche de visée (missions d'agent) : consignes, puis valeurs lissées
+  const aim = { w: 0, hold: 0, pitch: 0, twist: 0, two: true, long: 0, reload: -1, moving: false, fwd: 1, side: 0 };
+  let aw = 0, hw = 0, aPitch = 0, aTwist = 0, aLong = 0, aTwo = 1, rel = 0, relK = 0, hipYaw = 0, back = false, dirS = 1, kick = 0, kickV = 0;
+  const fl = { t: 1, x: 0, z: 0, k: 0 };
+  let rise = 0, rollBack = false, fadeMat = null, fadeK = 1;
+  const fadeU = { value: 1 };
   let lastYaw = null, yawRate = 0, lean = 0, pitchLean = 0, lastV = 0;
   let blinkT = 1 + (g.phase % 3), blink = 0, lodT = (id % 10) * 0.03;
   // chute / position au sol : down = 0 debout .. 1 couché (orientation qDown autour du bassin)
@@ -191,6 +224,89 @@ export function createCharacter(ctx, opts = {}) {
     bones[A].quaternion.slerp(_qU, w); bones[F].quaternion.slerp(_qF, w);
   }
 
+  /** Couche de visée, avant l'écriture des os : buste, tête, sursaut. */
+  function aimTorso() {
+    if (aw > 0.003) {
+      // tangage réparti du bassin à la tête ; l'épaule droite recule, la tête reste dans l'axe
+      const tp = aPitch * aw, bl = aw * (1 - 0.35 * aLong);
+      P[SP * 3] += tp * 0.16; P[CH * 3] += tp * 0.26; P[NK * 3] += tp * 0.22; P[HD * 3] += tp * 0.28;
+      P[CH * 3 + 1] += -0.2 * bl; P[NK * 3 + 1] = P[NK * 3 + 1] * (1 - aw) + 0.1 * bl; P[HD * 3 + 1] = P[HD * 3 + 1] * (1 - aw) + 0.12 * bl;
+      P[HD * 3 + 2] = P[HD * 3 + 2] * (1 - aw) + 0.05 * aw;
+    }
+    if (hw > 0.003) { // outil à la taille : on regarde devant soi, pas son téléphone
+      const k = hw * (1 - aw) * Math.min(1, weights.idle + weights.walk);
+      P[NK * 3] += (0.05 - P[NK * 3]) * k; P[HD * 3] += (0.02 - P[HD * 3]) * k; P[HD * 3 + 1] *= 1 - 0.7 * k;
+    }
+    if (aTwist) { P[SP * 3 + 1] += aTwist * 0.4; P[CH * 3 + 1] += aTwist * 0.6; }
+    if (hipYaw) { P[H * 3 + 1] += hipYaw * 0.5; P[SP * 3 + 1] -= hipYaw * 0.24; P[CH * 3 + 1] -= hipYaw * 0.26; }
+    if (kick) { P[SP * 3] += 0.05 * kick; P[CH * 3] += 0.07 * kick; P[HD * 3] -= 0.05 * kick; }
+    if (fl.t < 0.25) {
+      const u = fl.t / 0.25, a = fl.k * (u < 0.16 ? u / 0.16 : (1 - (u - 0.16) / 0.84) ** 2);
+      P[H * 3] += a * 0.14 * fl.z; P[SP * 3] += a * 0.3 * fl.z; P[CH * 3] += a * 0.24 * fl.z; P[NK * 3] -= a * 0.3 * fl.z;
+      P[SP * 3 + 2] -= a * 0.26 * fl.x; P[CH * 3 + 2] -= a * 0.2 * fl.x; P[HD * 3 + 2] += a * 0.2 * fl.x; P[DY] -= a * 0.035;
+    }
+  }
+  /** Bras `side` vers le point _tg (repère du squelette) : deux segments, coude vers le bas et l'extérieur ; w = poids. */
+  function reach(side, w, out) {
+    const A = side < 0 ? AL : AR, F = side < 0 ? FL : FR, W = side < 0 ? HL : HR;
+    _S.set(rest[A][0], rest[A][1], rest[A][2]).applyQuaternion(_qC).add(_pC);
+    _d.subVectors(_tg, _S);
+    const D = Math.min(L_UP + L_FORE - 0.004, Math.max(0.14, _d.length()));
+    _d.normalize();
+    const a = (L_UP * L_UP - L_FORE * L_FORE + D * D) / (2 * D), h = Math.sqrt(Math.max(0, L_UP * L_UP - a * a));
+    _pole.set(side * out, -1, 0.2); _pole.addScaledVector(_d, -_pole.dot(_d)).normalize();
+    _E.copy(_S).addScaledVector(_d, a).addScaledVector(_pole, h);
+    _u1.subVectors(_E, _S).normalize();
+    _u2.copy(_S).addScaledVector(_d, D).sub(_E).normalize();
+    _qi.copy(_qC).invert();
+    _u1.applyQuaternion(_qi); _u2.applyQuaternion(_qi);
+    _qU.setFromUnitVectors(DOWN, _u1);
+    _qi.copy(_qU).invert(); _u2.applyQuaternion(_qi);
+    _qF.setFromUnitVectors(DOWN, _u2);
+    bones[A].quaternion.slerp(_qU, w); bones[F].quaternion.slerp(_qF, w);
+    _qi.identity(); bones[W].quaternion.slerp(_qi, w);
+  }
+  /** Couche de visée, après l'écriture des os : jambes orientées dans le sens de la marche, puis mains sur l'outil. */
+  function aimLimbs() {
+    if (hipYaw) { _qi.setFromAxisAngle(YAXIS, hipYaw * 0.5); bones[TL].quaternion.premultiply(_qi); bones[TR].quaternion.premultiply(_qi); }
+    if (hw < 0.004) return;
+    // poitrine dans le repère du squelette, base du cou
+    _qH.copy(bones[H].quaternion); _pC.copy(bones[H].position);
+    _nb.set(rest[SP][0], rest[SP][1], rest[SP][2]).applyQuaternion(_qH); _pC.add(_nb);
+    _qH.multiply(bones[SP].quaternion);
+    _nb.set(rest[CH][0], rest[CH][1], rest[CH][2]).applyQuaternion(_qH); _pC.add(_nb);
+    _qC.copy(_qH).multiply(bones[CH].quaternion);
+    _nb.set(0, armOff, 0).applyQuaternion(_qC).add(_pC);
+    _qA.setFromAxisAngle(XAXIS, aPitch);
+    const run = weights.run + weights.flee, walk = weights.walk + weights.aimwalk + weights.crouchwalk;
+    const bobY = (0.022 * run + 0.007 * walk) * Math.cos(2 * phi) * (1 - 0.7 * aw), bobX = (0.035 * run + 0.01 * walk) * Math.sin(phi) * (1 - 0.8 * aw);
+    const L = aLong, r = rel, br = Math.sin(t * 1.6 + g.phase) * 0.004;
+    for (let side = 1; side >= -1; side -= 2) {
+      if (side < 0 && aTwo < 0.01) break;
+      const R = side > 0;
+      // visée : outil court à bout de bras sous les yeux, outil long crosse à l'épaule
+      if (R) _tg.set(0.075 + 0.05 * L, -0.015 - 0.085 * L, -0.5 + 0.24 * L); else _tg.set(0.045 + 0.065 * L, -0.055 - 0.055 * L, -0.485 + 0.105 * L);
+      _tg.x += bobX; _tg.y += bobY + br + 0.02 * kick; _tg.z += 0.075 * kick;
+      _tg.applyQuaternion(_qA);
+      // repos : outil à la taille, pointé devant soi
+      if (R) _d.set(0.13 + 0.03 * L, -0.375 + 0.03 * L, -0.27 + 0.1 * L); else _d.set(0.05 + 0.09 * L, -0.385 + 0.025 * L, -0.3 + 0.01 * L);
+      _d.x += bobX; _d.y += bobY + br; _d.z += 0.05 * kick;
+      _d.lerp(_tg, aw);
+      if (r > 0) { // recharge, à hauteur d'épaule et à droite du corps : visible depuis la caméra d'épaule
+        const u = Math.max(0, Math.min(2.9999, (relK - 0.16) / 0.72 * 3)), f = u - Math.floor(u), turn = (Math.floor(u) + f * f * (3 - 2 * f)) * Math.PI * 2;
+        if (L < 0.5) { // la main gauche tient la clé dorée et fait trois petits tours
+          if (R) _tg.set(0.29, -0.06 + 0.014 * Math.sin(turn), -0.35); else _tg.set(0.175, 0.01 + 0.05 * Math.cos(turn), -0.35 - 0.05 * Math.sin(turn));
+        } else { // outil long : la main gauche va et vient, l'outil se secoue
+          const w = Math.sin(turn * 1.0);
+          if (R) _tg.set(0.27, -0.12 + 0.04 * w, -0.24); else _tg.set(0.2, -0.07 + 0.04 * w, -0.4 + 0.08 * w);
+        }
+        _d.lerp(_tg, r);
+      }
+      _tg.copy(_nb).add(_d);
+      reach(side, R ? hw : hw * aTwo, R ? 0.55 : 0.75 + 0.5 * r);
+    }
+  }
+
   /** Oriente le corps entier autour du bassin (chute, position couchée, relevé). */
   function poseRig(q, px, py, pz) {
     rig.quaternion.copy(q);
@@ -220,21 +336,64 @@ export function createCharacter(ctx, opts = {}) {
     }
     const k = total > 0 ? 1 / total : 0;
     for (let i = 0; i < PN; i++) P[i] *= k;
+    const layer = hw > 0.003 || aw > 0.003 || hipYaw !== 0 || aTwist !== 0 || fl.t < 0.25;
+    if (layer) aimTorso();
     for (let i = 0; i < NB - 1; i++) bones[i].rotation.set(P[i * 3], P[i * 3 + 1], P[i * 3 + 2]);
     bones[0].position.set(rest[0][0] + P[DX], rest[0][1] + P[DY], rest[0][2] + P[DZ]);
     // regard vers l'intérieur du virage
-    if (yawRate) { bones[HD].rotation.y += Math.max(-0.35, Math.min(0.35, yawRate * 0.12)) * (1 - weights.sit); }
+    if (yawRate) { bones[HD].rotation.y += Math.max(-0.35, Math.min(0.35, yawRate * 0.12)) * (1 - weights.sit) * (1 - aw); }
+    if (layer) aimLimbs();
     const ws = Math.min(1, weights.sit + weights.sit_chair);
     if (weights.sit > 0.02 && wheel) { const a3 = P[H * 3] + P[SP * 3] + P[CH * 3], ry = rest[0][1] + P[DY]; armIK(-1, weights.sit, a3, ry); armIK(1, weights.sit, a3, ry); }
     if (down > 0.001) {
       const e = down * down * (3 - 2 * down);
       _qU.identity().slerp(qDown, e);
       poseRig(_qU, rest[0][0] + P[DX], rest[0][1] + P[DY], rest[0][2] + P[DZ]);
+    } else if (st.rl < 1) {
+      // roulade : un tour complet autour du centre du corps en boule, qui redescend au ras du sol puis se relève
+      const u = st.rl, e = u + 0.06 * Math.sin(Math.PI * 2 * u), py = 0.5 - 0.08 * Math.sin(Math.PI * u);
+      _qU.setFromAxisAngle(XAXIS, (rollBack ? 2 : -2) * Math.PI * e);
+      _S.set(0, py, -0.1); _T.copy(_S).applyQuaternion(_qU);
+      rig.quaternion.copy(_qU);
+      const T = rollBack ? LIFT_BACK : LIFT_FWD, x = u * (T.length - 1), i = Math.min(T.length - 2, x | 0);
+      rig.position.set(0, (_S.y - _T.y + T[i] + (T[i + 1] - T[i]) * (x - i)) * scale, (_S.z - _T.z) * scale);
     } else {
       rig.position.set(0, 0, 0);
-      rig.rotation.set(pitchLean * (1 - ws), 0, lean * (1 - ws) + bankS * weights.glide);
+      rig.rotation.set(pitchLean * (1 - ws) * (1 - 0.8 * aw), 0, lean * (1 - ws) * (1 - 0.8 * aw) + bankS * weights.glide);
     }
-    bones[LID].scale.y = 0.2 + 0.8 * Math.max(blink, weights.lying * 0.45);
+    bones[LID].scale.y = 0.2 + 0.8 * Math.max(blink, weights.lying * 0.45, weights.snore, weights.wipe * 0.8);
+  }
+
+  /** Lissages de la couche de visée. */
+  function aimUpdate(dt) {
+    if (fl.t < 0.25) fl.t += dt;
+    if (kick !== 0 || kickV !== 0) { // ressort amorti : recul franc, retour en 0,15 s
+      kickV += (-520 * kick - 34 * kickV) * dt; kick += kickV * dt;
+      if (kick > 1.4) kick = 1.4;
+      if (Math.abs(kick) < 0.004 && Math.abs(kickV) < 0.1) kick = kickV = 0;
+    }
+    const busy = aim.hold > 0 || aim.moving || hw > 0 || hipYaw !== 0 || aTwist !== 0 || aim.twist !== 0;
+    if (!busy) { dirS = 1; back = false; return; }
+    const lie = anim === 'lying' || anim === 'getup' || anim === 'sit' || anim === 'glide' || anim === 'roll', W = lie ? 0 : aim.w, Hd = lie ? 0 : aim.hold;
+    const e = (r) => (first ? 1 : 1 - Math.exp(-r * dt));
+    aw += (W - aw) * e(W > aw ? 18 : 10); if (W === 0 && aw < 0.003) aw = 0;
+    hw += (Hd - hw) * e(anim === 'roll' ? 30 : 12); if (Hd === 0 && hw < 0.003) hw = 0;
+    aPitch += (aim.pitch - aPitch) * e(26); aLong += (aim.long - aLong) * e(10); aTwo += ((aim.two ? 1 : 0) - aTwo) * e(10);
+    aTwist += (aim.twist - aTwist) * e(12); if (aim.twist === 0 && Math.abs(aTwist) < 0.003) aTwist = 0;
+    // recharge : les mains montent sous les yeux, l'une remonte la clé (ou secoue l'outil long), puis tout revient en joue
+    if (aim.reload >= 0) relK = aim.reload;
+    const r = aim.reload >= 0 && aim.reload < 1 ? smooth01(aim.reload / 0.16) * (1 - smooth01((aim.reload - 0.88) / 0.12)) : 0;
+    rel += (r - rel) * e(24); if (r === 0 && rel < 0.003) rel = 0;
+    // jambes : au-delà d'environ 100° on marche à reculons (phase inversée), avec une marge pour ne pas hésiter de côté
+    let want = 0;
+    if (aim.moving && vSmooth > 0.2 && !lie) {
+      const th = Math.atan2(-aim.side, aim.fwd), m = Math.abs(th);
+      if (back ? m < 1.45 : m > 1.85) back = !back;
+      want = back ? wrapPi(th + Math.PI) : th;
+      want = Math.max(-1.5, Math.min(1.5, want));
+    } else if (vSmooth < 0.2) back = false;
+    hipYaw += (want - hipYaw) * e(11); if (want === 0 && Math.abs(hipYaw) < 0.004) hipYaw = 0;
+    dirS += ((back ? -1 : 1) - dirS) * e(14); if (Math.abs(dirS) > 0.98) dirS = Math.sign(dirS);
   }
 
   const api = {
@@ -269,21 +428,24 @@ export function createCharacter(ctx, opts = {}) {
       if (!rd) rd = new Ragdoll();
       rd.start(lx, lz, sp / scale, P, (id * 7919 + (knocks++) * 104729 + Math.round(g.phase * 1000)) | 0);
       ragdoll.active = true; ragdoll.settled = false; ragdoll.air = true; ragdoll.face = rd.face;
+      st.rl = 1; hipYaw = 0;
       anim = 'lying'; after = null; st.gu = 0; down = 1; lean = pitchLean = 0; lastYaw = null; wheel = null;
       first = true; // la pose est recalculée même hors champ au prochain update
       return 'knockdown';
     },
     /**
-     * @param s { anim: 'idle'|'walk'|'run'|'sit'|'jump'|'fall'|'stumble'|'lying'|'getup'|'limp'|'flee'|'cower', speed (m/s),
+     * @param s { anim: 'idle'|'walk'|'run'|'sit'|'jump'|'fall'|'stumble'|'lying'|'getup'|'limp'|'flee'|'cower'
+     *                  |'aim'|'aimwalk'|'crouch'|'crouchwalk'|'roll'|'surrender'|'snore'|'wipe', speed (m/s), rise (0..1, accroupi), back (roulade),
      *            steer (−1..1, assis), recline (rad, assis), wheel: {x, y, z, r} | null (centre du volant, repère du groupe) }
      * Pendant une chute (knock) les changements d'animation sont ignorés ; depuis 'lying', toute autre animation passe
      * d'abord par 'getup'.
      */
     setState(s = {}) {
       if (s.speed != null) speed = Math.abs(s.speed);
-      else if (s.anim) speed = s.anim === 'run' || s.anim === 'flee' ? 5.5 : s.anim === 'walk' ? 1.4 : s.anim === 'limp' ? 0.8 : 0;
+      else if (s.anim) speed = s.anim === 'run' || s.anim === 'flee' ? 5.5 : s.anim === 'walk' || s.anim === 'aimwalk' || s.anim === 'crouchwalk' ? 1.4 : s.anim === 'limp' ? 0.8 : 0;
       if (s.steer != null) steer += (Math.max(-1, Math.min(1, s.steer)) - steer) * 0.25;
       if (s.recline != null) st.recline = s.recline;
+      if (s.rise != null) rise = Math.max(0, Math.min(1, +s.rise || 0));
       if (s.bank != null) bank = Math.max(-0.6, Math.min(0.6, +s.bank || 0));
       if (s.wheel !== undefined) wheel = s.wheel ? { x: s.wheel.x / scale, y: s.wheel.y / scale, z: s.wheel.z / scale, r: (s.wheel.r || 0.175) / scale } : null;
       const a = s.anim;
@@ -294,10 +456,39 @@ export function createCharacter(ctx, opts = {}) {
       if (down > 0.5) { ensureLie(); st.gu = 0; anim = 'getup'; after = a; return; } // on ne se téléporte pas debout
       if (a === 'stumble') { st.stS = 0; st.stX = 0; st.stZ = -1; }
       if (a === 'grab') st.grT = 0;
+      if (a === 'roll') { st.rl = 0; rollBack = !!s.back; lean = pitchLean = 0; }
       if (a === 'glide') ensureSail(); else bank = 0;
       anim = a;
     },
     setShadow(on) { castShadow = !!on; if (meshes.full) meshes.full.castShadow = castShadow; if (sail) sail.mesh.castShadow = castShadow && ctx?.quality !== 'low'; },
+    /** Couche de visée : voir l'en-tête du fichier. Appelée à chaque image, ne garde pas l'objet reçu. */
+    setAim(o) {
+      if (!o) { aim.w = aim.hold = 0; aim.moving = false; aim.twist = 0; aim.reload = -1; return; }
+      if (o.w != null) { aim.w = Math.max(0, Math.min(1, +o.w || 0)); if (o.hold == null) aim.hold = aim.w; }
+      if (o.hold != null) aim.hold = Math.max(aim.w, Math.min(1, +o.hold || 0));
+      if (Number.isFinite(o.pitch)) aim.pitch = Math.max(-1.2, Math.min(1.2, o.pitch));
+      if (Number.isFinite(o.twist)) aim.twist = Math.max(-0.9, Math.min(0.9, o.twist));
+      if (o.two != null) aim.two = !!o.two;
+      if (o.long != null) aim.long = Math.max(0, Math.min(1, +o.long || 0));
+      if (o.reload !== undefined) aim.reload = o.reload == null ? -1 : +o.reload;
+      if (o.move !== undefined) { aim.moving = !!o.move && Math.abs(o.move.fwd) + Math.abs(o.move.side) > 0.08; if (aim.moving) { aim.fwd = o.move.fwd; aim.side = o.move.side; } }
+    },
+    /** poids lissé de la visée (0 : bras libres ou outil à la taille, 1 : en joue) */
+    get aimWeight() { return aw; },
+    /** Recul des bras (0..1), à chaque tir. */
+    recoil(k = 0.6) { kickV += 26 * Math.max(0, Math.min(1.5, k)); },
+    /** Sursaut du buste (0,25 s) : lx, lz = sens de la poussée dans le repère du personnage (avant = −z), k 0..1. */
+    flinch(lx = 0, lz = 1, k = 0.6) { const l = Math.hypot(lx, lz) || 1; fl.x = lx / l; fl.z = lz / l; fl.k = Math.max(0, Math.min(1, k)); fl.t = 0; },
+    /** Debout tout de suite : annule chute, position au sol, relevé et roulade, sans fondu. */
+    stand() { anim = 'idle'; after = null; speed = 0; st.gu = 0; st.rl = 1; hipYaw = 0; fl.t = 1; api.snap(); first = true; },
+    /** Fondu tramé 0..1 (1 = opaque) quand la caméra touche presque le personnage. */
+    setFade(k) {
+      k = Math.max(0, Math.min(1, k));
+      if (k === fadeK) return;
+      fadeK = k; fadeU.value = k;
+      const m = k >= 0.995 ? getMaterial() : fadeMat || (fadeMat = buildMaterial(fadeU));
+      for (const kind of ['full', 'lod']) if (meshes[kind] && meshes[kind].material !== m) meshes[kind].material = m;
+    },
     /** Force la pose immédiatement (sans fondu) ; annule une chute en cours. */
     snap() {
       ragdoll.active = ragdoll.settled = ragdoll.air = false;
@@ -351,14 +542,17 @@ export function createCharacter(ctx, opts = {}) {
         if (st.gu >= 1) { st.gu = 0; down = 0; anim = after || 'idle'; after = null; ragdoll.active = ragdoll.settled = false; for (const a of ANIMS) weights[a] = a === 'idle' ? 1 : 0; }
       } else if (down > 0) { down = Math.max(0, down - dt / 0.4); if (down === 0) ragdoll.active = ragdoll.settled = false; }
       if (anim === 'grab') st.grT = Math.min(1, st.grT + dt / 0.75);
+      if (st.rl < 1) { st.rl += dt / ROLL_SEC; if (st.rl >= 1) { st.rl = 1; if (anim === 'roll') { anim = after || 'crouch'; after = null; } } }
+      if (st.rise !== rise) { st.rise += (rise - st.rise) * (1 - Math.exp(-13 * dt)); if (Math.abs(st.rise - rise) < 0.002) st.rise = rise; }
+      aimUpdate(dt);
       if (anim === 'stumble') { st.stS += dt / 1.15; if (st.stS >= 1) { st.stS = 1; anim = after || 'idle'; after = null; } }
-      const k = first ? 1 : 1 - Math.exp(-(special ? 16 : 9) * dt);
+      const k = first ? 1 : 1 - Math.exp(-(anim === 'roll' ? 30 : special || weights.roll > 0.05 ? 16 : 9) * dt);
       for (const a of ANIMS) weights[a] += ((a === anim ? 1 : 0) - weights[a]) * k;
       // vitesse lissée (démarrages / arrêts progressifs) et cadence calée sur la vitesse réelle
       vSmooth += (speed - vSmooth) * (first ? 1 : 1 - Math.exp(-7 * dt));
-      const runW = weights.run + weights.flee, moving = weights.walk + weights.limp + runW;
-      if (moving > 0.01) phi += phaseRate(Math.max(vSmooth / scale, 0.35), runW / moving, g.cadence) * dt;
-      if (phi > 1e4) phi -= Math.PI * 2 * 1000;
+      const runW = weights.run + weights.flee, moving = weights.walk + weights.limp + weights.aimwalk + weights.crouchwalk + runW;
+      if (moving > 0.01) phi += phaseRate(Math.max(vSmooth / scale, 0.35), runW / moving, g.cadence) * dt * dirS;
+      if (phi > 1e4) phi -= Math.PI * 2 * 1000; else if (phi < -1e4) phi += Math.PI * 2 * 1000;
       // inclinaison dans les virages et à l'accélération (déduites du mouvement du groupe)
       const yaw = group.rotation.y;
       if (lastYaw !== null && dt > 0 && down <= 0) {
@@ -380,6 +574,7 @@ export function createCharacter(ctx, opts = {}) {
       group.removeFromParent();
       for (const kind of ['full', 'lod']) if (meshes[kind]) disposeGeometry(meshes[kind].geometry);
       if (sail) { sail.dispose(); sail = null; }
+      fadeMat?.dispose(); fadeMat = null;
       skeleton.dispose();
     },
   };
@@ -390,3 +585,4 @@ export function createCharacter(ctx, opts = {}) {
 
 /** Précharge l'atlas et le matériau (évite un à-coup à la première apparition). */
 export function warmupCharacters() { getMaterial(); }
+export { BONE };

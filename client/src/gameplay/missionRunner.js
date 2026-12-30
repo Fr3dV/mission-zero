@@ -4,6 +4,14 @@
 // Contrat v6 : mission:end est la SEULE source de la carte de fin (un seul par mission, toujours complet :
 // temps, records, reste à parcourir, mission suivante, niveau) ; plus aucun toast d'échec, de refus, d'abandon,
 // de délai ni de niveau ici — la carte et le bandeau de l'interface les remplacent.
+//
+// Missions d'agent (champ `arms`, étapes kind 'combat' ; g.arms = gameplay/arms.js) :
+//  - le matériel est réservé AVANT d'annoncer la mission : si l'arsenal manque ou refuse, rien ne démarre ;
+//  - étape de combat : terrain préparé dès 150 m ; le temps passé dans la zone (rayon + 10 m, à pied) se CUMULE et n'est
+//    jamais remis à zéro ; l'étape est réussie quand holdSec est écoulé ET que les adversaires ont tous rendu leurs bruits ;
+//  - mission:update porte tip (0..1) et tipLabel ; mission:end porte arms : compte rendu, médailles et meilleur résultat ;
+//  - quel que soit le dénouement, cleanup() range l'arsenal (g.arms.end).
+// Sondes : window.__mz.mission(id, { step }) ; en local, ?mission=<id>&step=<n>.
 import { MISSIONS, MISSION_BY_ID, MISSION_TYPES, LEVELS, levelForMissionsDone, missionLegLengths } from '@shared/missions.js';
 import { VEHICLE_BY_ID } from '@shared/catalog.js';
 // exports livrés par d'autres lots : lus par espace de noms, avec repli local s'ils n'existent pas encore
@@ -13,9 +21,11 @@ import { createCharacter } from '../player/index.js';
 import { ICON } from './markers.js';
 import { snapStepToRoad } from './gps.js';
 import { fmtZ } from './text.js';
+const { ENCORE_PAY } = ECO;
 
-const TYPE_ICON = { delivery: ICON.parcel, taxi: ICON.person, race: ICON.clock, tour: ICON.pin, courier: ICON.parcel, convoy: ICON.car, photo: ICON.camera };
-const STEP_ICON = { goto: ICON.flag, checkpoint: ICON.flag, pickup: ICON.person, dropoff: ICON.flag, stop: ICON.wait, photo: ICON.camera };
+const TYPE_ICON = { delivery: ICON.parcel, taxi: ICON.person, race: ICON.clock, tour: ICON.pin, courier: ICON.parcel, convoy: ICON.car, photo: ICON.camera, agent: ICON.target ?? ICON.star };
+const STEP_ICON = { goto: ICON.flag, checkpoint: ICON.flag, pickup: ICON.person, dropoff: ICON.flag, stop: ICON.wait, photo: ICON.camera, combat: ICON.target ?? ICON.star };
+const FIGHT_PREPARE = 150, FIGHT_MARGIN = 10, FAR_LEG = 200; // m : terrain préparé, marge de la zone, étape « loin » (voiture proposée)
 const START_RADIUS = 6;
 /** Rayon de l'anneau de départ où la touche E propose de démarrer la mission (lu aussi par le conseiller). */
 export const START_RING = START_RADIUS + 1.5;
@@ -114,7 +124,7 @@ export function createMissionRunner(g) {
   function status(m) {
     const lv = level();
     const cd = cooldownLeft(m.id);
-    const available = m.level <= lv && cd <= 0;
+    const available = m.level <= lv && (cd <= 0 || !!m.arms); // (une mission d'agent se rejoue aussitôt, à gain réduit)
     // canStart = ce que la carte et le téléphone doivent proposer (« Démarrer ») ; star = mission vedette du jour
     return { mission: m, locked: m.level > lv, cooldownLeft: cd, available, canStart: available && !active, start: resolved[m.id].start, done: g.save.data.count?.[m.id] || 0, fresh: neverDone(m.id), star: m.id === starId(), intro: !!m.intro };
   }
@@ -130,7 +140,7 @@ export function createMissionRunner(g) {
       const st = status(m);
       const p = st.start;
       if (st.locked) list.push({ x: p.x, z: p.z, y: p.y, color: '#8d99ae', icon: ICON.lock, radius: 3.2, beamH: 0, range: 260, iconSize: 1.2, iconY: 3.4 });
-      else if (st.cooldownLeft > 0) list.push({ x: p.x, z: p.z, y: p.y, color: '#8d99ae', icon: ICON.clock, radius: 3.2, beamH: 0, range: 320, iconSize: 1.2, iconY: 3.4 });
+      else if (st.cooldownLeft > 0 && !m.arms) list.push({ x: p.x, z: p.z, y: p.y, color: '#8d99ae', icon: ICON.clock, radius: 3.2, beamH: 0, range: 320, iconSize: 1.2, iconY: 3.4 });
       else {
         const follow = tracked === m.id, hi = follow || advised === m.id;
         const k = { x: p.x, z: p.z, y: p.y, color: MISSION_TYPES[m.type]?.color || '#ffb703', icon: TYPE_ICON[m.type] ?? ICON.mission, radius: 3.6, beamH: follow ? 110 : hi ? 95 : 60, beamR: follow ? 1.3 : hi ? 1.1 : 0.8, range: follow ? 1e5 : hi ? 2600 : 1500, iconSize: 2.3, iconY: 4.6 };
@@ -157,7 +167,9 @@ export function createMissionRunner(g) {
       if (d > START_RING || !g.sameLevel(py, p.y, 4, p.x, p.z)) continue;
       const st = status(m);
       let text, ok = false;
-      if (st.locked) text = `${m.title} — niveau ${m.level} requis (${LEVELS[m.level - 1].title} : ${LEVELS[m.level - 1].missionsDone} missions réussies)`;
+      if (m.arms && !st.locked && ctx.player?.mode === 'vehicle') text = `« ${m.title} » se joue à pied : descendez du véhicule`;
+      else if (st.locked) text = `${m.title} — niveau ${m.level} requis (${LEVELS[m.level - 1].title} : ${LEVELS[m.level - 1].missionsDone} missions réussies)`;
+      else if (m.arms && st.cooldownLeft > 0) { text = `Rejouer « ${m.title} » — ${fmtZ(Math.floor(m.reward * ENCORE_PAY))} (gain entier dans ${fmtTime(st.cooldownLeft)})`; ok = true; }
       else if (st.cooldownLeft > 0) text = `${m.title} — de nouveau disponible dans ${fmtTime(st.cooldownLeft)}`;
       // mission vedette du jour : le gain annoncé est doublé, comme dans l'encart d'objectif, le Carnet et le téléphone
       else { text = `Démarrer « ${m.title} » — ${MISSION_TYPES[m.type]?.label || ''} · ${st.star ? `${fmtZ(m.reward * 2)} (vedette ×2)` : fmtZ(m.reward)}`; ok = true; }
@@ -176,7 +188,7 @@ export function createMissionRunner(g) {
       const why = g.guard?.('mission', id);
       if (why) { g.toast(why, 'error'); return false; }
       if (st.locked) { const l = LEVELS[m.level - 1]; g.toast(`« ${m.title} » est réservée au rang ${l.title} (${l.missionsDone} missions réussies).`, 'error'); return false; }
-      if (st.cooldownLeft > 0) { g.toast(`« ${m.title} » sera disponible dans ${fmtTime(st.cooldownLeft)}.`, 'info'); return false; }
+      if (st.cooldownLeft > 0 && !m.arms) { g.toast(`« ${m.title} » sera disponible dans ${fmtTime(st.cooldownLeft)}.`, 'info'); return false; }
       const p = g.playerPos();
       if (!within(p, st.start, START_RADIUS + 2)) {
         // trop loin : on guide jusqu'au départ, la mission démarrera à l'arrivée
@@ -191,18 +203,30 @@ export function createMissionRunner(g) {
         return true;
       }
     }
+    // mission d'agent : le matériel d'abord (B8). Sans lui, rien n'est annoncé, ni au joueur, ni au serveur
+    if (m.arms) {
+      let why = 'Matériel d\'agent indisponible : réessayez plus tard.';
+      try { if (g.arms) why = g.arms.canBegin(m); } catch (e) { console.warn('[gameplay] matériel d\'agent', e); }
+      if (why) { g.toast(why, 'error'); return false; }
+    }
     if (tracked) g.nav.clear('track');
     tracked = null;
     const r = resolved[id];
     active = {
-      def: m, steps: r.steps, phase: 'active', stepIndex: 0, done: new Set(),
+      def: m, pay: m.arms && st.cooldownLeft > 0 ? Math.floor(m.reward * ENCORE_PAY) : m.reward, steps: r.steps, phase: 'active', stepIndex: 0, done: new Set(),
       t0: performance.now(), elapsed: 0,
       timeLeft: typeof m.timeLimitSec === 'number' ? m.timeLimitSec : m.legTimeSec ? r.steps[0].legTimeSec : null,
       damage: 0, crashSum: 0, damageBase: null, hold: 0, vehicle: null, passenger: null, aboard: false,
       text: '', distance: 0, reportT: 0,
       sport: false, // catégorie de record : Sport dès qu'un modèle Sport a été conduit pendant la mission (comme le serveur)
-      levelBefore: level(), doneBefore: missionsDone(),
+      levelBefore: level(), doneBefore: missionsDone(), fight: null,
     };
+    if (m.arms) {
+      let ok = false;
+      try { ok = g.arms.begin(m, active) !== false; } catch (e) { console.error('[gameplay] matériel d\'agent', e); }
+      if (!ok) { active = null; g.toast('Matériel d\'agent indisponible : réessayez plus tard.', 'error'); refreshStartMarkers(); return false; }
+      if (Math.hypot(r.steps[0].x - r.start.x, r.steps[0].z - r.start.z) > FAR_LEG) g.carNear?.();
+    }
     // véhicule fourni (convoyage, voiturier)
     if (m.vehicle?.provided && ctx.vehicles?.spawn) {
       const sp = g.lanePoint(r.start.x, r.start.z, 7, r.start.ele);
@@ -229,7 +253,7 @@ export function createMissionRunner(g) {
     bus.emit('intent:missionStart', { id });
     bus.emit('mission:start', { id, mission: m });
     ctx.audio?.play?.('missionStart');
-    g.toast(`${m.giver?.name ? m.giver.name + ' : ' : ''}${m.description}`, 'info');
+    if (!m.arms) g.toast(`${m.giver?.name ? m.giver.name + ' : ' : ''}${m.description}`, 'info'); // (mission d'agent : Colette parle à la radio, une phrase à la fois)
     refreshStartMarkers();
     g.advisor?.poke?.();
     lastObjectiveSig = '';
@@ -254,7 +278,7 @@ export function createMissionRunner(g) {
     const stepIndex = a.def.anyOrder ? a.done.size : a.stepIndex;
     const step = currentTargets()[0] || a.steps[stepCount - 1];
     return {
-      id: a.def.id, title: a.def.title, type: a.def.type, reward: a.def.reward, giver: a.def.giver,
+      id: a.def.id, title: a.def.title, type: a.def.type, reward: a.pay, giver: a.def.giver,
       phase: a.phase, stepIndex, stepCount, step: step ? { label: step.label, kind: step.kind, x: step.x, z: step.z, y: step.y, radius: step.radius } : null,
       text: a.text, timeLeft: a.timeLeft, elapsed: a.elapsed, distance: a.distance,
       damage: a.def.maxDamage != null ? a.damage : null, maxDamage: a.def.maxDamage ?? null,
@@ -282,9 +306,12 @@ export function createMissionRunner(g) {
     // mise à jour en place de store.mission (sans store:change à chaque tick), + événement dédié
     if (store.mission && store.mission.id === s.id) Object.assign(store.mission, s); else store.set({ mission: s });
     const rec = recordsFor(s.id, classNow(active));
+    const f = active.fight; // étape de combat : jauge des bruits rendus
     bus.emit('mission:update', {
+      tip: f ? f.tip : undefined, tipLabel: active.def.arms ? 'Bruits rendus' : undefined,
       mission: s, step: s.step, stepIndex: s.stepIndex, stepCount: s.stepCount, text: s.text, timeLeft: s.timeLeft, distance: s.distance, damage: s.damage, maxDamage: s.maxDamage,
-      eyebrow: 'Mission', elapsed: s.elapsed, reward: s.reward, rival: rec.rival, mine: rec.mine,
+      eyebrow: 'Mission', elapsed: active.def.arms ? undefined : s.elapsed, // (pas de chrono en combat : rien ne presse)
+      reward: s.reward, rival: rec.rival, mine: rec.mine,
     });
   }
 
@@ -317,12 +344,13 @@ export function createMissionRunner(g) {
       try { g.estate?.bringPersonalCar?.(); } catch (e) { console.warn('[gameplay] voiture personnelle', e); }
     }
   }
-  function cleanup(removeVehicleDelay = 0) {
+  function cleanup(removeVehicleDelay = 0, outcome = 'aborted') {
     const a = active;
     if (!a) return;
     if (a.passenger) { const c = a.passenger; setTimeout(() => { try { c.group.removeFromParent(); c.dispose?.(); } catch { /* déjà retiré */ } }, a.aboard ? 0 : 5000); if (a.aboard) c.group.visible = false; }
     if (a.vehicle) retireVehicle(a.vehicle, removeVehicleDelay);
     active = null;
+    if (a.def.arms) { try { g.arms?.end?.(outcome); } catch (e) { console.error('[gameplay] rangement de l\'arsenal', e); } }
     markers.clear('objective');
     g.nav.clear('mission');
     store.set({ mission: null });
@@ -380,16 +408,21 @@ export function createMissionRunner(g) {
     const sec = fin(r.sec) ? r.sec : round1(a.elapsed);
     const cls = r.cls === 's' || r.cls === 'v' ? r.cls : a.sport ? 's' : 'v';
     // compteur de missions après ce dénouement : celui du serveur, sinon le compteur connu (+1 s'il n'a pas encore bougé)
-    const done = fin(r.done) ? r.done : missionsDone() + (ok && missionsDone() === a.doneBefore ? 1 : 0);
+    const done = fin(r.done) ? r.done : missionsDone() + (ok && !r.encore && missionsDone() === a.doneBefore ? 1 : 0);
     const before = a.levelBefore;
-    if (ok) {
+    if (ok && !r.encore) {
       const d = g.save.data;
       d.done = (d.done || 0) + 1;
       d.last = { ...(d.last || {}), [id]: Date.now() };
       d.count = { ...(d.count || {}), [id]: (d.count?.[id] || 0) + 1 };
       g.save.write();
     }
-    cleanup(outcome === 'aborted' || outcome === 'refused' ? 0 : 2.5);
+    // compte rendu d'agent : lu avant le rangement ; le meilleur résultat gardé se lit après (écrit par g.arms.end)
+    let arms = null;
+    if (def.arms) { try { arms = g.arms?.report?.() || null; } catch { arms = null; } }
+    cleanup(outcome === 'aborted' || outcome === 'refused' ? 0 : 2.5, outcome);
+    if (arms) arms.best = g.save.data.arms?.[id] || null;
+    if (ok && def.arms) g.carNear?.();
     // « Recommencer » n'a de sens que si la mission peut repartir tout de suite
     const retry = !ok && r.code !== 'locked' && r.code !== 'cooldown' && def.level <= levelForMissionsDone(done) && cooldownLeft(id) <= 0;
     // suivante : jamais la mission qui vient de finir (son cooldown n'est pas encore dans store.me)
@@ -398,15 +431,31 @@ export function createMissionRunner(g) {
     bus.emit('mission:end', {
       id, title: def.title, type: def.type, outcome, reason: r.reason || '', code: r.code || null, reward: ok ? (fin(r.reward) ? r.reward : def.reward) : 0,
       sec, cls, best: fin(r.best) ? r.best : null, pb: !!r.pb, rank: r.rank || 0, prev: r.prev || null, roomBest: r.roomBest || null, first: r.first || 0, star: r.star || 0,
-      remain, next, retry, level: levelInfo(done), air: !!r.air,
+      remain, next, retry, level: levelInfo(done), air: !!r.air, arms, encore: !!r.encore, again: ok && def.arms ? Math.floor(def.reward * ENCORE_PAY) : 0,
     });
     // un abandon est un choix du joueur : pas de jingle d'échec (la carte « Mission abandonnée » suffit)
     if (ok) ctx.audio?.play?.('missionSuccess'); else if (outcome !== 'aborted') ctx.audio?.play?.('missionFail');
     if (!ok) return;
+    if (def.arms) again = { id, from: performance.now() + 700, until: performance.now() + AGAIN_MS };
     const lv = levelForMissionsDone(done);
     if (fin(r.done)) { if (lv > before) announceLevel(lv); else refreshStartMarkers(); }
     // repli (serveur sans `done`) : le compteur arrive avec le profil, on re-vérifie le niveau un peu plus tard
     else setTimeout(() => { const after = Math.max(lv, level()); if (after > before) announceLevel(after); else refreshStartMarkers(); }, 300);
+  }
+  // « E : Rejouer » de la carte de fin d'une mission d'agent : retour au départ derrière un voile, et c'est reparti
+  const AGAIN_MS = 25000; // garde-fou : l'offre suit en fait la carte (agent:card)
+  let again = null;
+  bus.on('agent:card', (e) => { if (again && e?.on === false) again.until = Math.min(again.until, performance.now() + 250); }); // carte repliée : E redevient l'action ordinaire
+  function replay() {
+    const k = again, player = ctx.player;
+    if (!k || active || performance.now() > k.until || performance.now() < k.from || !player || player.mode === 'vehicle') return false;
+    again = null;
+    const st = resolved[k.id].start, to = resolved[k.id].steps[0];
+    g.veil?.('On recommence !');
+    setTimeout(() => {
+      try { if (!active) { player.teleport(st.x, st.z, Math.atan2(-(to.x - st.x), -(to.z - st.z)), st.y); startMission(k.id, { silent: true }); } } catch (e) { console.warn('[gameplay] rejouer', e); } finally { g.unveil?.(); }
+    }, 380);
+    return true;
   }
   /** Échec local (chrono, dégâts, véhicule perdu) ou abandon : `reason` est un texte court, en minuscules, affichable tel quel. */
   function fail(reason, outcome = 'failed', code = null) {
@@ -426,6 +475,8 @@ export function createMissionRunner(g) {
     a.phase = 'reporting';
     a.reportT = 0;
     a.text = 'Mission accomplie !';
+    a.fight = null;
+    if (a.def.arms) { try { g.arms?.stow?.(); } catch { /* rangé par cleanup */ } }
     a.timeLeft = null;
     a.levelBefore = level(); a.doneBefore = missionsDone();
     markers.clear('objective');
@@ -458,7 +509,7 @@ export function createMissionRunner(g) {
   // ---------------------------------------------------------------- boucle
   function stepDone(i) {
     const a = active, s = a.steps[i], m = a.def;
-    a.hold = 0;
+    a.hold = 0; a.fight = null;
     // (pas de toast « … monte à bord » : son bip tombait sur le ding d'étape, et le suivi affiche déjà « Le client monte… »)
     if (s.kind === 'pickup' && a.passenger) { a.aboard = true; a.passenger.group.visible = false; }
     if (s.kind === 'dropoff' && a.passenger) {
@@ -478,19 +529,51 @@ export function createMissionRunner(g) {
     if (remaining <= 0) { complete(); return; }
     if (m.legTimeSec) a.timeLeft = currentTargets()[0].legTimeSec;
     if (m.anyOrder) g.toast(`${s.label} : livré ! Encore ${remaining}.`, 'success');
+    // mission d'agent : la suite est loin ? la voiture du joueur attend au bord de la chaussée la plus proche
+    if (m.arms) { const nx = currentTargets()[0], q = g.playerPos(); if (nx && Math.hypot(nx.x - q.x, nx.z - q.z) > FAR_LEG) { g.carNear?.(); g.toast('Votre voiture vous attend au bord de la rue.', 'info'); } }
     lastObjectiveSig = '';
     store.set({ mission: publicState() });
   }
 
+  // ---------------------------------------------------------------- étape de combat
+  const FIGHT = { tip: 0, begun: false, done: false, near: false };
+  /** Fait vivre l'étape de combat s (index i) à la distance d ; rend le texte du suivi, ou null si l'étape vient de finir. */
+  function fightStep(a, s, i, d, p, inVehicle, dt) {
+    a.fight = FIGHT;
+    if (d <= FIGHT_PREPARE) g.arms.startStep(i, s);
+    const st = g.arms.stepState(i), near = d <= s.radius + FIGHT_MARGIN && g.sameLevel(p.y, s.y, 9, s.x, s.z);
+    FIGHT.tip = st.tip; FIGHT.begun = !!st.begun; FIGHT.done = !!st.done; FIGHT.near = near;
+    if (near && !inVehicle) a.hold += dt; // cumulé : sortir puis revenir ne fait rien perdre
+    if (st.done && a.hold >= (s.holdSec || 0)) { stepDone(i); return null; }
+    if (inVehicle && d <= s.radius + 60) return 'Descendez du véhicule';
+    if (st.begun && !near && !st.done) return 'Revenez dans la zone';
+    return st.begun ? st.text : s.label;
+  }
+  /** Étape ordinaire suivie d'un combat : son terrain se monte d'avance, une fois le joueur loin du précédent. */
+  function prepareNext(a, p) {
+    const n = a.steps[a.stepIndex + 1], b = a.steps[a.stepIndex - 1];
+    if (n?.kind !== 'combat' || Math.hypot(n.x - p.x, n.z - p.z) > FIGHT_PREPARE) return;
+    if (b?.kind === 'combat' && Math.hypot(b.x - p.x, b.z - p.z) < b.radius + 30) return;
+    g.arms.startStep(a.stepIndex + 1, n);
+  }
+
   function refreshObjective(targets, vehicleHint) {
     const a = active;
+    // combat engagé, joueur dans la zone : ni colonne au milieu de l'image, ni disque au sol (large de 80 m, il a l'air d'un bassin)
+    if (a.fight?.begun && a.fight.near) {
+      const sig = 'combat:' + a.stepIndex;
+      if (sig === lastObjectiveSig) return;
+      lastObjectiveSig = sig;
+      markers.clear('objective');
+      return;
+    }
     const sig = targets.map((s) => a.steps.indexOf(s)).join(',') + '|' + (vehicleHint ? `${Math.round(vehicleHint.x / 3)}:${Math.round(vehicleHint.z / 3)}` : '');
     if (sig === lastObjectiveSig) return;
     lastObjectiveSig = sig;
-    const list = targets.map((s) => ({ x: s.x, z: s.z, y: s.y, color: OBJECTIVE_COLOR, icon: STEP_ICON[s.kind] ?? ICON.flag, radius: s.radius, beamH: 120, beamR: 1.4, range: 1e5, iconSize: 2.6, iconY: 5.5 }));
+    const list = targets.map((s) => ({ x: s.x, z: s.z, y: s.y, color: OBJECTIVE_COLOR, icon: STEP_ICON[s.kind] ?? ICON.flag, radius: s.kind === 'combat' ? 5 : s.radius, beamH: 120, beamR: 1.4, range: 1e5, iconSize: 2.6, iconY: 5.5 }));
     if (!a.def.anyOrder) {
       const next = a.steps[a.stepIndex + 1];
-      if (next) list.push({ x: next.x, z: next.z, y: next.y, color: '#ffffff', icon: null, radius: next.radius * 0.8, beamH: 35, beamR: 0.5, range: 900 });
+      if (next) list.push({ x: next.x, z: next.z, y: next.y, color: '#ffffff', icon: null, radius: next.kind === 'combat' ? 4 : next.radius * 0.8, beamH: 35, beamR: 0.5, range: 900 });
     }
     if (vehicleHint) list.push({ x: vehicleHint.x, z: vehicleHint.z, y: vehicleHint.y, color: '#c77dff', icon: ICON.car, radius: 0, beamH: 45, beamR: 0.6, range: 1e5, iconSize: 2, iconY: 4.2 });
     markers.set('objective', list);
@@ -504,7 +587,8 @@ export function createMissionRunner(g) {
     // mission suivie : démarrage automatique à l'arrivée au départ (un refus arrête le suivi au lieu d'insister)
     if (!active && tracked) {
       const st = resolved[tracked].start;
-      if (within(p, st, START_RADIUS) && !startMission(tracked)) untrack();
+      // (mission d'agent : arrivé en voiture, on attend que le joueur descende)
+      if (within(p, st, START_RADIUS) && !(MISSION_BY_ID[tracked]?.arms && player?.mode === 'vehicle') && !startMission(tracked)) untrack();
     }
     const a = active;
     if (!a) return;
@@ -559,7 +643,10 @@ export function createMissionRunner(g) {
     let nearest = null, nd = Infinity;
     for (const s of targets) { const d = Math.hypot(s.x - p.x, s.z - p.z); if (d < nd) { nd = d; nearest = s; } }
     let text = nearest ? nearest.label : '';
-    if (nearest && nd <= nearest.radius && g.sameLevel(p.y, nearest.y, 6, nearest.x, nearest.z)) {
+    if (nearest && nearest.kind === 'combat') {
+      text = fightStep(a, nearest, a.steps.indexOf(nearest), nd, p, inVehicle, dt);
+      if (text === null) { if (!active || active.phase !== 'active') return; text = currentTargets()[0]?.label || ''; }
+    } else if (nearest && nd <= nearest.radius && g.sameLevel(p.y, nearest.y, 6, nearest.x, nearest.z)) {
       const s = nearest, i = a.steps.indexOf(s);
       let ok = true, need = s.holdSec || 0;
       if (s.kind === 'photo') {
@@ -580,13 +667,14 @@ export function createMissionRunner(g) {
       a.hold = 0;
       if (!vehicleOk) text = vehicleMsg;
     }
+    if (m.arms && !a.fight) prepareNext(a, p);
     a.text = text;
     // distance annoncée dans le suivi : ce qu'il reste du ruban GPS quand il mène à cette étape (la même mesure que
     // l'encart d'objectif — par la route, pas à vol d'oiseau), jamais moins que le vol d'oiseau ; sans itinéraire : vol d'oiseau
     const tgt = vehicleHint || nearest, air = vehicleHint ? Math.hypot(vehicleHint.x - p.x, vehicleHint.z - p.z) : nd === Infinity ? 0 : nd;
     const nv = g.nav, nd2 = nv.dest;
     const routed = !!tgt && !!nd2 && nd2.source === 'mission' && !!nv.path && fin(nv.left) && Math.hypot(nd2.x - tgt.x, nd2.z - tgt.z) < 2;
-    a.distance = routed ? Math.max(air, nv.left) : air;
+    a.distance = a.fight?.begun && nd <= nearest.radius + FIGHT_MARGIN ? 0 : routed ? Math.max(air, nv.left) : air;
 
     // --- marqueurs, GPS et HUD (~4 fois/s) ---
     hudT += dt;
@@ -595,7 +683,8 @@ export function createMissionRunner(g) {
       const t2 = currentTargets();
       refreshObjective(t2, vehicleHint);
       const dest = vehicleHint ? { x: vehicleHint.x, z: vehicleHint.z, label: vehicleMsg, ele: g.eleOf(vehicleHint.x, vehicleHint.z, vehicleHint.y) } : nearestOf(t2, p);
-      if (dest) g.nav.set(dest.x, dest.z, dest.label, 'mission', dest.ele);
+      if (a.fight?.begun && nd <= (nearest?.radius || 0) + 30) g.nav.clear('mission'); // au combat, pas de ruban
+      else if (dest) g.nav.set(dest.x, dest.z, dest.label, 'mission', dest.ele);
       emitUpdate();
     }
   }
@@ -623,13 +712,37 @@ export function createMissionRunner(g) {
   // premier profil reçu : le niveau de départ n'est pas une « montée de niveau »
   bus.on('net:welcome', () => { announced = Math.max(announced, level()); });
 
+  // une course ou un Chiche ne se glisse pas dans une mission d'agent
+  g.guards?.push((what) => (active?.def.arms && (what === 'job' || what === 'dare') ? 'Terminez d\'abord votre mission d\'agent.' : null));
+
+  // ---------------------------------------------------------------- sondes de mise au point
+  /** Démarre la mission `id` (niveau et attente ignorés ici ; le serveur garde le dernier mot) à l'étape `step`, joueur posé sur place. */
+  function probe(id, { step = 0 } = {}) {
+    const r = resolved[id];
+    if (!r) return Object.keys(resolved);
+    if (active) fail('abandon', 'aborted', 'abort');
+    const s = r.steps[Math.max(0, Math.min(r.steps.length - 1, step | 0))], from = s.cp || [r.start.x, r.start.z];
+    try { ctx.player?.exitVehicle?.(true); } catch { /* à pied */ }
+    ctx.player?.teleport?.(from[0], from[1], Math.atan2(-(s.x - from[0]), -(s.z - from[1])));
+    if (!startMission(id, { force: true }) || !active) return false; // (hors ligne, un refus tombe dans l'instant)
+    active.stepIndex = r.steps.indexOf(s); lastObjectiveSig = ''; store.set({ mission: publicState() });
+    return true;
+  }
+  let auto = null;
+  if (typeof window !== 'undefined') {
+    (window.__mz ||= {}).mission = probe;
+    const q = ctx.params, host = location.hostname;
+    if (q?.get?.('mission') && (host === 'localhost' || host === '127.0.0.1')) auto = { id: q.get('mission'), step: +q.get('step') || 0, t: 0 };
+  }
+  bus.on('net:welcome', () => { if (auto) auto.t = (ctx.time || 0) + 1.5; });
+
   refreshStartMarkers();
   // les cooldowns se terminent sans événement : rafraîchissement périodique des marqueurs de départ
   let slowT = 0;
   return {
-    update(dt) { update(dt); slowT += dt; if (slowT > 5) { slowT = 0; if (!active) refreshStartMarkers(); } },
+    update(dt) { update(dt); if (auto?.t && ctx.time > auto.t) { const x = auto; auto = null; probe(x.id, x); } slowT += dt; if (slowT > 5) { slowT = 0; if (!active) refreshStartMarkers(); } },
     collect, startMission, abortMission, untrack, getAvailableMissions, getMissionStates, refreshStartMarkers,
-    level, missionsDone, cooldownLeft, neverDone, starId, levelInfo, resolved,
+    replay, level, missionsDone, cooldownLeft, neverDone, starId, levelInfo, resolved,
     get active() { return active; },
     get tracked() { return tracked; },
   };

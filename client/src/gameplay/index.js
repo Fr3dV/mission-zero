@@ -9,6 +9,7 @@
 // Boucle fun (contrat v6) — organisation interne. Chaque sous-module est une fabrique createXxx(g) rangée dans
 // g.<nom> par use() et mise à jour chaque image dans l'ordre d'enregistrement. L'objet `g` porte l'API interne :
 //   g.missions (missionRunner), g.estate, g.advisor, g.style (figures et combos), g.heat (képis et poursuite),
+//   g.arms (missions d'agent : arsenal, combat ; aussi ctx.arms — voir arms.js, foes.js, arena.js),
 //   g.taxi (taxi libre), g.duty (missions de secours au volant, lot D : duty.js), g.dare (Chiche), g.nav (GPS : set / clear / dest), g.route (itinéraire du joueur : à pied
 //   sans les sens uniques — g.routerFoot —, au volant par g.router), g.touch() (écran tactile : pas de libellé de touche),
 //   g.markers (couches de marqueurs), g.save (sauvegarde locale du compte), g.toast, g.playerPos, lanePoint…
@@ -24,6 +25,7 @@ import { LANDMARKS } from '@shared/landmarks.js';
 import { baseHeightAt, STEP_UP } from '@shared/terrain.js';
 import { createMarkers, ICON } from './markers.js';
 import { createRoadIndex, createRouter, projectOnPath, isDrivable, isStreet, isWalkable } from './gps.js';
+import { footpath } from './footpath.js';
 import { createMissionRunner } from './missionRunner.js';
 import { createEstate } from './estate.js';
 import { createAdvisor } from './advisor.js';
@@ -38,6 +40,9 @@ import { createBelvederes } from './belvederes.js';
 import { createAir } from './air.js';
 import { createCityEvents } from './events.js';
 import { createDepots } from './depots.js';
+import { createArms } from './arms.js';
+import { createFoes } from './foes.js';
+import { createArena } from './arena.js';
 import { COLLECTIBLES, COLLECTIBLE, SPAWN, PLACE, RDV_POINTS } from './places.js';
 import { de, typo } from './text.js';
 
@@ -295,11 +300,42 @@ export function createGameplay(ctx) {
   };
   /** En voiture (ou de loin) : l'itinéraire le plus rapide, qui préfère les voies rapides ; à pied et tout près : le plus court. */
   const routeMetric = (ax, az, bx, bz) => (ctx.player?.mode !== 'vehicle' && Math.hypot(bx - ax, bz - az) < 700 ? 'distance' : 'time');
+  /**
+   * Mission d'agent, à pied, à moins de AGENT_LEG m : tout droit à travers le parc plutôt que par la chaussée qui en fait le
+   * tour — sauf si une rivière (12 m d'eau d'affilée), un immeuble (10 m) ou un monument (6 m d'obstacle) barre le chemin : on
+   * cherche alors un passage à pied (footpath.js). null : itinéraire ordinaire.
+   */
+  const AGENT_LEG = 200;
+  function direct(p, d) {
+    if (d.source !== 'mission' || !missions?.active?.def.arms || !onFoot()) return null;
+    const l = Math.hypot(d.x - p.x, d.z - p.z);
+    if (l > AGENT_LEG || l < 0.5) return null;
+    let wet = 0, wall = 0, solid = 0, shut = false;
+    try {
+      for (let t = 0; t <= l; t += 2) {
+        const x = p.x + ((d.x - p.x) * t) / l, z = p.z + ((d.z - p.z) * t) / l;
+        wet = ctx.world?.isWater?.(x, z) ? wet + 2 : 0; wall = ctx.world?.inBuilding?.(x, z) ? wall + 2 : 0;
+        solid = ctx.collision?.test?.(x, z, 0.4, groundY(x, z) + 1) ? solid + 2 : 0;
+        if (wet >= 12 || wall >= 10 || solid >= 6) { shut = true; break; }
+      }
+      if (shut) {
+        const t0 = performance.now(), way = footpath(p.x, p.z, d.x, d.z, (x, z) => { if (ctx.world?.isWater?.(x, z) || ctx.world?.inBuilding?.(x, z, 0.8)) return NaN; const y = groundY(x, z); return ctx.collision?.test?.(x, z, 0.8, y + 1) ? NaN : y; });
+        if (!way) return null;
+        const path = [way[0]]; let len = 0; // un point tous les 5 m : le ruban suit le relief
+        for (let i = 1; i < way.length; i++) { const [ax, az] = way[i - 1], [bx, bz] = way[i], s = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(s / 5)); len += s; for (let k = 1; k <= n; k++) path.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]); }
+        return len < 480 ? { path, length: len, time: len / 1.6, ms: performance.now() - t0, cutStart: false } : null;
+      }
+    } catch { return null; }
+    // un point tous les 5 m : le ruban suit le relief
+    const n = Math.max(1, Math.ceil(l / 5)), path = [];
+    for (let i = 0; i <= n; i++) path.push([p.x + ((d.x - p.x) * i) / n, p.z + ((d.z - p.z) * i) / n]);
+    return { path, length: l, time: l / 1.6, ms: 0, cutStart: false };
+  }
   function reroute() {
     const d = nav.dest;
     if (!d) return;
     const p = playerPos();
-    const r = route(p.x, p.z, d.x, d.z, { metric: routeMetric(p.x, p.z, d.x, d.z), fromEle: eleOf(p.x, p.z, p.y), toEle: d.ele });
+    const r = direct(p, d) || route(p.x, p.z, d.x, d.z, { metric: routeMetric(p.x, p.z, d.x, d.z), fromEle: eleOf(p.x, p.z, p.y), toEle: d.ele });
     nav.path = r.path; nav.length = r.length; nav.left = r.length; nav.time = r.time; nav.routedAt = ctx.time; nav.lastMs = r.ms;
     // départ coupé (aucun accès dégagé jusqu'à la chaussée) : le tracé ne part pas du joueur, on retient d'où il a été calculé
     nav.cut = !!r.cutStart; nav.ox = p.x; nav.oz = p.z;
@@ -445,6 +481,8 @@ export function createGameplay(ctx) {
     return m;
   }
   const missions = use('missions', createMissionRunner);
+  // missions d'agent : juste après les missions, dont elles suivent l'étape en cours ; mises à jour par la boucle commune
+  use('arms', (k) => createArms(k, { createFoes, createArena }));
   const estate = use('estate', createEstate);
   const advisor = use('advisor', createAdvisor);
   // lot A : événements de la ville (ctx.cityEvents, créé ici pour que les sous-modules suivants le trouvent ; voir events.js)
@@ -611,11 +649,12 @@ export function createGameplay(ctx) {
     if (!out.length) { try { return g.start?.fallback?.() || null; } catch { return null; } }
     return out[0] || null;
   }
+  // it = { key, text, sub, chip } ; chip : libellé d'une autre touche que E (conseils des missions d'agent)
   function showHint(it) {
     const tactile = touch();
     // au tactile et au volant, le compteur de vitesse de l'interface est affiché : l'invite se range à côté de lui
     const drive = tactile && ctx.player?.mode === 'vehicle';
-    const sig = it ? it.text + '|' + it.sub + (drive ? '|v' : '') : '';
+    const sig = it ? it.text + '|' + it.sub + (drive ? '|v' : '') + (it.chip ? '|' + it.chip : '') + (g.arms?.out ? '|a' : '') : '';
     if (sig === hintSig) return;
     hintSig = sig;
     bus.emit('interact:hint', it ? { text: it.text, sub: it.sub || '', key: it.key ? 'E' : null } : null);
@@ -631,6 +670,8 @@ export function createGameplay(ctx) {
       css.textContent = '.gp-hint{position:absolute;left:50%;bottom:max(25%,180px);transform:translateX(-50%);max-width:min(620px,86vw);padding:10px 16px;border-radius:12px;'
         + 'background:rgba(12,15,22,.78);color:#fff;font:600 15px/1.35 system-ui,sans-serif;text-align:center;text-wrap:balance;pointer-events:none;'
         + 'box-shadow:0 6px 24px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.14);opacity:0;transition:opacity .18s;z-index:4}'
+        // (conseil de mission d'agent : sous le personnage, à la place de la radio de Colette, qui ne parle jamais en même temps)
+        + '.gp-hint.is-agent{bottom:88px;padding:8px 16px}'
         // (centrée par les marges : avec left:50 % la largeur disponible ne serait que la moitié de l'écran)
         + '.gp-hint.is-touch{left:170px;right:170px;transform:none;margin:0 auto;width:fit-content;max-width:620px}'
         + '@media (max-height:579px){.gp-hint .gp-hint-sub{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;line-clamp:1;overflow:hidden}}'
@@ -662,10 +703,15 @@ export function createGameplay(ctx) {
     if (!it) { hintEl.style.opacity = '0'; return; }
     hintEl.classList.toggle('is-touch', tactile);
     hintEl.classList.toggle('is-drive', drive);
+    hintEl.classList.toggle('is-agent', !tactile && !!g.arms?.out);
     hintEl.textContent = '';
     const l1 = document.createElement('div');
     l1.className = 'gp-hint-main';
-    if (it.key) {
+    if (it.chip) {
+      const k = document.createElement('span');
+      k.className = 'gp-hint-key'; k.textContent = it.chip;
+      l1.appendChild(k);
+    } else if (it.key) {
       const k = document.createElement('span');
       k.className = 'gp-hint-key';
       // au tactile : pas de lettre, le pictogramme du bouton « Interagir » (la main du module joueur)
@@ -686,6 +732,7 @@ export function createGameplay(ctx) {
   const uiOpen = () => { try { return !!ctx.ui?.isOpen?.(); } catch { return false; } };
   bus.on('player:interact', () => {
     if (uiOpen() || photo()) return;
+    if (missions.replay()) return; // carte de fin d'une mission d'agent : « E : Rejouer »
     const it = nearestInteractable();
     try {
       // un interactable utilisable garde la priorité ; sinon E « dans le vide » suit le prochain objectif ;
@@ -793,7 +840,7 @@ export function createGameplay(ctx) {
       updateNav(dt);
       updateExtras(dt);
       hintT += dt;
-      if (hintT > 0.15) { hintT = 0; current = uiOpen() || photo() ? null : nearestInteractable(); showHint(current); }
+      if (hintT > 0.15) { hintT = 0; current = uiOpen() || photo() ? null : g.arms?.out ? g.arms.tip() : nearestInteractable(); showHint(current); } // outil sorti : seulement les conseils d'agent
       markers.update(dt);
     },
   };

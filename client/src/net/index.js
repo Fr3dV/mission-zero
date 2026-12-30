@@ -396,7 +396,7 @@ export function createNet(ctx) {
         id: m.id, ok, reward: m.reward || 0, reason: m.reason || '', code: m.code || null,
         sec: Number.isFinite(m.sec) ? m.sec : null, cls: m.cls || null, best: Number.isFinite(m.best) ? m.best : null, pb: !!m.pb, rank: m.rank || 0,
         prev: isHolder(m.prev) ? m.prev : null, roomBest: isHolder(m.roomBest) ? m.roomBest : null,
-        first: m.first || 0, star: m.star || 0, done: Number.isFinite(m.done) ? m.done : null, air: !!m.air,
+        first: m.first || 0, star: m.star || 0, done: Number.isFinite(m.done) ? m.done : null, air: !!m.air, encore: !!m.encore,
       });
     },
     [S.OWNERS](m) { store.set({ propertyOwners: m.owners || {} }); },

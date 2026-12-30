@@ -2,7 +2,7 @@
 // Contrat : createUI(ctx) -> { update(dt), open(panel, data), close(), isOpen(), banner(payload), prefs, setPref(clé, valeur) }.
 // Fichiers : banners.js (file de bandeaux, carte de fin de mission), hudfun.js (jauge de niveau, encart objectif,
 // pastilles képis / défis, pile de style, effets, vibration), panels.js (téléphone, concession, fiche de bien),
-// carnet.js (onglet Carnet, fiche du matin), maps.js (cartes).
+// carnet.js (onglet Carnet, fiche du matin), maps.js (cartes), armsui.js (missions d'agent : réticule, outil, radio).
 // L'interface ne modifie jamais l'argent : elle émet des intent:* sur le bus.
 // Rien n'est propre à une ville ici : noms, styles et textes viennent de ctx.city (voir welcome.js, cityart.js, tiles.js).
 import { h, icon, zc, fmtInt, fmtDist, fmtClock, fmtTime, fmtHour, lsGet, lsSet, clamp, starReward, typo } from './util.js';
@@ -12,6 +12,7 @@ import { createPanels } from './panels.js';
 import { createBanners } from './banners.js';
 import { createHudFun } from './hudfun.js';
 import { createPhoto } from './photo.js';
+import { createArmsUI } from './armsui.js';
 import { VEHICLE_BY_ID } from '@shared/catalog.js';
 
 export function createUI(ctx) {
@@ -69,23 +70,27 @@ export function createUI(ctx) {
 
   // =====================================================================
   // Préférences (contrat v6) : objet STABLE, lu paresseusement par les autres modules via ctx.ui.prefs.
-  // localStorage : mz.quiet ('1'), mz.fx ('full' | 'soft' | 'off'), mz.hideobj ('1'). Modifier via api.setPref().
+  // localStorage : mz.fx ('full' | 'soft' | 'off') et, pour les oui / non ('1' | '0'), les clés de BOOL_PREFS. Modifier via api.setPref().
   // =====================================================================
   const FX = ['full', 'soft', 'off'];
+  // préférence oui / non -> clé enregistrée ; aimAssist et aimToggle : missions d'agent (aide à la visée ; viser par bascule)
+  const BOOL_PREFS = { quiet: 'mz.quiet', hideObjective: 'mz.hideobj', voices: 'mz.voices', aimAssist: 'mz.aimassist', aimToggle: 'mz.aimtoggle' };
   const reducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const prefs = { quiet: lsGet('mz.quiet', '0') === '1', fx: FX.includes(lsGet('mz.fx')) ? lsGet('mz.fx') : reducedMotion ? 'soft' : 'full', hideObjective: lsGet('mz.hideobj', '0') === '1',
-    voices: lsGet('mz.voices', '1') !== '0' }; // contrat v7 : répliques des passants (défaut : oui)
+    voices: lsGet('mz.voices', '1') !== '0', // contrat v7 : répliques des passants (défaut : oui)
+    aimAssist: lsGet('mz.aimassist', '1') !== '0', aimToggle: lsGet('mz.aimtoggle', '0') === '1' };
   function applyPrefs() {
     ui.classList.toggle('mz-fx-soft', prefs.fx === 'soft');
     ui.classList.toggle('mz-fx-off', prefs.fx === 'off');
     fun.applyPrefs();
   }
   function setPref(key, value) {
-    if (key === 'quiet' || key === 'hideObjective' || key === 'voices') value = !!value;
+    const flag = Object.hasOwn(BOOL_PREFS, key) ? BOOL_PREFS[key] : null;
+    if (flag) value = !!value;
     else if (key !== 'fx' || !FX.includes(value)) return false;
     if (prefs[key] === value) return true;
     prefs[key] = value;
-    lsSet(key === 'quiet' ? 'mz.quiet' : key === 'fx' ? 'mz.fx' : key === 'voices' ? 'mz.voices' : 'mz.hideobj', key === 'fx' ? value : value ? '1' : '0');
+    lsSet(flag || 'mz.fx', flag ? (value ? '1' : '0') : value);
     applyPrefs();
     bus.emit('ui:prefs', { ...prefs });
     return true;
@@ -137,11 +142,12 @@ export function createUI(ctx) {
   const mEye = h('span', { class: 'mz-eyebrow', text: 'Mission' });
   const mT = h('strong', { class: 'mz-mis-title' }), mS = h('span', { class: 'mz-mis-step' }), mPips = h('span', { class: 'mz-pips' });
   const mRival = h('span', { class: 'mz-mis-rival', hidden: true });
-  const mTipF = h('i'), mTip = h('div', { class: 'mz-mis-tip', hidden: true }, h('span', { text: 'Pourboire' }), h('span', { class: 'mz-mis-tipbar' }, mTipF));
+  const mTipL = h('span', { text: 'Pourboire' });
+  const mTipF = h('i'), mTip = h('div', { class: 'mz-mis-tip', hidden: true }, mTipL, h('span', { class: 'mz-mis-tipbar' }, mTipF));
   const mD = h('span', { class: 'mz-mis-d' }), mR = h('span', { class: 'mz-mis-r' }), mC = h('span', { class: 'mz-mis-c' });
   const tracker = h('div', { class: 'mz-mis', hidden: true },
     h('div', { class: 'mz-mis-head' }, mEye, mPips), mT, mS, mRival, mTip, h('div', { class: 'mz-mis-foot' }, mD, mR, mC));
-  const M = { on: false, t: 0, pips: '', eye: 'Mission', tip: -1, beep: -1, flip: false, stepFlip: false };
+  const M = { on: false, t: 0, pips: '', eye: 'Mission', tip: -1, tipL: 'Pourboire', beep: -1, flip: false, stepFlip: false };
   /** Emplacement haut-gauche : UN seul occupant, priorité suivi d'activité > carte de fin > encart objectif. */
   function tlSync() {
     const card = !M.on && banners.card.active();
@@ -178,9 +184,11 @@ export function createUI(ctx) {
     else if (p.mine > 0) rv = `Votre record : ${fmtTime(p.mine)}${el ? ` · vous ${el}` : ''}`;
     rv = typo(rv);
     if (mRival.textContent !== rv) { mRival.textContent = rv; mRival.hidden = !rv; }
-    // jauge de pourboire (course de taxi)
+    // jauge de pourboire (course de taxi), ou jauge nommée par l'appelant (tipLabel : « Bruits rendus »), qui part de zéro sans alerter
+    const tl = p.tipLabel || 'Pourboire';
+    if (tl !== M.tipL) { M.tipL = tl; M.tip = -1; mTipL.textContent = typo(tl); mTip.classList.toggle('is-gauge', !!p.tipLabel); }
     const tip = p.tip != null && isFinite(p.tip) ? Math.round(clamp(p.tip, 0, 1) * 50) / 50 : -1;
-    if (tip !== M.tip) { M.tip = tip; mTip.hidden = tip < 0; if (tip >= 0) { mTipF.style.setProperty('--f', String(tip)); mTip.classList.toggle('is-low', tip < 0.34); } }
+    if (tip !== M.tip) { M.tip = tip; mTip.hidden = tip < 0; if (tip >= 0) { mTipF.style.setProperty('--f', String(tip)); mTip.classList.toggle('is-low', !p.tipLabel && tip < 0.34); } }
     let d = p.distance != null && isFinite(p.distance) && p.distance > 0 ? fmtDist(p.distance) : '';
     if (p.maxDamage) d += `${d ? ' · ' : ''}Dégâts ${Math.round(((p.damage || 0) / p.maxDamage) * 100)}\u00a0%`;
     if (mD.textContent !== d) mD.textContent = d;
@@ -251,6 +259,7 @@ export function createUI(ctx) {
   function flushToasts() { for (const t of heldToasts.splice(0)) toast(t[0], t[1]); }
   function toast(text, kind = 'info') {
     if (!text) return;
+    if (ctx.arms?.out && /^Radio\s*:/.test(text)) return; // mission d'agent : la radio de la ville se tait, Colette a l'antenne
     if (kind !== 'error' && (S.panel === 'return' || pendingReturn)) { heldToasts.push([text, kind]); if (heldToasts.length > 4) heldToasts.shift(); return; }
     const t = h('div', { class: `mz-toast is-${kind}` }, h('i'), h('span', { text }));
     toasts.appendChild(t);
@@ -295,6 +304,7 @@ export function createUI(ctx) {
     onCard: (shown) => { if (shown && M.on) { M.on = false; fun.setCalm(false); } tlSync(); },
   });
   hud.append(fun.els.fxSpeed, fun.els.fxGold, vignette, h('div', { class: 'mz-tl' }, tracker, banners.card.el, fun.els.obj), tr, bl, chat, speedo, fun.els.glide, fun.els.style, prompt, toasts);
+  const armsUI = createArmsUI(ctx, { prefs, hud, touch: !!coarse });
   ui.appendChild(hud);
 
   // Mode photo (contrat v7) : ni panneau « ouvert » ni joueur désactivé — isOpen() reste faux, la caméra libre garde le regard.
@@ -410,9 +420,9 @@ export function createUI(ctx) {
     toast,
     /** Pousse un bandeau dans la file : { kind:'ok'|'ko'|'gold'|'info', eyebrow, title, sub?, ms?, sound? } (comme ui:banner). */
     banner: (p) => banners.push(p),
-    /** Préférences { quiet, fx, hideObjective } : même objet pendant toute la session (lecture paresseuse). */
+    /** Préférences { quiet, fx, hideObjective, voices, aimAssist, aimToggle } : même objet pendant toute la session (lecture paresseuse). */
     prefs,
-    /** Change une préférence ('quiet' | 'fx' | 'hideObjective'), l'enregistre et émet ui:prefs. */
+    /** Change une préférence (fx ou une clé de BOOL_PREFS ; rend false sur une clé inconnue), l'enregistre et émet ui:prefs. */
     setPref,
     /** Mode photo : { on, open(), close() } (contrat v7). */
     photo,
@@ -504,6 +514,7 @@ export function createUI(ctx) {
     const live = S.panel == null;
     if (S.panel === 'return') { tPad += dt; if (tPad >= 0.1) { tPad = 0; padReturn(); } } else if (padArmed) padArmed = false;
     maps.update(dt, live);
+    if (live) armsUI.update(dt);
 
     tHud += dt;
     if (!live) tHud = 0; // panneau ouvert : le HUD est masqué, le compte à rebours de la carte de fin ne court pas (elle garde sa durée à la fermeture)

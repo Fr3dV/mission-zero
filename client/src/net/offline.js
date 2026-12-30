@@ -131,7 +131,7 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       const r = eco.missionComplete(profile, session, id, t, city, { pos: pos(), moved: session.mission?.moved, air: !!session.mission?.air });
       if (!r.ok) return out(S.MISSION_RESULT, { id, ok: false, reward: 0, code: r.code, reason: r.text });
       // seul en salle : ni podium, ni détenteur à détrôner (rank 0, prev et roomBest nuls) ; le record personnel suit
-      out(S.MISSION_RESULT, { id, ok: true, reward: r.reward, sec: r.sec, cls: r.cls, best: r.best, pb: r.pb, rank: 0, prev: null, roomBest: null, first: r.first, star: r.star, done: r.done, ...(r.air ? { air: true } : null) });
+      out(S.MISSION_RESULT, { id, ok: true, reward: r.reward, sec: r.sec, cls: r.cls, best: r.best, pb: r.pb, rank: 0, prev: null, roomBest: null, first: r.first, star: r.star, done: r.done, ...(r.air ? { air: true } : null), ...(r.encore ? { encore: true } : null) });
       settle(C.MISSION_COMPLETE, r);
       sendJournal();
       if (r.levelUp || r.starUp) sendLook();
@@ -261,6 +261,7 @@ export function createOffline({ name, room, city: rawCity, emit, getPos = null, 
       }
     } else { spdAt = t; spdD = 0; }
     lastX = p.x; lastZ = p.z; moveAt = t; hasPos = true;
+    if (session.mission) eco.missionVisit(session, p.x, p.z, t); // missions d'agent : étapes vraiment parcourues, comme sur le serveur
     if (t - spdAt >= 1000) {
       // une fois par seconde : catégorie Sport de la mission en cours et vitesse de pointe (au volant seulement)
       const st = state();

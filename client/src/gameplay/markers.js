@@ -205,7 +205,7 @@ export function createMarkers(ctx, opts = {}) {
   const col = new THREE.Color();
   const zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
-  let dropped = 0, warned = false;
+  let dropped = 0, warned = false, hushed = false;
   const order = []; // noms de couches, par priorité
   function rebuild() {
     dirty = false;
@@ -215,6 +215,7 @@ export function createMarkers(ctx, opts = {}) {
     for (const name of PRIORITY) if (layers.has(name)) order.push(name);
     for (const name of layers.keys()) if (!PRIORITY.includes(name)) order.push(name);
     for (const name of order) {
+      if (hushed && name !== 'objective') continue;
       const list = layers.get(name);
       for (const k of list) {
         if (n >= CAP) { dropped++; continue; }
@@ -319,6 +320,8 @@ export function createMarkers(ctx, opts = {}) {
      */
     set(layer, list) { layers.set(layer, list || []); dirty = true; },
     clear(layer) { if (layers.get(layer)?.length) { layers.set(layer, []); dirty = true; } },
+    /** Combat d'une mission d'agent : colonnes et icônes de la ville s'effacent, il ne reste que l'objectif. */
+    hush(on) { if (hushed !== !!on) { hushed = !!on; dirty = true; } },
     setRibbon,
     clearRibbon() { ribbon.visible = false; ribGeo.setDrawRange(0, 0); },
     setRibbonColor(c) { ribColor.value.set(c); },

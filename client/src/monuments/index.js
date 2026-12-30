@@ -174,6 +174,8 @@ export async function createMonuments(ctx, opts = {}) {
   }
 
   bus?.on?.('env:time', (e) => { if (e && typeof e.night === 'boolean') st.isNight = e.night; });
+  let party = 0; // missions d'agent : la Tour scintille (même de jour) quand le Grand Métronome rend ses bruits
+  ctx.bus?.on?.('arms:finale', (e) => { if (e?.gala) party = (ctx.time || 0) + (e.sec || 6) + 8; });
   const sparkleForce = ctx.params?.get?.('sparkle');
 
   function countStats(visibleOnly = true) {
@@ -204,6 +206,7 @@ export async function createMonuments(ctx, opts = {}) {
       if (st.night < 0.002) st.night = 0;
       kit.uNight.value = st.night; kit.uTime.value = st.time;
       // scintillement de la Tour Eiffel : 5 premières minutes de chaque heure de nuit
+      st.party = party > (ctx.time || 0);
       st.sparkle = sparkleForce != null ? sparkleForce !== '0' : (st.hour - Math.floor(st.hour)) * 60 < 5;
       st.pxScale = (ctx.renderer?.domElement?.height || 720) / (2 * Math.tan((camera.fov || 60) * DEG / 2));
       // LOD (avec hystérésis) ; distance mesurée au bord de l'emprise pour les grands ensembles

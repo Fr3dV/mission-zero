@@ -7,7 +7,7 @@
 import { WebSocketServer } from 'ws';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  PROTOCOL_VERSION, WS_PATH, C, S, CLOSE, ANIMS, GLIDE, FEATS, FEAT_OF, SERVER_TICK_HZ, HEARTBEAT_MS, MAX_MESSAGE_BYTES,
+  PROTOCOL_VERSION, WS_PATH, C, S, CLOSE, ANIMS, GLIDE, AIM, AIMWALK, FEATS, FEAT_OF, SERVER_TICK_HZ, HEARTBEAT_MS, MAX_MESSAGE_BYTES,
   MAX_PLAYERS_PER_ROOM, MAX_SPEED, encode, decode, normColor,
 } from '../shared/protocol.js';
 import * as eco from '../shared/economy.js';
@@ -712,6 +712,14 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
 
   // ------------------------------------------------------------------ synchronisation
 
+  /** true si la mission en cours du joueur est de type 'agent' (la session ne garde que l'id : le type vient du catalogue). */
+  function agentMission(conn) {
+    const id = conn.account.session.mission?.id;
+    if (typeof id !== 'string') return false;
+    const m = typeof eco.missionById === 'function' ? eco.missionById(id) : Object.hasOwn(MISSIONS.ALL_MISSION_BY_ID || {}, id) ? MISSIONS.ALL_MISSION_BY_ID[id] : null;
+    return m?.type === 'agent';
+  }
+
   function onState(conn, m) {
     const s = m.s;
     if (!Array.isArray(s) || s.length < 7 || s.length > 10) return;
@@ -723,6 +731,8 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
     const mode = s[5] === 1 ? 1 : 0;
     let anim = Number.isInteger(s[6]) && s[6] >= 0 && s[6] < ANIMS.length ? s[6] : 0;
     if (mode === 1 && anim === GLIDE) anim = 0; // on ne plane pas au volant
+    // posture de visée : relayée seulement à pied et pendant une mission d'agent (jamais d'outil en balade, même client modifié)
+    if ((anim === AIM || anim === AIMWALK) && (mode === 1 || !agentMission(conn))) anim = anim === AIM ? 0 : 1;
     // contrat v7, classe « plané » : le chemin plané consomme le crédit de déplacement mais ne compte nulle part
     const air = mode === 0 && anim === GLIDE;
     let teleported = false;
@@ -759,6 +769,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       conn.moveAt = t; conn.moveBudget = MOVE_BUDGET_MAX;
       conn.spdAt = t; conn.spdD = 0;
     }
+    if (conn.account.session.mission) eco.missionVisit(conn.account.session, x, z, t); // missions d'agent : étapes vraiment parcourues
     if (air) {
       // épreuves chronométrées au sol : ni record ni prime de temps tant que le joueur a plané pendant l'épreuve
       const ses = conn.account.session;
@@ -1062,7 +1073,7 @@ export function createGame({ store, now = Date.now, log = () => {}, rentInterval
       saveAccount(conn.account);
       send(conn, S.MISSION_RESULT, {
         id, ok: true, reward: res.reward, sec: res.sec, cls: res.cls, best: res.best, pb: res.pb, rank: rec?.rank || 0, prev: rec?.prev || null, roomBest,
-        first: res.first, star: res.star, done: res.done, ...(res.air ? { air: true } : null),
+        first: res.first, star: res.star, done: res.done, ...(res.air ? { air: true } : null), ...(res.encore ? { encore: true } : null),
       });
       sendProfile(conn, res.delta, res.reason);
       sendJournal(conn);
